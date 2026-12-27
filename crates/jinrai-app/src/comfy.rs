@@ -154,9 +154,26 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn request_delete_edited_comfy_profile(&mut self, cx: &mut Context<Self>) {
+        if self.config.providers.comfy.len() <= 1 {
+            let msg = SharedString::from("Keep at least one ComfyUI server configured");
+            self.comfy.conn_status = msg.clone();
+            self.status_text = msg;
+            cx.notify();
+            return;
+        }
+        let prof = self.config.providers.active_comfy(&self.comfy.edit_id);
+        self.overlays.active_picker = None;
+        self.overlays.pending_delete_provider =
+            Some((ProvidersModalTab::ComfyUi, prof.id, prof.name));
+        cx.notify();
+    }
+
     pub(crate) fn delete_edited_comfy_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.config.providers.comfy.len() <= 1 {
-            self.status_text = SharedString::from("Keep at least one ComfyUI server configured");
+            let msg = SharedString::from("Keep at least one ComfyUI server configured");
+            self.comfy.conn_status = msg.clone();
+            self.status_text = msg;
             cx.notify();
             return;
         }
@@ -169,6 +186,59 @@ impl JinraiApp {
         self.persist_secrets();
         self.load_comfy_profile_into_editor(&next_id, window, cx);
         self.status_text = SharedString::from(format!("Removed ComfyUI server '{del_id}'"));
+        cx.notify();
+    }
+
+    pub(crate) fn move_edited_comfy_provider(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.save_current_comfy_profile_edit(cx);
+        let id = self.comfy.edit_id.clone();
+        if self.config.providers.move_comfy_provider(&id, delta) {
+            self.persist_config();
+            let dir_lbl = if delta < 0 { "up" } else { "down" };
+            let name = self
+                .config
+                .providers
+                .find_comfy_by_id(&id)
+                .map(|p| p.name.as_str())
+                .unwrap_or(id.as_str());
+            self.status_text = SharedString::from(format!("Moved ComfyUI server '{name}' {dir_lbl}"));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_edited_comfy_as_default(&mut self, cx: &mut Context<Self>) {
+        self.save_current_comfy_profile_edit(cx);
+        let id = self.comfy.edit_id.clone();
+        if self.config.providers.set_default_comfy_provider(&id) {
+            self.persist_config();
+            let name = self
+                .config
+                .providers
+                .find_comfy_by_id(&id)
+                .map(|p| p.name.as_str())
+                .unwrap_or(id.as_str());
+            self.status_text = SharedString::from(format!(
+                "Default ComfyUI server set to '{name}'"
+            ));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn apply_host_to_edited_comfy_url(
+        &mut self,
+        new_host: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur = self.comfy.url_input.read(cx).value().to_string();
+        let next = replace_url_host_preserving_port_path(&cur, new_host);
+        self.comfy.url_input.update(cx, |inp, cx| {
+            inp.set_value(next.clone(), window, cx);
+            inp.focus(window, cx);
+        });
+        if !new_host.ends_with('.') {
+            self.save_current_comfy_profile_edit(cx);
+        }
         cx.notify();
     }
 
@@ -395,6 +465,7 @@ impl JinraiApp {
         self.refresh_predictive_sources();
         if close_modal {
             self.cancel_provider_browser_auth(cx);
+            self.stop_provider_discovery(cx);
             self.comfy.modal_open = false;
         }
         self.status_text = SharedString::from(format!(
@@ -404,6 +475,82 @@ impl JinraiApp {
         cx.notify();
     }
 
+
+    pub(crate) fn import_comfy_workflow_json(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Import ComfyUI Workflow JSON")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Ok(wf_dir) = default_comfy_workflows_dir() else {
+                let _ = this.update_in(cx, |app, _, cx| {
+                    app.status_text = SharedString::from("Could not determine workflows folder");
+                    cx.notify();
+                });
+                return;
+            };
+            if let Err(err) = std::fs::create_dir_all(&wf_dir) {
+                let _ = this.update_in(cx, |app, _, cx| {
+                    app.status_text = SharedString::from(format!(
+                        "Could not create workflows folder: {err}"
+                    ));
+                    cx.notify();
+                });
+                return;
+            }
+            let mut imported: Vec<String> = Vec::new();
+            for src in paths {
+                let is_json = src
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+                if !is_json || !src.is_file() {
+                    continue;
+                }
+                if let Some(fname) = src.file_name() {
+                    let dst = wf_dir.join(fname);
+                    if std::fs::copy(&src, &dst).is_ok()
+                        && let Some(stem) = dst.file_stem().and_then(|s| s.to_str())
+                    {
+                        imported.push(stem.to_string());
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |app, _, cx| {
+                if imported.is_empty() {
+                    app.status_text = SharedString::from(
+                        "Select one or more ComfyUI API workflow .json files to import",
+                    );
+                } else {
+                    app.reload_comfy_workflows(cx);
+                    if let Some(first) = imported.first() {
+                        app.comfy.active_workflow = Some(first.clone());
+                        let _ = app.store.update_session_comfy_workflow(
+                            &app.active_session_id,
+                            Some(first.as_str()),
+                        );
+                    }
+                    app.status_text = SharedString::from(format!(
+                        "Imported {} workflow{} into {}",
+                        imported.len(),
+                        if imported.len() == 1 { "" } else { "s" },
+                        wf_dir.display()
+                    ));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 
     pub(crate) fn browse_comfy_output_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -2409,15 +2556,27 @@ impl JinraiApp {
     // ── Phase 27: Living Active Image Prompt & Dual-Layer Negative Prompt ────────
 
     /// Persists and activates (or clears) the session's Living Active Image Prompt.
+    /// Automatically unwraps hallucinated JSON tool-call envelopes and refuses raw JSON blobs
+    /// so an un-unwrappable JSON payload can never overwrite a valid Active Image Prompt.
     pub(crate) fn set_active_comfy_prompt(
         &mut self,
         prompt: Option<String>,
         source: ActivePromptSource,
         cx: &mut Context<Self>,
     ) {
-        let clean = prompt
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty());
+        let clean = match prompt {
+            None => None,
+            Some(raw) => {
+                if raw.trim().is_empty() {
+                    None
+                } else {
+                    match sanitize_active_comfy_prompt(&raw) {
+                        Some(ok) => Some(ok),
+                        None => return,
+                    }
+                }
+            }
+        };
         let src_str = clean.as_ref().map(|_| source.as_str());
         let sid = self.active_session_id.clone();
         let _ = self

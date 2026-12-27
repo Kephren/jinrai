@@ -95,8 +95,8 @@
     <text x="120" y="242" class="muted">Non-secret URLs, UI &amp; profiles</text>
     <text x="30" y="264" class="monoAmber">secrets.toml</text>
     <text x="120" y="264" class="muted">Mode 0600 API keys &amp; OAuth</text>
-    <text x="30" y="286" class="body">Supports `env:VAR_NAME` &amp; OS env fallbacks;</text>
-    <text x="30" y="302" class="body">only 16-char SHA-256 hash stored in SQLite.</text>
+    <text x="30" y="286" class="body">4-step Preflight, Paste auto-trim &amp; key-prefix</text>
+    <text x="30" y="302" class="body">mismatch guard; `env:VAR` &amp; confirm-delete.</text>
 
     <!-- Top-Left Global Online switch card -->
     <rect x="16" y="326" width="308" height="148" rx="10" fill="#1e293b" stroke="#f59e0b" stroke-width="1.2"/>
@@ -108,7 +108,7 @@
     <text x="30" y="408" class="body">• Defaults to OFF (Local/LAN/Tailscale only).</text>
     <text x="30" y="428" class="body">• Switching ON requires Privacy Modal confirm.</text>
     <text x="30" y="448" class="body">• Switching OFF locks cloud hosts instantly.</text>
-    <text x="30" y="466" class="muted">Model Bar shows `Locked (Online OFF)` when locked.</text>
+    <text x="30" y="466" class="muted">Cloud items show muted Globe until Online ON.</text>
 
     <!-- Independent Session Search card -->
     <rect x="16" y="488" width="308" height="128" rx="10" fill="#1e293b" stroke="#06b6d4" stroke-width="1.2"/>
@@ -251,9 +251,9 @@
   <!-- Footer Banner -->
   <g transform="translate(36, 756)">
     <rect width="1368" height="76" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
-    <text x="20" y="28" class="h3">Zero-Context Failure Resilience &amp; Fast Recovery</text>
-    <text x="20" y="52" class="body">If any local or cloud call fails, Jinrai renders a plain-English error card right beneath your prompt (strictly excluded from LLM context &amp; FTS5) with contextual 1-click actions:</text>
-    <text x="1010" y="28" class="monoEmerald">[↻ Retry]  [⇄ Retry on Local]</text>
-    <text x="1010" y="52" class="monoAmber">[Providers]  [Unlock Online]  [✕ Dismiss]</text>
+    <text x="20" y="28" class="h3">Zero-Context Failure Resilience, StreamGuard &amp; Fast Recovery</text>
+    <text x="20" y="52" class="body">Failed calls &amp; runaway thinking/loops (16k StreamGuard) render zero-context recovery cards right below your prompt with 1-click actions:</text>
+    <text x="978" y="28" class="monoEmerald">[↻ Retry]  [Thinking OFF]  [Retry on Local]</text>
+    <text x="978" y="52" class="monoAmber">[Providers]  [Unlock Online]  [✕ Dismiss]</text>
   </g>
 </svg>

@@ -35,7 +35,111 @@ impl JinraiApp {
     /// Loads the saved per-model sampling profile for `(active_provider_id, selected_model)`,
     /// or resets to clean `Auto (✦)` if none has been saved yet so one model's settings
     /// (e.g. `repeat_penalty = 1.15`) never bleed silently into another model (e.g. Gemma 4).
+    /// Returns any authoritative cached/catalog thinking capability for the active `(provider, model)`.
+    pub(crate) fn active_model_probed_thinking(&self) -> Option<bool> {
+        let pid = self.llm.active_provider_id.trim();
+        let model = self.llm.selected_model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        if let Some(&cached) = self
+            .llm
+            .thinking_caps_cache
+            .get(&(pid.to_string(), model.to_string()))
+        {
+            return Some(cached);
+        }
+        self.llm
+            .models
+            .iter()
+            .find(|m| m.name == model)
+            .and_then(|m| m.supports_thinking)
+    }
+
+    /// Computes effective capabilities for the active `(provider, model)` incorporating live
+    /// probed metadata (Ollama `/api/show`, OpenRouter `supported_parameters`, `llama-server /props`).
+    pub(crate) fn active_provider_capabilities(&self) -> ProviderCapabilities {
+        let prov = self.active_llm_provider();
+        provider_capabilities_with_probe(
+            &prov,
+            &self.llm.selected_model,
+            self.llm.thinking_enabled,
+            self.active_model_probed_thinking(),
+        )
+    }
+
+    /// Automatically syncs `llm.thinking_enabled` to the active model's thinking capability without
+    /// clobbering `llm.session_thinking_pref` (the user's saved session preference).
+    /// Returns `true` if `thinking_enabled` changed.
+    pub(crate) fn sync_thinking_to_active_model(&mut self) -> bool {
+        let can_think = self.active_provider_capabilities().supports_thinking;
+        let next = if can_think {
+            self.llm.session_thinking_pref
+        } else {
+            false
+        };
+        let changed = self.llm.thinking_enabled != next;
+        self.llm.thinking_enabled = next;
+        changed
+    }
+
+    /// Probes local server metadata (`POST /api/show` for Ollama, `GET /props` for `llama-server`)
+    /// in the background for the currently selected model when not yet cached, and automatically
+    /// syncs the Thinking toggle when the authoritative result arrives.
+    pub(crate) fn probe_active_model_thinking_async(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let prov = self.active_llm_provider();
+        let needs_probe = matches!(prov.protocol, LlmProtocol::Ollama)
+            || (matches!(prov.protocol, LlmProtocol::OpenAiCompatible) && prov.is_local());
+        if !needs_probe {
+            return;
+        }
+        let model = self.llm.selected_model.trim().to_string();
+        if model.is_empty() || self.active_model_probed_thinking().is_some() {
+            return;
+        }
+        let pid = prov.id.clone();
+        let model_queried = model.clone();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    probe_provider_model_thinking(&prov, &model, api_key.as_deref(), global_online)
+                        .await
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some(supports) = res else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.llm
+                    .thinking_caps_cache
+                    .insert((pid.clone(), model_queried.clone()), supports);
+                if app.llm.active_provider_id == pid
+                    && app.llm.selected_model.trim() == model_queried
+                {
+                    let prev_enabled = app.llm.thinking_enabled;
+                    let changed = app.sync_thinking_to_active_model();
+                    if changed && prev_enabled && !app.llm.thinking_enabled {
+                        app.status_text = SharedString::from(format!(
+                            "Thinking OFF — {model_queried} does not support thinking"
+                        ));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn apply_model_profile_for_active_model(&mut self) {
+        self.sync_thinking_to_active_model();
         let pid = self.llm.active_provider_id.trim().to_string();
         let model = self.llm.selected_model.trim().to_string();
         if pid.is_empty() || model.is_empty() {
@@ -337,6 +441,7 @@ impl JinraiApp {
         self.overlays.skills_modal_open = false;
         self.overlays.font_modal_open = false;
         self.overlays.global_online_confirm_open = false;
+        self.llm.local_subnet = detect_local_ipv4_subnet();
         self.reload_comfy_workflows(cx);
         let edit_id = if self
             .config
@@ -351,6 +456,11 @@ impl JinraiApp {
         if let Some(win) = window {
             self.load_provider_into_editor(&edit_id, win, cx);
         }
+        let disc_kind = match tab {
+            ProvidersModalTab::Llm => DiscoveryTargetKind::Llm,
+            ProvidersModalTab::ComfyUi => DiscoveryTargetKind::ComfyUi,
+        };
+        self.start_provider_discovery(disc_kind, false, cx);
         cx.notify();
     }
 
@@ -366,6 +476,8 @@ impl JinraiApp {
         };
         self.llm.provider_edit_id = prov.id.clone();
         self.llm.provider_test_status = SharedString::default();
+        self.llm.provider_preflight = None;
+        self.llm.provider_advanced_open = !is_standard_cloud_preset(&prov);
         self.llm.provider_key_revealed = false;
         let raw_key = self.llm.secrets.raw_llm_key(&prov.id);
         let oauth_cid = prov.oauth_client_id.clone().unwrap_or_default();
@@ -404,7 +516,14 @@ impl JinraiApp {
             .trim()
             .trim_end_matches('/')
             .to_string();
-        let key = self.llm.provider_key_input.read(cx).value().trim().to_string();
+        let key = self
+            .llm
+            .provider_key_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_matches(['"', '\''])
+            .to_string();
         let oauth_cid = self
             .llm.provider_oauth_client_id_input
             .read(cx)
@@ -484,9 +603,49 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn request_delete_edited_provider(&mut self, cx: &mut Context<Self>) {
+        if self.config.providers.llm.len() <= 1 {
+            let msg = SharedString::from("Keep at least one LLM provider configured");
+            self.llm.provider_test_status = msg.clone();
+            self.status_text = msg;
+            cx.notify();
+            return;
+        }
+        let Some(prov) = self
+            .config
+            .providers
+            .find_by_id(&self.llm.provider_edit_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.overlays.active_picker = None;
+        self.overlays.pending_delete_provider =
+            Some((ProvidersModalTab::Llm, prov.id, prov.name));
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_delete_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, id, _)) = self.overlays.pending_delete_provider.take() else {
+            return;
+        };
+        match tab {
+            ProvidersModalTab::Llm => {
+                self.llm.provider_edit_id = id;
+                self.delete_edited_provider(window, cx);
+            }
+            ProvidersModalTab::ComfyUi => {
+                self.comfy.edit_id = id;
+                self.delete_edited_comfy_profile(window, cx);
+            }
+        }
+    }
+
     pub(crate) fn delete_edited_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.config.providers.llm.len() <= 1 {
-            self.status_text = SharedString::from("Keep at least one LLM provider configured");
+            let msg = SharedString::from("Keep at least one LLM provider configured");
+            self.llm.provider_test_status = msg.clone();
+            self.status_text = msg;
             cx.notify();
             return;
         }
@@ -506,6 +665,184 @@ impl JinraiApp {
         self.load_provider_into_editor(&next_id, window, cx);
         self.status_text = SharedString::from(format!("Removed provider '{del_id}'"));
         cx.notify();
+    }
+
+    pub(crate) fn move_edited_llm_provider(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.save_current_provider_edit(cx);
+        let id = self.llm.provider_edit_id.clone();
+        if self.config.providers.move_llm_provider(&id, delta) {
+            self.persist_config();
+            let dir_lbl = if delta < 0 { "up" } else { "down" };
+            let name = self
+                .config
+                .providers
+                .find_by_id(&id)
+                .map(|p| p.name.as_str())
+                .unwrap_or(id.as_str());
+            self.status_text = SharedString::from(format!("Moved provider '{name}' {dir_lbl}"));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_edited_llm_as_default(&mut self, cx: &mut Context<Self>) {
+        self.save_current_provider_edit(cx);
+        let id = self.llm.provider_edit_id.clone();
+        if self.config.providers.set_default_llm_provider(&id) {
+            self.persist_config();
+            let name = self
+                .config
+                .providers
+                .find_by_id(&id)
+                .map(|p| p.name.as_str())
+                .unwrap_or(id.as_str());
+            self.status_text = SharedString::from(format!(
+                "Default LLM provider set to '{name}'"
+            ));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn apply_host_to_edited_llm_url(
+        &mut self,
+        new_host: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur = self.llm.provider_url_input.read(cx).value().to_string();
+        let next = replace_url_host_preserving_port_path(&cur, new_host);
+        self.llm.provider_url_input.update(cx, |inp, cx| {
+            inp.set_value(next.clone(), window, cx);
+            inp.focus(window, cx);
+        });
+        if !new_host.ends_with('.') {
+            self.save_current_provider_edit(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn stop_provider_discovery(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.llm.discovery_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if self.llm.discovery_busy {
+            self.llm.discovery_busy = false;
+            self.llm.discovery_status = SharedString::from("Scan stopped");
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn start_provider_discovery(
+        &mut self,
+        kind: DiscoveryTargetKind,
+        include_lan: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prev) = self.llm.discovery_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        if self.llm.local_subnet.is_none() {
+            self.llm.local_subnet = detect_local_ipv4_subnet();
+        }
+        let subnet = self.llm.local_subnet.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.llm.discovery_cancel = Some(cancel.clone());
+        self.llm.discovery_kind = kind;
+        self.llm.discovery_busy = true;
+        if include_lan {
+            if let Some(ref sub) = subnet {
+                self.llm.discovery_status = SharedString::from(format!(
+                    "Scanning localhost + LAN ({})…",
+                    sub.cidr
+                ));
+            } else {
+                self.llm.discovery_status = SharedString::from(
+                    "No private LAN detected — scanning localhost…",
+                );
+            }
+        } else {
+            self.llm.discovery_status = SharedString::from("Checking localhost ports…");
+        }
+        cx.notify();
+
+        let rt = self.rt.clone();
+        let handle = rt.spawn(async move {
+            if include_lan
+                && let Some(ref sub) = subnet
+            {
+                discover_lan_servers(sub, kind, cancel).await
+            } else {
+                discover_local_servers(kind, cancel).await
+            }
+        });
+
+        cx.spawn(async move |this, cx| {
+            let found = handle.await.unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if app.llm.discovery_kind != kind {
+                    return;
+                }
+                app.llm.discovery_busy = false;
+                app.llm.discovery_cancel = None;
+                let count = found.len();
+                app.llm.discovery_results = found;
+                app.llm.discovery_status = SharedString::from(if count == 0 {
+                    if include_lan {
+                        "No local or LAN servers responded".to_string()
+                    } else {
+                        "No localhost servers found — click Scan LAN to check your network"
+                            .to_string()
+                    }
+                } else if count == 1 {
+                    "Found 1 server".to_string()
+                } else {
+                    format!("Found {count} servers")
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn apply_discovered_server(
+        &mut self,
+        server: DiscoveredServer,
+        add_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match server.kind {
+            DiscoveryTargetKind::Llm => {
+                if add_new {
+                    let preset = server.to_llm_provider_config();
+                    self.add_provider_preset(preset, window, cx);
+                    self.test_edited_provider_connection(cx);
+                } else {
+                    let edit_id = self.llm.provider_edit_id.clone();
+                    if let Some(p) = self.config.providers.find_by_id_mut(&edit_id) {
+                        p.protocol = server.protocol;
+                        p.base_url = server.base_url.clone();
+                    }
+                    self.persist_config();
+                    self.load_provider_into_editor(&edit_id, window, cx);
+                    self.test_edited_provider_connection(cx);
+                }
+            }
+            DiscoveryTargetKind::ComfyUi => {
+                if add_new {
+                    let preset = server.to_comfy_provider_config();
+                    self.add_comfy_preset(preset, window, cx);
+                    self.test_comfy_connection(window, cx);
+                } else {
+                    let edit_id = self.comfy.edit_id.clone();
+                    if let Some(p) = self.config.providers.find_comfy_by_id_mut(&edit_id) {
+                        p.url = server.base_url.clone();
+                    }
+                    self.persist_config();
+                    self.load_comfy_profile_into_editor(&edit_id, window, cx);
+                    self.test_comfy_connection(window, cx);
+                }
+            }
+        }
     }
 
 
@@ -686,6 +1023,66 @@ impl JinraiApp {
     }
 
 
+    /// Unlocks Global Online (from explicit inline consent inside Providers modal) and runs Test.
+    pub(crate) fn unlock_online_and_test_provider(&mut self, cx: &mut Context<Self>) {
+        self.config.providers.global_online = true;
+        self.persist_config();
+        self.test_edited_provider_connection(cx);
+    }
+
+    /// Moves a mistakenly pasted API key (e.g. `sk-ant-...` pasted into OpenAI) onto the matching
+    /// provider preset, creating the preset if needed and clearing the mismatched input.
+    pub(crate) fn switch_provider_to_suggested_preset(
+        &mut self,
+        preset_id: &str,
+        raw_key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clean_key = raw_key.trim().trim_matches(['"', '\'']).to_string();
+        // Clear key from the currently edited (wrong) provider without touching its saved URL/name
+        self.llm.provider_key_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        let target_id = if let Some(existing) = self
+            .config
+            .providers
+            .llm
+            .iter()
+            .find(|p| p.id == preset_id || p.id.starts_with(preset_id))
+            .map(|p| p.id.clone())
+        {
+            existing
+        } else {
+            let new_prov = match preset_id {
+                "anthropic" => LlmProviderConfig::preset_anthropic(),
+                "openrouter" => LlmProviderConfig::preset_openrouter(),
+                "gemini" => LlmProviderConfig::preset_gemini(),
+                "groq" => LlmProviderConfig::preset_groq(),
+                "openai" => LlmProviderConfig::preset_openai(),
+                _ => return,
+            };
+            let id = new_prov.id.clone();
+            self.config.providers.llm.push(new_prov);
+            self.persist_config();
+            id
+        };
+        self.llm.secrets.set_llm_key(&target_id, &clean_key);
+        if let Some(ref sp) = self.llm.secrets_path {
+            let _ = self.llm.secrets.save_to(sp);
+        }
+        self.load_provider_into_editor(&target_id, window, cx);
+        self.llm.provider_test_status = SharedString::from(format!(
+            "Moved API key to {}. Click Test to verify.",
+            self.config
+                .providers
+                .find_by_id(&target_id)
+                .map(|p| p.name.as_str())
+                .unwrap_or(&target_id)
+        ));
+        cx.notify();
+    }
+
     pub(crate) fn test_edited_provider_connection(&mut self, cx: &mut Context<Self>) {
         self.save_current_provider_edit(cx);
         let Some(prov) = self
@@ -700,6 +1097,7 @@ impl JinraiApp {
         let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         let is_cloud_probe = prov.protocol != LlmProtocol::Ollama;
+        self.llm.provider_preflight = None;
         self.llm.provider_test_status = SharedString::from(if is_cloud_probe {
             format!("Testing {} & verifying usable models…", prov.name)
         } else {
@@ -708,6 +1106,7 @@ impl JinraiApp {
         cx.notify();
 
         let prov_id = prov.id.clone();
+        let prov_for_report = prov.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
@@ -773,16 +1172,32 @@ impl JinraiApp {
                             }
                         }
                         if app.llm.active_provider_id == prov_id {
+                            for m in &models {
+                                if let Some(st) = m.supports_thinking {
+                                    app.llm
+                                        .thinking_caps_cache
+                                        .insert((prov_id.clone(), m.name.clone()), st);
+                                }
+                            }
                             app.llm.models = models.clone();
-                            if !app.llm.selected_model.is_empty()
-                                && !app.llm.models.iter().any(|m| m.name == app.llm.selected_model)
+                            let need_pick = app.llm.selected_model.is_empty()
+                                || !app.llm.models.iter().any(|m| m.name == app.llm.selected_model);
+                            if need_pick
                                 && let Some(first) = app.llm.models.first()
                             {
                                 app.llm.selected_model = first.name.clone();
                                 app.persist_active_session_model();
                                 app.apply_model_profile_for_active_model();
+                            } else {
+                                app.sync_thinking_to_active_model();
                             }
+                            app.probe_active_model_thinking_async(cx);
                         }
+                        app.llm.provider_preflight = Some(build_provider_preflight_report(
+                            &prov_for_report,
+                            global_online,
+                            Ok(models.len()),
+                        ));
                         app.llm.provider_test_status = SharedString::from(if hidden_count > 0 {
                             format!(
                                 "Connected • {} usable {} ({hidden_count} unavailable hidden)",
@@ -798,10 +1213,22 @@ impl JinraiApp {
                         });
                     }
                     Ok(Err(err)) => {
-                        app.llm.provider_test_status = SharedString::from(format!("Failed: {err}"));
+                        let raw_err = format!("{err}");
+                        app.llm.provider_preflight = Some(build_provider_preflight_report(
+                            &prov_for_report,
+                            global_online,
+                            Err(&raw_err),
+                        ));
+                        app.llm.provider_test_status = SharedString::from(format!("Failed: {raw_err}"));
                     }
                     Err(err) => {
-                        app.llm.provider_test_status = SharedString::from(format!("Error: {err}"));
+                        let raw_err = format!("{err}");
+                        app.llm.provider_preflight = Some(build_provider_preflight_report(
+                            &prov_for_report,
+                            global_online,
+                            Err(&raw_err),
+                        ));
+                        app.llm.provider_test_status = SharedString::from(format!("Error: {raw_err}"));
                     }
                 }
                 cx.notify();
@@ -877,8 +1304,11 @@ impl JinraiApp {
         if !self.llm.selected_model.is_empty() {
             self.persist_active_session_model();
             self.apply_model_profile_for_active_model();
+        } else {
+            self.sync_thinking_to_active_model();
         }
         self.refresh_models(cx);
+        self.probe_active_model_thinking_async(cx);
         self.status_text = SharedString::from(format!(
             "Provider: {} ({})",
             prov.name,
@@ -1009,6 +1439,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
+        self.llm.session_thinking_pref = false;
         self.llm.thinking_enabled = false;
         self.persist_session_toggles();
         self.retry_failed_turn_by_id(turn_id, window, cx);
@@ -1183,6 +1614,7 @@ impl JinraiApp {
                                     app.results.thinking_overrides.clear();
                                     app.results.error_details_expanded.clear();
                                     app.results.render_prompt_expanded.clear();
+                                    app.results.edit_blocks_expanded.clear();
                                     app.results.pending_validator_repairs.clear();
                                     app.llm.last_prompt_tokens = None;
                                     app.sync_results_views(None, cx);
@@ -1386,13 +1818,19 @@ impl JinraiApp {
             return;
         }
 
-        let repair_prompt = build_validator_repair_prompt(
+        let mut repair_prompt = build_validator_repair_prompt(
             &repair.rel_path,
             repair.target.as_deref(),
             repair.kind.block_tag(),
             &repair.error_msg,
             &repair.failed_block,
         );
+        if let Some(ref up) = repair.user_prompt {
+            repair_prompt = format!("Original user request:\n{up}\n\n{repair_prompt}");
+        }
+        if let Some(ref live_ctx) = repair.live_context {
+            repair_prompt = format!("{live_ctx}\n\n{repair_prompt}");
+        }
         let messages = vec![
             ChatMessage {
                 role: "system".to_string(),
@@ -1544,6 +1982,16 @@ impl JinraiApp {
 
                 if repaired_ok {
                     app.results.pending_validator_repairs.remove(&repair.turn_id);
+                    // Replace the poisoned/malformed assistant turn in SQLite & Results with the
+                    // clean repaired block so broken XML never lingers in chat history!
+                    if !repair.turn_id.is_empty() && !norm.content.trim().is_empty() {
+                        let _ = app
+                            .store
+                            .update_turn_content(&repair.turn_id, &norm.content);
+                        if let Some(t) = app.turns.iter_mut().find(|t| t.id == repair.turn_id) {
+                            t.content = norm.content.clone();
+                        }
+                    }
                     app.status_text = SharedString::from(format!(
                         "Repaired syntax error (1/1) for {} — review diff (Alt+Y Approve • Alt+N Reject)",
                         repair.rel_path
@@ -1700,7 +2148,16 @@ impl JinraiApp {
                                     app.apply_model_profile_for_active_model();
                                 }
                             }
+                            for m in &models {
+                                if let Some(st) = m.supports_thinking {
+                                    app.llm
+                                        .thinking_caps_cache
+                                        .insert((prov_id_for_filter.clone(), m.name.clone()), st);
+                                }
+                            }
                             app.llm.models = models;
+                            app.sync_thinking_to_active_model();
+                            app.probe_active_model_thinking_async(cx);
                             app.refresh_gpu_telemetry(cx);
                             if !unverified.is_empty() {
                                 app.status_text = SharedString::from(format!(
@@ -1799,6 +2256,7 @@ impl JinraiApp {
                         app.llm.selected_model = first.name.clone();
                         app.persist_active_session_model();
                         app.apply_model_profile_for_active_model();
+                        app.probe_active_model_thinking_async(cx);
                     }
                     let count = app.llm.models.len();
                     app.status_text = SharedString::from(if hidden_total > 0 {
@@ -2001,6 +2459,41 @@ impl JinraiApp {
         }) = self.try_dispatch_slash_or_direct(&mut prompt, clear_main_prompt, window, cx) else {
             return;
         };
+
+        // Zero-LLM Natural-Language Rollback Fast Path (runs BEFORE model/online checks so
+        // rolling back a broken file works 100% offline even with no LLM model selected!).
+        if self.workspace.dir.is_some()
+            && self.prompt.intent_override == IntentOverride::Auto
+            && !auto_render_after_draw
+            && !force_ws_write
+            && web_search_query.is_none()
+            && let Some(target_opt) = detect_natural_rollback_intent(
+                &prompt,
+                &self.workspace.files,
+                self.workspace.active_doc.as_deref(),
+            )
+            && let Some(target_rel) = target_opt
+                .map(|f| self.resolve_workspace_rel_by_name(&f).unwrap_or(f))
+                .or_else(|| self.workspace.active_doc.clone())
+        {
+            if clear_main_prompt {
+                self.prompt.input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+            }
+            let session_id = self.active_session_id.clone();
+            self.record_prompt_history_entry(&prompt);
+            if let Ok(turn) = self.store.append_turn(&session_id, "user", &prompt, "", "") {
+                self.turns.push(turn);
+            }
+            self.prompt.in_place_streaming_turn_id = None;
+            self.undo_doc_edit_for_rel(&target_rel, true, Some(window), cx);
+            if self.results.autoscroll {
+                self.results.scroll.scroll_to_bottom();
+            }
+            return;
+        }
+
         let active_prov = self.active_llm_provider();
         if let Err(err) = enforce_global_online_gate(
             &active_prov.base_url,
@@ -2082,8 +2575,34 @@ impl JinraiApp {
             && web_search_query.is_none()
             && matches!(classified, PromptIntent::ComfyRender { target_image: None })
         {
-            auto_render_after_draw = true;
             draw_render_overrides = parse_render_overrides(&prompt, &self.comfy.workflows);
+            // Zero-LLM fast path: pure re-render commands ("render it", "draw it", "reroll 2mp 16:9")
+            // with an Active Image Prompt already set dispatch directly to ComfyUI—zero wasted tokens,
+            // zero prompt drift, and zero chance of hallucinated LLM tool-call JSON.
+            if let Some(active_prompt) = self
+                .comfy
+                .active_prompt
+                .as_deref()
+                .and_then(sanitize_active_comfy_prompt)
+                && is_pure_rerender_active_prompt(&prompt, &self.comfy.workflows)
+            {
+                self.prompt.in_place_streaming_turn_id = None;
+                self.sync_results_views(None, cx);
+                if in_place_turn_id.is_none() && self.results.autoscroll {
+                    self.results.scroll.scroll_to_bottom();
+                }
+                self.render_prompt_cards_in_comfy(
+                    vec![ParsedPromptCard {
+                        prompt: active_prompt,
+                        overrides: draw_render_overrides,
+                    }],
+                    RenderOverrides::default(),
+                    in_place_turn_id,
+                    cx,
+                );
+                return;
+            }
+            auto_render_after_draw = true;
             lock_online_off_for_turn = true;
             extra_system_prompt = Some(self.build_live_draw_system_prompt());
             reply_turn_kind = TurnKind::DrawPrompt;
@@ -2101,6 +2620,8 @@ impl JinraiApp {
             });
         }
         let mut pre_focus_structured: Option<(Option<String>, Option<usize>)> = None;
+        let mut active_table_ctx: Option<String> = None;
+        let mut active_structured_ctx: Option<String> = None;
         if let Some(root) = self.workspace.dir.clone() {
             let root = &root;
             // Phase 19: Resolve pinned workspace slices fresh from disk and inject them in
@@ -2179,6 +2700,7 @@ impl JinraiApp {
                 }
             }
 
+            let mut structured_surgical_handled = false;
             if is_target_table
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(wb) = self
@@ -2209,13 +2731,17 @@ impl JinraiApp {
                         sh.raw_cell_text(te.active_row, te.active_col)
                     ));
                 }
+                active_table_ctx = Some(tbl_ctx.clone());
                 messages.push(ChatMessage {
                     role: "system".to_string(),
                     content: tbl_ctx,
                 });
+                // Prevent generic `jinrai-file` workspace instructions from overriding
+                // `jinrai-table` surgical patch instructions (which caused LLMs to emit
+                // XML inside `jinrai-file path="...xlsx"`).
+                structured_surgical_handled = true;
             }
 
-            let mut structured_surgical_handled = false;
             if is_target_structured
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(doc) = self
@@ -2250,6 +2776,7 @@ impl JinraiApp {
                     .and_then(|_| self.doc.active_structured_node);
                 let struct_ctx =
                     build_structured_context_for_llm(&doc, &prompt, sel_node, ws_write_armed);
+                active_structured_ctx = Some(struct_ctx.clone());
                 messages.push(ChatMessage {
                     role: "system".to_string(),
                     content: struct_ctx,
@@ -2415,7 +2942,16 @@ impl JinraiApp {
             None
         };
 
-        let think_flag = self.llm.thinking_enabled;
+        // #14: Record local voice cadence & crutch-word baseline + commit any accepted autocorrect
+        self.commit_pending_autocorrect_analytics();
+        let _ = self.store.record_voice_sample(&prompt);
+
+        let active_caps = self.active_provider_capabilities();
+        let think_opt = if active_caps.supports_thinking {
+            Some(self.llm.thinking_enabled)
+        } else {
+            None
+        };
         let active_prov_for_opts = self.active_llm_provider();
         let chat_opts = self.effective_chat_options(&active_prov_for_opts);
         self.llm.busy = true;
@@ -2549,7 +3085,7 @@ impl JinraiApp {
                 global_online,
                 model_for_net,
                 final_messages,
-                Some(think_flag),
+                think_opt,
                 chat_opts,
                 cancel,
                 tx,
@@ -2612,7 +3148,13 @@ impl JinraiApp {
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
-                            let mut content = norm.content;
+                            let mut content = if reply_turn_kind == TurnKind::DrawPrompt
+                                || auto_render_after_draw
+                            {
+                                normalize_draw_prompt_reply(&norm.content)
+                            } else {
+                                norm.content
+                            };
                             if let Some(ref footer) = guide_footer
                                 && !content.trim().is_empty()
                             {
@@ -2670,23 +3212,70 @@ impl JinraiApp {
                             };
                             let mut validator_repair: Option<PendingValidatorRepair> = None;
                             if app.workspace.dir.is_some() {
-                                let fallback_doc = target_ws_doc
-                                    .as_deref()
-                                    .or(app.workspace.active_doc.as_deref());
+                                let fallback_doc_owned: Option<String> = target_ws_doc
+                                    .clone()
+                                    .or_else(|| app.workspace.active_doc.clone());
+                                let fallback_doc = fallback_doc_owned.as_deref();
                                 let table_patches = extract_table_patches(&content, fallback_doc);
                                 let table_parse_errors =
                                     extract_table_patch_errors(&content, fallback_doc);
                                 let structured_splices =
                                     extract_structured_splices(&content, fallback_doc);
-                                let proposals = if ws_write_armed {
+                                let had_table_patches = !table_patches.is_empty();
+                                let had_structured_splices = !structured_splices.is_empty();
+                                let mut proposals = if ws_write_armed {
                                     extract_file_proposals_with_fallback(&content, fallback_doc, true)
                                 } else {
                                     extract_file_proposals(&content, fallback_doc)
                                 };
+                                // Hard-block any `jinrai-file` targeting a binary `.xlsx` workbook
+                                // and route it into Validator Repair (with user request + live
+                                // slice context!) so the LLM self-corrects to `jinrai-table`!
+                                if table_patches.is_empty()
+                                    && validator_repair.is_none()
+                                    && let Some(bad_xlsx) = proposals.iter().find(|p| {
+                                        p.rel_path
+                                            .rsplit('.')
+                                            .next()
+                                            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+                                    })
+                                {
+                                    let active_sheet_hint = app
+                                        .doc
+                                        .active_table
+                                        .as_ref()
+                                        .filter(|wb| wb.rel_path == bad_xlsx.rel_path)
+                                        .and_then(|wb| wb.active_sheet(app.doc.active_table_sheet))
+                                        .map(|s| s.name.clone());
+                                    validator_repair = Some(PendingValidatorRepair {
+                                        turn_id: String::new(),
+                                        rel_path: bad_xlsx.rel_path.clone(),
+                                        target: active_sheet_hint,
+                                        kind: ValidatorRepairKind::TablePatch,
+                                        error_msg: format!(
+                                            "`{}` is a binary Excel (.xlsx) workbook and CANNOT be edited with `jinrai-file` or XML. Re-emit ONLY a surgical `jinrai-table` JSON block (`{{\"ops\": [{{\"op\": \"set_cell\", \"cell\": \"B8\", \"value\": ...}}]}}`).",
+                                            bad_xlsx.rel_path
+                                        ),
+                                        failed_block: bad_xlsx
+                                            .new_content
+                                            .chars()
+                                            .take(400)
+                                            .collect(),
+                                        user_prompt: Some(prompt.clone()),
+                                        live_context: active_table_ctx.clone(),
+                                    });
+                                }
+                                proposals.retain(|p| {
+                                    !is_binary_workspace_path(std::path::Path::new(&p.rel_path))
+                                });
                                 if !table_patches.is_empty() {
                                     let fail = app.propose_or_apply_table_patches(table_patches, cx);
                                     if validator_repair.is_none() {
-                                        validator_repair = fail;
+                                        validator_repair = fail.map(|mut r| {
+                                            r.user_prompt = Some(prompt.clone());
+                                            r.live_context = active_table_ctx.clone();
+                                            r
+                                        });
                                     }
                                 } else if let Some(parse_err) = table_parse_errors.into_iter().next()
                                 {
@@ -2697,17 +3286,44 @@ impl JinraiApp {
                                         kind: ValidatorRepairKind::TablePatch,
                                         error_msg: parse_err.error_message,
                                         failed_block: parse_err.raw_block,
+                                        user_prompt: Some(prompt.clone()),
+                                        live_context: active_table_ctx.clone(),
                                     });
                                 }
                                 if !structured_splices.is_empty() {
                                     let fail = app
                                         .propose_or_apply_structured_splices(structured_splices, cx);
                                     if validator_repair.is_none() {
-                                        validator_repair = fail;
+                                        validator_repair = fail.map(|mut r| {
+                                            r.user_prompt = Some(prompt.clone());
+                                            r.live_context = active_structured_ctx.clone();
+                                            r
+                                        });
                                     }
                                 }
                                 if !proposals.is_empty() {
                                     app.propose_or_apply_ws_writes(proposals, cx);
+                                } else if ws_write_armed
+                                    && !had_table_patches
+                                    && !had_structured_splices
+                                    && validator_repair.is_none()
+                                {
+                                    let active_sheet_hint = fallback_doc.and_then(|rel| {
+                                        app.doc
+                                            .active_table
+                                            .as_ref()
+                                            .filter(|wb| wb.rel_path == rel)
+                                            .and_then(|wb| wb.active_sheet(app.doc.active_table_sheet))
+                                            .map(|s| s.name.clone())
+                                    });
+                                    validator_repair = detect_missing_edit_patch_repair(
+                                        fallback_doc,
+                                        active_sheet_hint,
+                                        &prompt,
+                                        &content,
+                                        active_table_ctx.as_deref(),
+                                        active_structured_ctx.as_deref(),
+                                    );
                                 }
                             }
                             if let Some(repair) = validator_repair {
@@ -2786,7 +3402,13 @@ impl JinraiApp {
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
-                            let mut content = norm.content;
+                            let mut content = if reply_turn_kind == TurnKind::DrawPrompt
+                                || auto_render_after_draw
+                            {
+                                normalize_draw_prompt_reply(&norm.content)
+                            } else {
+                                norm.content
+                            };
                             if let Some(ref footer) = guide_footer
                                 && !content.trim().is_empty()
                             {
@@ -2940,4 +3562,66 @@ impl JinraiApp {
         .detach();
     }
 
+}
+
+/// Detects when an LLM replied with bare prose (zero `jinrai-table`, `jinrai-splice`, or
+/// `jinrai-file` blocks) even though `ws_write_armed == true` for a writable table or structured
+/// document. Instead of silently swallowing the edit request, routes into 1-shot Validator Repair
+/// (carrying the user prompt + live on-disk slice context so local models self-correct immediately
+/// in a clean, history-free call, and external providers surface a visible `[↻ Retry Repair]` action).
+pub(crate) fn detect_missing_edit_patch_repair(
+    fallback_doc: Option<&str>,
+    active_sheet_hint: Option<String>,
+    user_prompt: &str,
+    assistant_content: &str,
+    active_table_ctx: Option<&str>,
+    active_structured_ctx: Option<&str>,
+) -> Option<PendingValidatorRepair> {
+    let rel = fallback_doc?.trim();
+    if rel.is_empty() {
+        return None;
+    }
+    let trimmed = assistant_content.trim();
+    if trimmed.is_empty() || trimmed.ends_with('?') {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("no changes needed")
+        || low.contains("no change needed")
+        || low.contains("read-only")
+        || low.contains("cannot modify")
+        || low.contains("cannot edit")
+    {
+        return None;
+    }
+    let p = std::path::Path::new(rel);
+    if TableFileKind::from_path(p).is_some_and(|k| k.is_writable()) {
+        return Some(PendingValidatorRepair {
+            turn_id: String::new(),
+            rel_path: rel.to_string(),
+            target: active_sheet_hint,
+            kind: ValidatorRepairKind::TablePatch,
+            error_msg: format!(
+                "Your reply was prose only and did NOT emit a fenced `jinrai-table` JSON patch block for `{rel}`, so NO cells were modified. Compute the new value from the live on-disk cell value shown above and emit ONLY a single fenced `jinrai-table` JSON block."
+            ),
+            failed_block: trimmed.chars().take(400).collect(),
+            user_prompt: Some(user_prompt.to_string()),
+            live_context: active_table_ctx.map(str::to_string),
+        });
+    }
+    if is_structured_path(p) {
+        return Some(PendingValidatorRepair {
+            turn_id: String::new(),
+            rel_path: rel.to_string(),
+            target: None,
+            kind: ValidatorRepairKind::StructuredSplice,
+            error_msg: format!(
+                "Your reply was prose only and did NOT emit a fenced `jinrai-splice` edit block for `{rel}`, so NO changes were applied. Emit ONLY a single fenced `jinrai-splice` block for the requested edit."
+            ),
+            failed_block: trimmed.chars().take(400).collect(),
+            user_prompt: Some(user_prompt.to_string()),
+            live_context: active_structured_ctx.map(str::to_string),
+        });
+    }
+    None
 }

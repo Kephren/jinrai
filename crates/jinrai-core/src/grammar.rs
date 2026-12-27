@@ -160,6 +160,10 @@ pub enum GrammarCommand {
     /// Silence or restore a specific Harper rule name.
     IgnoreRule(String),
     ResetIgnored,
+    /// Toggle opt-in inline safe auto-correct (`/grammar autocorrect on|off`).
+    SetAutocorrect(bool),
+    /// Clear local SQLite writing analytics (`/grammar reset-analytics`).
+    ResetAnalytics,
     /// Hybrid collaborative LLM deep proofread (`/grammar --ai [focus]` or `/proofread [focus]`).
     AiProofread(String),
 }
@@ -186,6 +190,13 @@ pub fn parse_grammar_args(raw: &str) -> GrammarCommand {
         "strict" | "publish" => return GrammarCommand::SetMode(GrammarMode::Strict),
         "doc" | "document" | "file" => return GrammarCommand::CheckFile(None),
         "reset-ignored" | "unignore-all" => return GrammarCommand::ResetIgnored,
+        "reset-analytics" | "clear-analytics" => return GrammarCommand::ResetAnalytics,
+        "autocorrect" | "autocorrect on" | "autocorrect enable" => {
+            return GrammarCommand::SetAutocorrect(true);
+        }
+        "autocorrect off" | "autocorrect disable" => {
+            return GrammarCommand::SetAutocorrect(false);
+        }
         _ => {}
     }
     if let Some(rest) = trimmed
@@ -501,6 +512,85 @@ impl JinraiGrammarChecker {
             issue.snippet = extract_context_snippet(&orig_chars, c_start, c_end);
             out.push(issue);
         }
+
+        out.sort_by(|a, b| {
+            a.byte_range
+                .start
+                .cmp(&b.byte_range.start)
+                .then_with(|| a.byte_range.end.cmp(&b.byte_range.end))
+                .then_with(|| a.rule_name.cmp(&b.rule_name))
+        });
+        out.dedup_by(|a, b| a.byte_range == b.byte_range && a.message == b.message);
+        out
+    }
+
+    /// Runs `check_text_with_spell_hints` plus Jinrai's native zero-token editorial passes:
+    /// - #2 Real-Time Consistency Linter (in-doc + optional cross-workspace baseline)
+    /// - #4 Confusable-Word & Homophone Context Guard
+    /// - #7 Inline Echo & Proximity Radar (with optional offline Lexicon synonyms)
+    /// Deduplicates cleanly against Harper spans so no word ever gets double-underlined.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_text_with_editorial<F>(
+        &self,
+        text: &str,
+        mode: GrammarMode,
+        ignored_rules: &[String],
+        skip_spelling: bool,
+        active_cursor: Option<usize>,
+        spell_hints: &[(Range<usize>, String)],
+        workspace_baseline: Option<&crate::editorial::WorkspaceStyleBaseline>,
+        synonym_provider: F,
+    ) -> Vec<GrammarIssue>
+    where
+        F: FnMut(&str) -> Vec<String>,
+    {
+        let mut out = self.check_text_with_spell_hints(
+            text,
+            mode,
+            ignored_rules,
+            skip_spelling,
+            active_cursor,
+            spell_hints,
+        );
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':') {
+            return out;
+        }
+
+        let mut push_deduped = |extra: Vec<GrammarIssue>| {
+            for issue in extra {
+                let overlaps = out.iter().any(|existing| {
+                    existing.byte_range.start < issue.byte_range.end
+                        && issue.byte_range.start < existing.byte_range.end
+                });
+                if !overlaps {
+                    out.push(issue);
+                }
+            }
+        };
+
+        // #4 Confusable-Word & Homophone Context Guard (high-signal Grammar severity)
+        push_deduped(crate::editorial::check_confusable_issues(
+            text,
+            ignored_rules,
+            active_cursor,
+        ));
+        // #2 Real-Time Consistency Linter (in-doc + workspace style drift)
+        push_deduped(crate::editorial::check_consistency_issues(
+            text,
+            workspace_baseline,
+            ignored_rules,
+            active_cursor,
+        ));
+        // #7 Inline Echo & Proximity Radar (Standard/Strict modes + Lexicon synonyms)
+        push_deduped(crate::editorial::check_echo_issues(
+            text,
+            mode,
+            ignored_rules,
+            active_cursor,
+            40,
+            synonym_provider,
+        ));
 
         out.sort_by(|a, b| {
             a.byte_range

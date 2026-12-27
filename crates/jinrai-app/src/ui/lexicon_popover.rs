@@ -116,7 +116,7 @@ impl JinraiApp {
                             .text_base()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "Downloads directly into {db_display} (or run `jinrai lexicon install --full`)."
+                                "1-click install unlocks offline Definitions, Synonyms, Reverse Lookup, Word-Web, and expanded Spellcheck (saved to {db_display})."
                             )),
                     )
                     .child(
@@ -234,8 +234,267 @@ impl JinraiApp {
                     .py_3()
                     .text_base()
                     .text_color(theme.muted_foreground)
-                    .child("Type any word above and press Enter for full definitions, pronunciation, and register-filtered synonyms."),
+                    .child("Type any word for definitions & synonyms, or a description (e.g. “sound a frog makes”) for instant Reverse Lookup."),
             );
+        } else if let Some(rev_q) = self.lexicon.reverse_query.as_ref() {
+            let ai_busy = self.lexicon.ai_busy;
+            let sparse_local = self
+                .lexicon
+                .reverse_hits
+                .iter()
+                .filter(|h| h.source == "local")
+                .count()
+                < 3;
+            let insert_verb = if self.lexicon.replace_span {
+                "replace"
+            } else {
+                "insert"
+            };
+            body = body.child(
+                div()
+                    .id("lexicon-reverse-header")
+                    .test_support()
+                    .flex_shrink_0()
+                    .w_full()
+                    .px_1()
+                    .pb_1p5()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.55))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(theme.primary.opacity(0.16))
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.primary)
+                                    .child("Reverse Lookup"),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .italic()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(format!("“{rev_q}”")),
+                            ),
+                    )
+                    .child({
+                        let btn = Button::new("lexicon-ai-reverse-btn")
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .disabled(ai_busy)
+                            .label(if ai_busy {
+                                "AI searching…"
+                            } else {
+                                "AI Reverse"
+                            })
+                            .tooltip("Ask the active LLM for tip-of-the-tongue matches and verify them against your local dictionary")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_lexicon_ai_reverse(cx);
+                                this.refocus_lexicon_popover(window, cx);
+                            }));
+                        if sparse_local && !ai_busy {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    }),
+            );
+
+            if self.lexicon.reverse_hits.is_empty() {
+                body = body.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_3()
+                        .rounded_md()
+                        .bg(theme.secondary)
+                        .border_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("No exact offline gloss match — click AI Reverse above to ask your active model."),
+                );
+            } else {
+                for (idx, hit) in self.lexicon.reverse_hits.iter().enumerate() {
+                    let is_sel = idx == self.lexicon.selected_idx;
+                    let is_ai_verified = hit.source == "ai-verified";
+                    let is_ai_only = hit.source == "ai";
+                    body = body.child(
+                        div()
+                            .id(SharedString::from(format!("lexicon-reverse-row-{idx}")))
+                            .test_support()
+                            .flex_shrink_0()
+                            .w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if is_sel {
+                                theme.primary
+                            } else {
+                                theme.border.opacity(0.55)
+                            })
+                            .bg(if is_sel {
+                                theme.primary.opacity(0.14)
+                            } else {
+                                theme.background
+                            })
+                            .hover(|s| {
+                                if is_sel {
+                                    s
+                                } else {
+                                    s.bg(theme.list_hover).border_color(theme.border)
+                                }
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.accept_lexicon_reverse_hit(idx, window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_baseline()
+                                            .gap_1p5()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_bold()
+                                                    .text_color(theme.foreground)
+                                                    .child(hit.word.clone()),
+                                            )
+                                            .when(!hit.pos.is_empty(), |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_base()
+                                                        .italic()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(format!("({})", hit.pos)),
+                                                )
+                                            })
+                                            .when_some(hit.ipa.as_ref(), |row, ipa| {
+                                                row.child(
+                                                    div()
+                                                        .text_base()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(ipa.clone()),
+                                                )
+                                            })
+                                            .when(is_ai_verified, |row| {
+                                                row.child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .rounded_sm()
+                                                        .bg(theme.primary.opacity(0.16))
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.primary)
+                                                        .child("AI ✓"),
+                                                )
+                                            })
+                                            .when(is_ai_only, |row| {
+                                                row.child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .rounded_sm()
+                                                        .bg(theme.warning.opacity(0.18))
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.warning)
+                                                        .child("AI"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_shrink_0()
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "lexicon-reverse-inspect-{idx}"
+                                                    )))
+                                                    .test_support()
+                                                    .cursor_pointer()
+                                                    .text_base()
+                                                    .text_color(theme.primary)
+                                                    .hover(|s| s.underline())
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |this, _, window, cx| {
+                                                            this.inspect_lexicon_reverse_hit(
+                                                                idx, window, cx,
+                                                            );
+                                                            cx.stop_propagation();
+                                                        }),
+                                                    )
+                                                    .child("Define →"),
+                                            )
+                                            .when(is_sel, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.primary)
+                                                        .child(format!("Enter ({insert_verb})")),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .when(!hit.gloss.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child(hit.gloss.clone()),
+                                )
+                            })
+                            .when_some(hit.ai_note.as_ref(), |col, note| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .text_base()
+                                        .italic()
+                                        .text_color(theme.primary)
+                                        .child(note.clone()),
+                                )
+                            }),
+                    );
+                }
+            }
         } else if let Some(entry) = self.lexicon.entry.as_ref() {
             if !self.lexicon.suggestions.is_empty() {
                 body = body.child(
@@ -419,6 +678,7 @@ impl JinraiApp {
                                     .style(compact_markdown_table_style(
                                         self.config.ui.font_size,
                                         None,
+                                        cx,
                                     ))
                                     .selectable(true)
                                     .scrollable(false)
@@ -720,7 +980,8 @@ impl JinraiApp {
 
         // ── Footer (history back · AI links · Deck handoffs · bordered ? guide · resize grip) ──
         let ai_busy = self.lexicon.ai_busy;
-        let show_entry_links = !self.lexicon.help_open && has_store && has_entry;
+        let in_reverse = !self.lexicon.help_open && has_store && self.lexicon.reverse_query.is_some();
+        let show_entry_links = !self.lexicon.help_open && has_store && has_entry && !in_reverse;
         let show_history_back = !self.lexicon.help_open && !self.lexicon.history.is_empty();
         let handoff_word = self
             .lexicon
@@ -895,14 +1156,29 @@ impl JinraiApp {
                                 .child("Word-Web ↗"),
                         )
                     })
+                    .when(in_reverse, |row| {
+                        row.child(
+                            div()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("↑↓ select · Enter insert · Define → drill in · Esc close"),
+                        )
+                    })
                     .when(
-                        !self.lexicon.help_open && !show_entry_links && !show_history_back,
+                        !self.lexicon.help_open
+                            && !in_reverse
+                            && !show_entry_links
+                            && !show_history_back,
                         |row| {
                             row.child(
                                 div()
                                     .text_base()
                                     .text_color(theme.muted_foreground)
-                                    .child("Type + Enter • Ctrl+Tab Register • F1 Help"),
+                                    .child(if cfg!(target_os = "macos") {
+                                        "Type + Enter • ⌃Tab Register • F1 Help"
+                                    } else {
+                                        "Type + Enter • Ctrl+Tab Register • F1 Help"
+                                    }),
                             )
                         },
                     ),
@@ -1007,13 +1283,18 @@ impl JinraiApp {
                     cx.stop_propagation();
                     return;
                 }
-                if ks.modifiers.alt
-                    && !ks.modifiers.control
-                    && !ks.modifiers.platform
-                    && !ks.modifiers.shift
-                    && ks.key == "left"
-                    && !this.lexicon.history.is_empty()
-                {
+                let go_back_mod = if cfg!(target_os = "macos") {
+                    ks.modifiers.platform
+                        && ks.modifiers.alt
+                        && !ks.modifiers.control
+                        && !ks.modifiers.shift
+                } else {
+                    ks.modifiers.alt
+                        && !ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.shift
+                };
+                if go_back_mod && ks.key == "left" && !this.lexicon.history.is_empty() {
                     this.lexicon_go_back(window, cx);
                     this.refocus_lexicon_popover(window, cx);
                     cx.stop_propagation();
@@ -1224,7 +1505,8 @@ impl JinraiApp {
             for &(card_title, rows) in col_cards {
                 let mut body = div().flex().flex_col().gap(px(1.5));
                 for (row_idx, &(combo, desc)) in rows.iter().enumerate() {
-                    let tip = SharedString::from(format!("{combo} — {desc}"));
+                    let display_combo = crate::keybindings::format_platform_combo(combo);
+                    let tip = SharedString::from(format!("{display_combo} — {desc}"));
                     body = body.child(
                         div()
                             .id(SharedString::from(format!(
@@ -1256,7 +1538,7 @@ impl JinraiApp {
                                     .font_family(mono_font.clone())
                                     .font_semibold()
                                     .text_color(fg)
-                                    .child(combo),
+                                    .child(display_combo),
                             )
                             .child(
                                 div()

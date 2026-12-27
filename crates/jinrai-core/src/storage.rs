@@ -244,6 +244,80 @@ pub struct SearchHit {
     pub role: String,
     pub model: String,
     pub snippet: String,
+    pub created_at: String,
+}
+
+/// Format an RFC3339 timestamp into fixed compact local ISO-ish time (`YYYY-MM-DD HH:MM`).
+pub fn format_local_iso_minute(rfc3339: &str) -> String {
+    let trimmed = rfc3339.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return dt
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+    }
+    // Graceful fallback for non-RFC3339 timestamps (e.g. `YYYY-MM-DD HH:MM:SS`)
+    let compact: String = trimmed.chars().take(16).collect();
+    compact.replace('T', " ")
+}
+
+/// Format a Unix epoch nanosecond timestamp (e.g. workspace file `mtime_ns`) into fixed
+/// compact local ISO-ish time (`YYYY-MM-DD HH:MM`). Returns empty string when `mtime_ns == 0`.
+pub fn format_local_iso_minute_from_ns(mtime_ns: u64) -> String {
+    if mtime_ns == 0 {
+        return String::new();
+    }
+    let secs = (mtime_ns / 1_000_000_000) as i64;
+    let nanos = (mtime_ns % 1_000_000_000) as u32;
+    chrono::DateTime::<Utc>::from_timestamp(secs, nanos)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// Returns `true` when any RFC3339 timestamp in `timestamps` falls on a local date
+/// other than today (e.g. a multi-day or older session), so Timeline cards include `MM-DD`.
+pub fn timeline_needs_date<'a, I>(timestamps: I) -> bool
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let today = chrono::Local::now().date_naive();
+    timestamps.into_iter().any(|raw| {
+        chrono::DateTime::parse_from_rfc3339(raw.trim())
+            .map(|dt| dt.with_timezone(&chrono::Local).date_naive() != today)
+            .unwrap_or(false)
+    })
+}
+
+/// Format an RFC3339 timestamp in the user's local timezone for Timeline cards:
+/// `HH:MM` for same-day sessions, or `MM-DD HH:MM` when the session spans/comes from earlier days.
+pub fn format_local_timeline_stamp(rfc3339: &str, include_date: bool) -> String {
+    let trimmed = rfc3339.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        let local = dt.with_timezone(&chrono::Local);
+        return if include_date {
+            local.format("%m-%d %H:%M").to_string()
+        } else {
+            local.format("%H:%M").to_string()
+        };
+    }
+    if let Some(t_idx) = trimmed.find('T').or_else(|| trimmed.find(' ')) {
+        let rest = &trimmed[t_idx + 1..];
+        let hhmm: String = rest.chars().take(5).collect();
+        if !hhmm.is_empty() {
+            return hhmm;
+        }
+    }
+    trimmed.chars().take(8).collect()
 }
 
 /// Sentinel characters emitted by `search_global`'s SQLite FTS5 `snippet()`.
@@ -402,7 +476,7 @@ impl JinraiStore {
                 thinking INTEGER NOT NULL DEFAULT 1,
                 online INTEGER NOT NULL DEFAULT 0,
                 images INTEGER NOT NULL DEFAULT 1,
-                comfy_enabled INTEGER NOT NULL DEFAULT 0,
+                comfy_enabled INTEGER NOT NULL DEFAULT 1,
                 workspace_dir TEXT,
                 workspace_mode TEXT NOT NULL DEFAULT 'approval',
                 workspace_pane_open INTEGER NOT NULL DEFAULT 0,
@@ -496,6 +570,34 @@ impl JinraiStore {
             CREATE TABLE IF NOT EXISTS deck_stars (
                 rel_key TEXT PRIMARY KEY,
                 starred INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS writing_typo_pairs (
+                from_word TEXT NOT NULL,
+                to_word TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 1,
+                last_seen TEXT NOT NULL,
+                PRIMARY KEY (from_word, to_word)
+            );
+
+            CREATE TABLE IF NOT EXISTS writing_rule_dismissals (
+                rule_name TEXT PRIMARY KEY,
+                count INTEGER NOT NULL DEFAULT 1,
+                last_seen TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS writing_crutch_counts (
+                word TEXT PRIMARY KEY,
+                count INTEGER NOT NULL DEFAULT 0,
+                last_seen TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS writing_voice_stats (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                total_words INTEGER NOT NULL DEFAULT 0,
+                total_sentences INTEGER NOT NULL DEFAULT 0,
+                prompts_analyzed INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
 
@@ -680,7 +782,7 @@ impl JinraiStore {
             thinking: true,
             online: false,
             images: true,
-            comfy_enabled: false,
+            comfy_enabled: true,
             comfy_workflow: None,
             active_comfy_prompt: None,
             active_comfy_prompt_source: None,
@@ -1945,6 +2047,15 @@ impl JinraiStore {
     }
 
     pub fn search_global(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_global_sorted(query, limit, false)
+    }
+
+    pub fn search_global_sorted(
+        &self,
+        query: &str,
+        limit: usize,
+        newest_first: bool,
+    ) -> Result<Vec<SearchHit>> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
@@ -1955,16 +2066,28 @@ impl JinraiStore {
             .map(|tok| format!("\"{}\"*", tok.replace('"', "")))
             .collect::<Vec<_>>()
             .join(" ");
-        let mut stmt = self.conn.prepare(
+        let sql = if newest_first {
             "SELECT s.id, s.name, t.id, t.role, t.model,
-                    snippet(turns_fts, -1, char(1), char(2), '…', 20)
+                    snippet(turns_fts, -1, char(1), char(2), '…', 20),
+                    t.created_at
+             FROM turns_fts
+             JOIN turns t ON t.id = turns_fts.turn_id
+             JOIN sessions s ON s.id = turns_fts.session_id
+             WHERE turns_fts MATCH ?1
+             ORDER BY t.created_at DESC, rank
+             LIMIT ?2"
+        } else {
+            "SELECT s.id, s.name, t.id, t.role, t.model,
+                    snippet(turns_fts, -1, char(1), char(2), '…', 20),
+                    t.created_at
              FROM turns_fts
              JOIN turns t ON t.id = turns_fts.turn_id
              JOIN sessions s ON s.id = turns_fts.session_id
              WHERE turns_fts MATCH ?1
              ORDER BY rank
-             LIMIT ?2",
-        )?;
+             LIMIT ?2"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![fts_query, limit as i64], |r| {
             Ok(SearchHit {
                 session_id: r.get(0)?,
@@ -1973,6 +2096,7 @@ impl JinraiStore {
                 role: r.get(3)?,
                 model: r.get(4)?,
                 snippet: r.get(5)?,
+                created_at: r.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2145,12 +2269,23 @@ impl JinraiStore {
     }
 
     /// Runs a BM25-ranked SQLite FTS5 query across all indexed chunks in `root`,
-    /// returning exact canonical `rel_path` + `node_addr` jump targets and highlighted snippets.
+    /// returning exact canonical `rel_path` + `node_addr` jump targets, highlighted snippets,
+    /// and file last-modified timestamps (`mtime_ns`).
     pub fn search_workspace(
         &self,
         root: &Path,
         query: &str,
         limit: usize,
+    ) -> Result<Vec<WorkspaceSearchHit>> {
+        self.search_workspace_sorted(root, query, limit, false)
+    }
+
+    pub fn search_workspace_sorted(
+        &self,
+        root: &Path,
+        query: &str,
+        limit: usize,
+        newest_first: bool,
     ) -> Result<Vec<WorkspaceSearchHit>> {
         let q = query.trim();
         if q.is_empty() {
@@ -2168,17 +2303,34 @@ impl JinraiStore {
         if fts_query.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
+        let sql = if newest_first {
             "SELECT c.rel_path, c.node_addr, c.title,
                     snippet(workspace_chunks_fts, 5, char(1), char(2), '…', 20),
-                    c.est_tokens
+                    c.est_tokens,
+                    COALESCE(m.mtime_ns, 0)
              FROM workspace_chunks_fts
              JOIN workspace_chunks c ON c.id = workspace_chunks_fts.chunk_id
+             LEFT JOIN workspace_files_meta m
+               ON m.workspace_root = c.workspace_root AND m.rel_path = c.rel_path
+             WHERE workspace_chunks_fts.workspace_root = ?1
+               AND workspace_chunks_fts MATCH ?2
+             ORDER BY COALESCE(m.mtime_ns, 0) DESC, rank
+             LIMIT ?3"
+        } else {
+            "SELECT c.rel_path, c.node_addr, c.title,
+                    snippet(workspace_chunks_fts, 5, char(1), char(2), '…', 20),
+                    c.est_tokens,
+                    COALESCE(m.mtime_ns, 0)
+             FROM workspace_chunks_fts
+             JOIN workspace_chunks c ON c.id = workspace_chunks_fts.chunk_id
+             LEFT JOIN workspace_files_meta m
+               ON m.workspace_root = c.workspace_root AND m.rel_path = c.rel_path
              WHERE workspace_chunks_fts.workspace_root = ?1
                AND workspace_chunks_fts MATCH ?2
              ORDER BY rank
-             LIMIT ?3",
-        )?;
+             LIMIT ?3"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![ws_key, fts_query, limit as i64], |r| {
             Ok(WorkspaceSearchHit {
                 rel_path: r.get(0)?,
@@ -2186,6 +2338,7 @@ impl JinraiStore {
                 title: r.get(2)?,
                 snippet: r.get(3)?,
                 est_tokens: r.get::<_, i64>(4)?.max(0) as usize,
+                mtime_ns: r.get::<_, i64>(5)?.max(0) as u64,
             })
         })?;
         let mut out = Vec::new();
@@ -2193,6 +2346,232 @@ impl JinraiStore {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    // ── Phase 30B: Local Writing Voice Fingerprint & Personal Typo Analytics (#14) ──
+
+    /// Records a user-accepted spelling, autocorrect, or confusable replacement (`from_word -> to_word`)
+    /// and returns the updated lifetime count for that pair.
+    pub fn record_typo_pair(&self, from_word: &str, to_word: &str) -> Result<usize> {
+        let from = from_word.trim().to_ascii_lowercase();
+        let to = to_word.trim().to_ascii_lowercase();
+        if from.is_empty() || to.is_empty() || from == to {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO writing_typo_pairs (from_word, to_word, count, last_seen)
+             VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(from_word, to_word)
+             DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
+            params![from, to, now],
+        )?;
+        let count: i64 = self.conn.query_row(
+            "SELECT count FROM writing_typo_pairs WHERE from_word = ?1 AND to_word = ?2",
+            params![from, to],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Returns the user's highest-count personal correction for `word` (used to promote personal
+    /// typo pairs to suggestion #1 in spellcheck menus).
+    pub fn preferred_typo_correction(&self, word: &str) -> Result<Option<String>> {
+        let low = word.trim().to_ascii_lowercase();
+        if low.is_empty() {
+            return Ok(None);
+        }
+        let res = self
+            .conn
+            .query_row(
+                "SELECT to_word FROM writing_typo_pairs
+                 WHERE from_word = ?1
+                 ORDER BY count DESC, last_seen DESC
+                 LIMIT 1",
+                params![low],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(res)
+    }
+
+    /// Loads all personal typo pairs `(from_word -> (best_to_word, count))` ordered by frequency
+    /// so spellcheck menus can promote `count >= 1` to #1 and safe auto-correct can graduate `count >= 3`.
+    pub fn load_typo_pair_map(&self) -> Result<HashMap<String, (String, usize)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT from_word, to_word, count
+             FROM writing_typo_pairs
+             ORDER BY count DESC, last_seen DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?.max(0) as usize,
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (from, to, cnt) = row?;
+            map.entry(from).or_insert((to, cnt));
+        }
+        Ok(map)
+    }
+
+    /// Loads high-confidence learned personal typo pairs (`count >= min_count`) for safe auto-correct (#17).
+    pub fn load_learned_autocorrect_pairs(
+        &self,
+        min_count: usize,
+    ) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT from_word, to_word, count
+             FROM writing_typo_pairs
+             WHERE count >= ?1
+             ORDER BY count DESC, last_seen DESC",
+        )?;
+        let rows = stmt.query_map(params![min_count as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (from, to) = row?;
+            map.entry(from).or_insert(to);
+        }
+        Ok(map)
+    }
+
+    /// Records a grammar rule mute/dismissal and returns its cumulative count.
+    pub fn record_rule_dismissal(&self, rule_name: &str) -> Result<usize> {
+        let rule = rule_name.trim();
+        if rule.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO writing_rule_dismissals (rule_name, count, last_seen)
+             VALUES (?1, 1, ?2)
+             ON CONFLICT(rule_name)
+             DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
+            params![rule, now],
+        )?;
+        let count: i64 = self.conn.query_row(
+            "SELECT count FROM writing_rule_dismissals WHERE rule_name = ?1",
+            params![rule],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Updates local word/sentence cadence baseline and crutch-word counts from a prompt or saved doc.
+    pub fn record_voice_sample(&self, text: &str) -> Result<()> {
+        let (words, sentences, crutches) = crate::editorial::scan_crutch_words_and_cadence(text);
+        if words == 0 {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO writing_voice_stats (id, total_words, total_sentences, prompts_analyzed, updated_at)
+             VALUES (1, ?1, ?2, 1, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+               total_words = total_words + excluded.total_words,
+               total_sentences = total_sentences + excluded.total_sentences,
+               prompts_analyzed = prompts_analyzed + 1,
+               updated_at = excluded.updated_at",
+            params![words as i64, sentences as i64, now],
+        )?;
+        for (word, cnt) in crutches {
+            self.conn.execute(
+                "INSERT INTO writing_crutch_counts (word, count, last_seen)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(word) DO UPDATE SET
+                   count = count + excluded.count,
+                   last_seen = excluded.last_seen",
+                params![word, cnt as i64, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Loads the local Writing Voice Fingerprint & Personal Analytics snapshot.
+    pub fn load_writing_voice_snapshot(&self) -> Result<crate::editorial::WritingVoiceSnapshot> {
+        let mut snap = crate::editorial::WritingVoiceSnapshot::default();
+        if let Some((w, s, p)) = self
+            .conn
+            .query_row(
+                "SELECT total_words, total_sentences, prompts_analyzed FROM writing_voice_stats WHERE id = 1",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?.max(0) as usize,
+                        r.get::<_, i64>(1)?.max(0) as usize,
+                        r.get::<_, i64>(2)?.max(0) as usize,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            snap.total_words = w;
+            snap.total_sentences = s;
+            snap.prompts_analyzed = p;
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT from_word, to_word, count FROM writing_typo_pairs
+                 ORDER BY count DESC, last_seen DESC LIMIT 12",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(crate::editorial::TypoPairStat {
+                    from_word: r.get(0)?,
+                    to_word: r.get(1)?,
+                    count: r.get::<_, i64>(2)?.max(0) as usize,
+                })
+            })?;
+            for r in rows {
+                snap.top_typos.push(r?);
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT word, count FROM writing_crutch_counts
+                 ORDER BY count DESC, word ASC LIMIT 12",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(crate::editorial::CrutchWordStat {
+                    word: r.get(0)?,
+                    count: r.get::<_, i64>(1)?.max(0) as usize,
+                })
+            })?;
+            for r in rows {
+                snap.top_crutches.push(r?);
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT rule_name, count FROM writing_rule_dismissals
+                 ORDER BY count DESC, last_seen DESC LIMIT 10",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(crate::editorial::RuleDismissalStat {
+                    rule_name: r.get(0)?,
+                    count: r.get::<_, i64>(1)?.max(0) as usize,
+                })
+            })?;
+            for r in rows {
+                snap.top_dismissed_rules.push(r?);
+            }
+        }
+        Ok(snap)
+    }
+
+    /// Clears all local writing analytics tables (typo pairs, crutch counts, dismissals, voice baseline).
+    pub fn reset_writing_analytics(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM writing_typo_pairs;
+             DELETE FROM writing_rule_dismissals;
+             DELETE FROM writing_crutch_counts;
+             DELETE FROM writing_voice_stats;",
+        )?;
+        Ok(())
     }
 
     /// Syncs Jinrai's compiled App Capability & Playbook catalog into SQLite FTS5 (`app_guide_fts`).
@@ -2991,5 +3370,160 @@ mod tests {
         assert_eq!(reset.active_comfy_prompt, None);
         assert_eq!(reset.active_comfy_prompt_source, None);
         assert_eq!(reset.active_comfy_negative, None);
+    }
+
+    #[test]
+    fn search_timestamps_newest_sort_and_local_formatters_work() {
+        let tmp = std::env::temp_dir().join(format!(
+            "jinrai-ws-ts-sort-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = JinraiStore::open(&tmp.join("jinrai.db")).unwrap();
+        let s = store
+            .create_session("Chronicle", "http://localhost:11434", "gemma4:latest")
+            .unwrap();
+        let t_old = store
+            .append_turn(
+                &s.id,
+                "user",
+                "obsidian obsidian obsidian lantern note",
+                "",
+                "",
+            )
+            .unwrap();
+        let t_new = store
+            .append_turn(
+                &s.id,
+                "user",
+                "obsidian dusk draft",
+                "",
+                "",
+            )
+            .unwrap();
+        // Force distinct RFC3339 timestamps where the older turn has higher BM25 term frequency
+        store
+            .conn
+            .execute(
+                "UPDATE turns SET created_at = '2026-01-10T08:00:00+00:00' WHERE id = ?1",
+                params![t_old.id],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE turns SET created_at = '2026-12-20T18:30:00+00:00' WHERE id = ?1",
+                params![t_new.id],
+            )
+            .unwrap();
+
+        let by_rel = store.search_global_sorted("obsidian", 10, false).unwrap();
+        assert_eq!(by_rel.len(), 2);
+        assert_eq!(by_rel[0].turn_id, t_old.id, "BM25 relevance puts higher-TF turn first");
+        assert_eq!(by_rel[0].created_at, "2026-01-10T08:00:00+00:00");
+
+        let by_newest = store.search_global_sorted("obsidian", 10, true).unwrap();
+        assert_eq!(by_newest.len(), 2);
+        assert_eq!(by_newest[0].turn_id, t_new.id, "Newest sort puts newer created_at first");
+        assert_eq!(by_newest[1].turn_id, t_old.id);
+
+        // Workspace mtime_ns + newest sort
+        let ws_dir = tmp.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join("older.md"), "# Old\nstarlight starlight starlight").unwrap();
+        std::fs::write(ws_dir.join("newer.md"), "# New\nstarlight single mention").unwrap();
+        store.sync_workspace_index(&ws_dir).unwrap();
+        let canon = ws_dir.canonicalize().unwrap().to_string_lossy().to_string();
+        store
+            .conn
+            .execute(
+                "UPDATE workspace_files_meta SET mtime_ns = 1700000000000000000 WHERE workspace_root = ?1 AND rel_path = 'older.md'",
+                params![canon],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE workspace_files_meta SET mtime_ns = 1760000000000000000 WHERE workspace_root = ?1 AND rel_path = 'newer.md'",
+                params![canon],
+            )
+            .unwrap();
+
+        let ws_newest = store.search_workspace_sorted(&ws_dir, "starlight", 10, true).unwrap();
+        assert_eq!(ws_newest.len(), 2);
+        assert_eq!(ws_newest[0].rel_path, "newer.md");
+        assert_eq!(ws_newest[0].mtime_ns, 1760000000000000000);
+        assert_eq!(ws_newest[1].rel_path, "older.md");
+        assert!(!format_local_iso_minute_from_ns(ws_newest[0].mtime_ns).is_empty());
+        assert_eq!(format_local_iso_minute_from_ns(0), "");
+
+        // Local timestamp formatters produce fixed YYYY-MM-DD HH:MM and timeline date awareness
+        let iso = format_local_iso_minute("2026-12-20T18:30:00+00:00");
+        assert_eq!(iso.len(), 16, "expected YYYY-MM-DD HH:MM, got {iso}");
+        assert_eq!(&iso[4..5], "-");
+        assert_eq!(&iso[10..11], " ");
+        assert_eq!(&iso[13..14], ":");
+
+        let today_rfc = Utc::now().to_rfc3339();
+        assert!(!timeline_needs_date([today_rfc.as_str()]));
+        assert!(timeline_needs_date([today_rfc.as_str(), "2025-05-01T12:00:00+00:00"]));
+        assert_eq!(format_local_timeline_stamp(&today_rfc, false).len(), 5);
+        assert_eq!(format_local_timeline_stamp("2025-05-01T12:00:00+00:00", true).len(), 11);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn writing_voice_analytics_typo_pairs_dismissals_and_reset_work() {
+        let tmp = std::env::temp_dir().join(format!(
+            "jinrai-voice-analytics-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = JinraiStore::open(&tmp.join("jinrai.db")).unwrap();
+
+        assert_eq!(store.record_typo_pair("jinari", "jinrai").unwrap(), 1);
+        assert_eq!(store.record_typo_pair("jinari", "jinrai").unwrap(), 2);
+        assert_eq!(
+            store.preferred_typo_correction("Jinari").unwrap().as_deref(),
+            Some("jinrai")
+        );
+        // Not yet graduated to auto-correct (threshold = 3)
+        assert!(store.load_learned_autocorrect_pairs(3).unwrap().is_empty());
+        assert_eq!(store.record_typo_pair("jinari", "jinrai").unwrap(), 3);
+        assert_eq!(
+            store
+                .load_learned_autocorrect_pairs(3)
+                .unwrap()
+                .get("jinari")
+                .map(String::as_str),
+            Some("jinrai")
+        );
+
+        assert_eq!(store.record_rule_dismissal("WordEcho").unwrap(), 1);
+        assert_eq!(store.record_rule_dismissal("WordEcho").unwrap(), 2);
+        store
+            .record_voice_sample("I just really think this draft is very clear. Really sharp.")
+            .unwrap();
+
+        let snap = store.load_writing_voice_snapshot().unwrap();
+        assert_eq!(snap.prompts_analyzed, 1);
+        assert_eq!(snap.total_sentences, 2);
+        assert_eq!(snap.top_typos[0].from_word, "jinari");
+        assert_eq!(snap.top_typos[0].count, 3);
+        assert_eq!(snap.top_dismissed_rules[0].rule_name, "WordEcho");
+        assert_eq!(snap.top_dismissed_rules[0].count, 2);
+        assert!(snap.top_crutches.iter().any(|c| c.word == "really" && c.count == 2));
+
+        store.reset_writing_analytics().unwrap();
+        assert!(store.load_writing_voice_snapshot().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

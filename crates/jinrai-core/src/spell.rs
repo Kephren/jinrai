@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -134,6 +135,16 @@ fn find_hunspell_dict_pair() -> Option<(PathBuf, PathBuf)> {
         && let Some(parent) = personal.parent()
     {
         dirs.push(parent.join("hunspell"));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        // macOS per-user Spelling directory (`~/Library/Spelling`)
+        dirs.push(home.join("Library").join("Spelling"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        dirs.push(appdata.join("hunspell"));
+    }
+    if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        dirs.push(local_appdata.join("hunspell"));
     }
     dirs.extend([
         PathBuf::from("/usr/share/hunspell"),
@@ -496,14 +507,62 @@ fn match_prefix_case(prefix: &str, word: &str) -> String {
     word.to_string()
 }
 
-/// Pure-Rust Hunspell spellchecker with personal `~/.config/jinrai/dictionary.txt` support
-/// and an O(log N) binary-searched prefix vocabulary expanded from Hunspell `.dic`/`.aff`.
+#[derive(Default)]
+struct LexiconSpellBridge {
+    db_path: Option<PathBuf>,
+    store: Option<crate::lexicon::LexiconStore>,
+    attempted_open: bool,
+    cache: HashMap<String, bool>,
+}
+
+impl LexiconSpellBridge {
+    fn set_db_path(&mut self, path: Option<PathBuf>) {
+        // Always drop any open SQLite handle and clear memoized results so
+        // Core -> Full upgrades, reinstalls, or pre-swap handle release take effect immediately.
+        self.db_path = path;
+        self.store = None;
+        self.attempted_open = false;
+        self.cache.clear();
+    }
+
+    fn check(&mut self, word: &str) -> bool {
+        if let Some(&cached) = self.cache.get(word) {
+            return cached;
+        }
+        if !self.attempted_open
+            && let Some(ref p) = self.db_path
+        {
+            self.attempted_open = true;
+            if let Ok(st) = crate::lexicon::LexiconStore::open_readonly(p)
+                && st.is_installed()
+            {
+                self.store = Some(st);
+            }
+        }
+        let valid = self
+            .store
+            .as_ref()
+            .is_some_and(|st| st.is_valid_spelled_word(word));
+        if self.cache.len() >= 8192 {
+            self.cache.clear();
+        }
+        self.cache.insert(word.to_string(), valid);
+        valid
+    }
+}
+
+/// Pure-Rust layered spellchecker combining:
+/// 1. Built-in tech whitelist & personal `~/.config/jinrai/dictionary.txt`
+/// 2. System Hunspell `.aff`/`.dic` (`spellbook`) when installed
+/// 3. Harper's embedded `FstDictionary::curated()` (in-memory union on all OSes)
+/// 4. Guarded, case-aware `lexicon.db` fallback (memoized `<0.01 ms`, zero startup I/O)
 pub struct JinraiSpellChecker {
     dict: Option<spellbook::Dictionary>,
     vocab_sorted: Vec<String>,
     personal: HashSet<String>,
     whitelist: HashSet<&'static str>,
     personal_path: Option<PathBuf>,
+    lexicon_bridge: Mutex<LexiconSpellBridge>,
 }
 
 impl JinraiSpellChecker {
@@ -515,12 +574,16 @@ impl JinraiSpellChecker {
             let dict = spellbook::Dictionary::new(&aff, &dic).ok()?;
             Some((dict, aff, dic))
         });
-        match loaded {
+        let mut checker = match loaded {
             Some((dict, aff, dic)) => {
                 Self::from_parts_with_raw(Some(dict), Some(&aff), Some(&dic), personal_path)
             }
             None => Self::from_parts_with_raw(None, None, None, personal_path),
+        };
+        if let Ok(lex_path) = crate::lexicon::default_lexicon_db_path() {
+            checker.set_lexicon_db_path(Some(lex_path));
         }
+        checker
     }
 
     pub fn from_parts(
@@ -555,6 +618,14 @@ impl JinraiSpellChecker {
             personal,
             whitelist,
             personal_path,
+            lexicon_bridge: Mutex::new(LexiconSpellBridge::default()),
+        }
+    }
+
+    /// Configures (or reloads after install) the optional `lexicon.db` fallback path.
+    pub fn set_lexicon_db_path(&mut self, path: Option<PathBuf>) {
+        if let Ok(mut bridge) = self.lexicon_bridge.lock() {
+            bridge.set_db_path(path);
         }
     }
 
@@ -640,16 +711,25 @@ impl JinraiSpellChecker {
             word
         };
         let low = w.to_lowercase();
+        // Layer 1: Tech whitelist + personal dictionary.txt
         if self.whitelist.contains(low.as_str()) || self.personal.contains(&low) {
             return true;
         }
-        match &self.dict {
-            Some(d) => d.check(w) || d.check(&low),
-            None => {
-                let curated = FstDictionary::curated();
-                curated.contains_word_str(w) || curated.contains_word_str(&low)
-            }
+        // Layer 2: System Hunspell (.aff/.dic)
+        if let Some(d) = &self.dict
+            && (d.check(w) || d.check(&low))
+        {
+            return true;
         }
+        // Layer 3: Harper's embedded curated dictionary (free in-memory union on all OSes)
+        let curated = FstDictionary::curated();
+        if curated.contains_word_str(w) || curated.contains_word_str(&low) {
+            return true;
+        }
+        // Layer 4: Case-aware, guarded lexicon.db fallback (WordNet + Wiktionary, memoized)
+        self.lexicon_bridge
+            .lock()
+            .is_ok_and(|mut bridge| bridge.check(w))
     }
 
     /// Returns UTF-8 byte ranges of misspelled words in `text`, in ascending order.
@@ -977,6 +1057,80 @@ mod tests {
         assert!(!checker.is_word_correct("quuxblarg"));
         checker.learn("quuxblarg").unwrap();
         assert!(checker.is_word_correct("quuxblarg"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unified_spellcheck_lexicon_bridge_accepts_ribbit_and_inflections_but_rejects_typos_and_surnames() {
+        let dir = std::env::temp_dir().join(format!("jinrai_spell_lex_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let personal_path = dir.join("dictionary.txt");
+        let lex_path = dir.join("lexicon.db");
+
+        {
+            let mut lstore = crate::lexicon::LexiconStore::create_fresh(&lex_path).unwrap();
+            let wk = concat!(
+                r#"{"word":"ribbit","pos":"noun","senses":[{"glosses":["The vocal sound made by a frog or toad."]}]}"#, "\n",
+                r#"{"word":"ribbit","pos":"verb","senses":[{"glosses":["To make the sound of a frog or toad."]}]}"#, "\n",
+                r#"{"word":"petrichor","pos":"noun","senses":[{"glosses":["The earthy scent after rain falls on dry soil."]}]}"#, "\n",
+                r#"{"word":"Teh","pos":"noun","senses":[{"glosses":["A surname from Hokkien."]}]}"#, "\n",
+                r#"{"word":"TEH","pos":"noun","senses":[{"glosses":["Trans Europe Halles, a European cultural organization."]}]}"#, "\n",
+                r#"{"word":"recieve","pos":"verb","senses":[{"glosses":["Misspelling of receive."]}]}"#, "\n",
+                r#"{"word":"zlorp","pos":"adj","senses":[{"glosses":["Obsolete spelling of zlorp."],"tags":["obsolete"]}]}"#, "\n"
+            );
+            lstore.import_kaikki_reader(wk.as_bytes()).unwrap();
+            lstore.create_indexes().unwrap();
+            lstore.set_meta("pack", "full").unwrap();
+        }
+
+        let mut checker = JinraiSpellChecker::from_parts(None, Some(personal_path));
+        // Without lexicon bridge, ribbit and petrichor are missing from conservative dictionaries
+        checker.set_lexicon_db_path(Some(lex_path));
+
+        // Valid Lexicon words + sentence-initial Title Case + POS-gated regular inflections
+        for good in [
+            "ribbit",
+            "Ribbit",
+            "ribbits",
+            "ribbited",
+            "ribbitted",
+            "ribbiting",
+            "ribbit's",
+            "ribbit’s",
+            "petrichor",
+            "Petrichor",
+            "petrichors",
+        ] {
+            assert!(
+                checker.is_word_correct(good),
+                "expected unified spellchecker to accept '{good}'"
+            );
+        }
+
+        // Typos, proper-noun-only surname/acronym coincidences, misspellings & obsolete tags stay flagged!
+        for bad in ["teh", "Teh", "recieve", "zlorp", "quuxblarg", "ribbitly"] {
+            assert!(
+                !checker.is_word_correct(bad),
+                "expected unified spellchecker to reject '{bad}'"
+            );
+        }
+
+        // Upgrading/reinstalling lexicon.db in place at the exact same path must invalidate cached misses
+        assert!(!checker.is_word_correct("sonder"));
+        checker.set_lexicon_db_path(None);
+        {
+            let mut lstore = crate::lexicon::LexiconStore::create_fresh(&dir.join("lexicon.db")).unwrap();
+            let wk = r#"{"word":"sonder","pos":"noun","senses":[{"glosses":["The profound feeling of realizing everyone has a complex life."]}]}"#;
+            lstore.import_kaikki_reader(wk.as_bytes()).unwrap();
+            lstore.create_indexes().unwrap();
+            lstore.set_meta("pack", "full").unwrap();
+        }
+        checker.set_lexicon_db_path(Some(dir.join("lexicon.db")));
+        assert!(
+            checker.is_word_correct("sonder"),
+            "expected reloaded lexicon.db at same path to clear stale cache and accept 'sonder'"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

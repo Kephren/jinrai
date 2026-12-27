@@ -236,7 +236,7 @@ Welcome to your Jinr.ai session workspace. Everything in this folder is live-ind
 - **Edit this file in Prompt:** `{edit_k}` (or `/edit example.md`) — press `{send_k}` to save back to disk.\n\
 - **Yank just this section:** `{yank_k}` (or `/yank example.md::section[quick-shortcuts]`) — edits only this heading and splices cleanly back.\n\
 - **Navigate structure:** `{nav_k}` steps across files, headings, table sheets/rows/cells, or JSON/YAML/XML keys; `{insert_k}` inserts the focused path into the Prompt.\n\
-- **Open AI Drawer / Companion:** `{ai_k}` to chat about your draft or run `/proofread` without losing your place.\n\
+- **Open AI Drawer / Companion:** `{ai_k}` to run `/proofread`, `/grammar`, `/radar`, or rewrites (`tighten this`) on your Selection, Prompt draft, or open Document — review diffs with `{approve_k}` / `{reject_k}` without cluttering chat.\n\
 - **Focus / Zen Mode:** `{zen_k}` for distraction-free writing with side-by-side reference docs and word-level redline diffs.\n\n\
 ## Working with AI & Files\n\n\
 - **Ask AI to edit a file:** Start with `/write` (e.g. `/write expand the next steps below`). In Approval mode, review the inline diff and press `{approve_k}` to approve or `{reject_k}` to reject.\n\
@@ -301,6 +301,24 @@ pub fn detect_workspace_write_intent(
         return true;
     }
 
+    // Address-first workspace mutations (produced by clicking breadcrumbs or `Commit & Ask…`),
+    // e.g. `business_plan_budget.xlsx::Projections.cell[B8]  add 1`,
+    // `budget.xlsx::Sheet1.col[revenue] increase by 10%`, `notes.md::section[intro] tighten`.
+    if prompt.contains("::") && !prompt.trim_end().ends_with('?') {
+        static ADDR_ACTION_RE: OnceLock<Regex> = OnceLock::new();
+        let addr_action_re = ADDR_ACTION_RE.get_or_init(|| {
+            Regex::new(
+                r"(?i)\b(?:add|subtract|minus|plus|multiply|divide|bump|increase|decrease|double|halve|set|change|update|edit|replace|fix|remove|delete|clear|zero|round|rewrite|reword|revise|modify|tighten|shorten|expand|polish|format|sort|append|prepend|insert|rename|make|put|fill)\b",
+            )
+            .unwrap()
+        });
+        if !crate::dataspace::extract_dataspace_addresses(prompt).is_empty()
+            && addr_action_re.is_match(prompt)
+        {
+            return true;
+        }
+    }
+
     if doc_col_open && active_doc.is_some() {
         let implicit_re = IMPLICIT_RE.get_or_init(|| {
             Regex::new(
@@ -310,6 +328,79 @@ pub fn detect_workspace_write_intent(
         return implicit_re.is_match(prompt);
     }
     false
+}
+
+/// Detects explicit, unambiguous natural-language requests to roll back / undo / revert a
+/// workspace document edit using Jinrai's `.jinrai-backups/` snapshots (zero-LLM Rust fast path).
+///
+/// Strict by design:
+/// - Rejects questions (`?`, leading `how`/`what`/`why`/`can`/`could`/`should`/`do`/`did`),
+///   slash commands (`/`), and multi-line prose.
+/// - Requires either an explicit workspace filename/address paired with a rollback verb
+///   (`"roll back business_plan_budget.xlsx"`, `"budget.xlsx undo"`, `"revert notes.md"`), OR
+///   an explicit edit/document rollback phrase (`"undo the last edit"`, `"roll back the last
+///   change"`, `"restore the previous version"`, `"revert this file"`) when an active doc exists.
+///
+/// Returns `Some(target_rel_opt)` when matched (`None` inner means use `active_doc`).
+pub fn detect_natural_rollback_intent(
+    prompt: &str,
+    workspace_files: &[WorkspaceFileEntry],
+    active_doc: Option<&str>,
+) -> Option<Option<String>> {
+    static QUESTION_START_RE: OnceLock<Regex> = OnceLock::new();
+    static ROLLBACK_VERB_RE: OnceLock<Regex> = OnceLock::new();
+    static EDIT_TARGET_RE: OnceLock<Regex> = OnceLock::new();
+
+    let trimmed = prompt.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\n')
+        || trimmed.ends_with('?')
+        || trimmed.len() > 180
+    {
+        return None;
+    }
+
+    let q_re = QUESTION_START_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:how|what|why|when|where|who|which|can|could|would|should|is|are|do|does|did|will)\b",
+        )
+        .unwrap()
+    });
+    if q_re.is_match(trimmed) {
+        return None;
+    }
+
+    let verb_re = ROLLBACK_VERB_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:roll\s*back|rollback|revert|undo|restore)\b").unwrap()
+    });
+    if !verb_re.is_match(trimmed) {
+        return None;
+    }
+
+    // Resolve explicit workspace target file if mentioned (via `file::...` or filename)
+    let mentioned = crate::dataspace::extract_dataspace_addresses(trimmed)
+        .into_iter()
+        .find_map(|a| a.file)
+        .or_else(|| find_mentioned_workspace_file(trimmed, workspace_files));
+
+    if let Some(rel) = mentioned {
+        return Some(Some(rel));
+    }
+
+    // Without an explicit filename, require an active doc AND clear edit/version/file wording
+    // so creative prose like "undo the knot in the rope" never triggers a file restore.
+    let _ = active_doc?;
+    let target_re = EDIT_TARGET_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:last\s+(?:edit|change|save|write|update|modification)|previous\s+(?:version|backup|snapshot|state)|backup|snapshot|(?:this|the|that|my|active)\s+(?:file|doc|document|sheet|spreadsheet|workbook|table|change|edit))\b|^(?:please\s+)?(?:roll\s*back|rollback|undo|revert)(?:\s+(?:it|this|that|now))?[.!]?$",
+        )
+        .unwrap()
+    });
+    if target_re.is_match(trimmed) {
+        return Some(None);
+    }
+    None
 }
 
 /// Finds a specific workspace file mentioned in `prompt` (by relative path or filename), e.g.
@@ -375,14 +466,16 @@ pub fn build_workspace_system_prompt(
             "\nActive document `{rel}` (already preloaded — do not ask to read it):\n```markdown\n{capped}\n```\n"
         ));
     }
+    let safe_hint = active_doc_rel
+        .filter(|rel| !is_binary_workspace_path(Path::new(rel)));
     if write_armed {
-        let target_hint = active_doc_rel.unwrap_or("notes.md");
+        let target_hint = safe_hint.unwrap_or("notes.md");
         sys.push_str(&format!(
-            "\nThe user requested a file update or new file(s). Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output EACH created or updated file inside its own fenced block formatted EXACTLY like:\n````jinrai-file path=\"{target_hint}\"\n<full file content>\n````\nUse a 4-backtick outer fence (` ```` `) (or `~~~`) whenever the file itself contains triple-backtick (` ``` `) code blocks. You may output multiple `jinrai-file` blocks in one reply when creating or editing multiple files at once. Always include complete file contents (not partial diffs), and only use relative paths inside the workspace.\n"
+            "\nThe user requested a file update or new file(s). Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output EACH created or updated text file inside its own fenced block formatted EXACTLY like:\n````jinrai-file path=\"{target_hint}\"\n<full file content>\n````\nUse a 4-backtick outer fence (` ```` `) (or `~~~`) whenever the file itself contains triple-backtick (` ``` `) code blocks. You may output multiple `jinrai-file` blocks in one reply when creating or editing multiple files at once. Always include complete file contents (not partial diffs), only use relative paths inside the workspace, and NEVER emit `jinrai-file` for binary files (`.xlsx`, `.pdf`, `.docx`, `.pptx`—use `jinrai-table` JSON patches for `.xlsx`).\n"
         ));
-    } else if let Some(target_hint) = active_doc_rel {
+    } else if let Some(target_hint) = safe_hint {
         sys.push_str(&format!(
-            "\nIf the user asks you to create or edit workspace files (such as `{target_hint}`), never claim you edited them via a tool—output EACH complete file inside its own fenced block formatted ` ````jinrai-file path=\"<relative_path>\" ` (using 4 backticks if the file contains ` ``` ` code blocks) so Jinrai can show the Approval/Diff queue and update the workspace.\n"
+            "\nIf the user asks you to create or edit text workspace files (such as `{target_hint}`), never claim you edited them via a tool—output EACH complete text file inside its own fenced block formatted ` ````jinrai-file path=\"<relative_path>\" ` (using 4 backticks if the file contains ` ``` ` code blocks) so Jinrai can show the Approval/Diff queue and update the workspace. Never emit `jinrai-file` for binary files (`.xlsx`, `.pdf`, `.docx`, `.pptx`).\n"
         ));
     }
     sys
@@ -661,7 +754,12 @@ fn extract_file_proposals_inner(
 
     for (info, body) in scan_fenced_blocks(reply) {
         let info = info.trim();
-        if info.starts_with("jinrai-table") || info.starts_with("jinrai-splice") {
+        let info_low = info.to_ascii_lowercase();
+        if info_low.starts_with("jinrai-table")
+            || info_low.starts_with("jinrai_table")
+            || info_low.starts_with("jinrai-splice")
+            || info_low.starts_with("jinrai_splice")
+        {
             continue;
         }
         if let Some(pm) = path_re.captures(info) {
@@ -674,7 +772,8 @@ fn extract_file_proposals_inner(
             if !rel.is_empty() {
                 push_or_replace(&mut out, rel.to_string(), body);
             }
-        } else if let Some(rest) = info.strip_prefix("jinrai-file") {
+        } else if info_low.starts_with("jinrai-file") || info_low.starts_with("jinrai_file") {
+            let rest = &info["jinrai-file".len().min(info.len())..];
             let rest_trimmed = rest
                 .trim()
                 .trim_start_matches(':')
@@ -1142,8 +1241,43 @@ pub fn diff_file_against_backup(
     })
 }
 
+/// Verifies a backup snapshot file has intact container magic bytes for binary formats
+/// (ZIP `PK\x03\x04` for `.xlsx`/`.ods`/`.docx`/`.odt`/`.pptx`/`.odp`, `%PDF` for `.pdf`)
+/// so rollback never restores a corrupted snapshot and `Pre-Restore` never pollutes history
+/// with corrupt binary garbage.
+pub fn is_valid_backup_snapshot(path: &Path, rel_path: &str) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Some(ext) = Path::new(rel_path).extension().and_then(|e| e.to_str()) else {
+        return true;
+    };
+    let ext_low = ext.to_ascii_lowercase();
+    if matches!(
+        ext_low.as_str(),
+        "xlsx" | "xlsm" | "ods" | "docx" | "odt" | "pptx" | "odp" | "zip"
+    ) {
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut magic = [0u8; 4];
+        use std::io::Read as _;
+        return f.read_exact(&mut magic).is_ok() && magic == [0x50, 0x4B, 0x03, 0x04];
+    }
+    if ext_low == "pdf" {
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut magic = [0u8; 4];
+        use std::io::Read as _;
+        return f.read_exact(&mut magic).is_ok() && &magic == b"%PDF";
+    }
+    true
+}
+
 /// Restores `rel_path` from `backup_path` (path-jailed inside `.jinrai-backups/`).
-/// Always snapshots the current file first with `BackupSource::Restore` so the restore itself is undoable.
+/// Always snapshots the current file first with `BackupSource::Restore` (when valid) so the
+/// restore itself is undoable without polluting `.jinrai-backups/` with corrupt binary files.
 pub fn restore_file_from_backup(
     root: &Path,
     rel_path: &str,
@@ -1159,7 +1293,7 @@ pub fn restore_file_from_backup(
     }
     let bytes = std::fs::read(&canon_bak)
         .with_context(|| format!("failed to read snapshot {}", canon_bak.display()))?;
-    let pre_restore_backup = if target.is_file() {
+    let pre_restore_backup = if target.is_file() && is_valid_backup_snapshot(&target, &rel_posix) {
         let cur_bytes = std::fs::read(&target).unwrap_or_default();
         if cur_bytes != bytes {
             create_file_backup_snapshot(root, &target, &rel_posix, BackupSource::Restore).ok()
@@ -1201,6 +1335,34 @@ pub fn write_workspace_file(
     )
 }
 
+/// Returns `true` for binary document/archive/image workspace formats that MUST NEVER be
+/// overwritten with plain UTF-8 text via `jinrai-file` or `write_workspace_file*`
+/// (e.g., `.xlsx` must only be modified via `jinrai-table` surgical patches and `umya-spreadsheet`).
+pub fn is_binary_workspace_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "xlsx"
+            | "xlsm"
+            | "xls"
+            | "xlsb"
+            | "ods"
+            | "pdf"
+            | "docx"
+            | "odt"
+            | "pptx"
+            | "odp"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "zip"
+    )
+}
+
 pub fn write_workspace_file_with_source(
     root: &Path,
     rel_path: &str,
@@ -1209,6 +1371,11 @@ pub fn write_workspace_file_with_source(
     source: BackupSource,
 ) -> Result<(String, DiffSummary)> {
     let (target, rel_posix) = resolve_workspace_path(root, rel_path, false)?;
+    if is_binary_workspace_path(&target) {
+        return Err(anyhow!(
+            "refusing plain-text write to binary file `{rel_posix}` (use `jinrai-table` surgical patches for Excel workbooks)"
+        ));
+    }
     let old_content = if target.is_file() {
         std::fs::read_to_string(&target).unwrap_or_default()
     } else {
@@ -1868,6 +2035,111 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&ex_path).unwrap(),
             "# My Custom Notes\nKeep me!\n"
+        );
+    }
+
+    #[test]
+    fn plain_text_write_blocks_binary_xlsx_and_preserves_file_bytes() {
+        assert!(is_binary_workspace_path(Path::new("budget.xlsx")));
+        assert!(is_binary_workspace_path(Path::new("nested/deck.PPTX")));
+        assert!(is_binary_workspace_path(Path::new("report.pdf")));
+        assert!(!is_binary_workspace_path(Path::new("budget.csv")));
+        assert!(!is_binary_workspace_path(Path::new("notes.md")));
+
+        let dir = TempDir::new().unwrap();
+        let xlsx_path = dir.path().join("budget.xlsx");
+        let original_bytes: &[u8] = b"PK\x03\x04FAKE_ZIP_BYTES";
+        std::fs::write(&xlsx_path, original_bytes).unwrap();
+
+        let err = write_workspace_file_with_source(
+            dir.path(),
+            "budget.xlsx",
+            "<?xml version=\"1.0\"?><Workbook/>",
+            true,
+            BackupSource::ManualEdit,
+        )
+        .expect_err("plain-text write to binary .xlsx MUST fail");
+        assert!(err.to_string().contains("binary file"));
+        assert_eq!(
+            std::fs::read(&xlsx_path).unwrap(),
+            original_bytes,
+            "refused plain-text write must leave original binary .xlsx bytes intact"
+        );
+
+        // Address-first mutations (from breadcrumb clicks / `Commit & Ask…`) arm write intent,
+        // while address-first questions stay read-only!
+        assert!(detect_workspace_write_intent(
+            "business_plan_budget.xlsx::Projections.cell[B8]  add 1",
+            true,
+            Some("business_plan_budget.xlsx"),
+        ));
+        assert!(detect_workspace_write_intent(
+            "budget.xlsx::Sheet1.col[revenue] increase by 10%",
+            true,
+            Some("budget.xlsx"),
+        ));
+        assert!(!detect_workspace_write_intent(
+            "business_plan_budget.xlsx::Projections.cell[B8] what is this value?",
+            true,
+            Some("business_plan_budget.xlsx"),
+        ));
+        // Generic workspace prompt must never emit `jinrai-file path="...xlsx"`
+        let ws_sys = build_workspace_system_prompt(Some("budget.xlsx"), None, &[], true);
+        assert!(!ws_sys.contains("path=\"budget.xlsx\""));
+        assert!(ws_sys.contains("NEVER emit `jinrai-file` for binary files"));
+
+        // Natural-language rollback detector: explicit rollbacks match, questions & prose do not
+        let ws_files = vec![
+            WorkspaceFileEntry {
+                rel: "business_plan_budget.xlsx".into(),
+                size_bytes: 8151,
+                est_tokens: 0,
+            },
+            WorkspaceFileEntry {
+                rel: "notes.md".into(),
+                size_bytes: 512,
+                est_tokens: 128,
+            },
+        ];
+        assert_eq!(
+            detect_natural_rollback_intent(
+                "roll back business_plan_budget.xlsx",
+                &ws_files,
+                Some("notes.md"),
+            ),
+            Some(Some("business_plan_budget.xlsx".to_string()))
+        );
+        assert_eq!(
+            detect_natural_rollback_intent("undo the last edit", &ws_files, Some("notes.md")),
+            Some(None)
+        );
+        assert_eq!(
+            detect_natural_rollback_intent("revert notes.md", &ws_files, None),
+            Some(Some("notes.md".to_string()))
+        );
+        assert_eq!(
+            detect_natural_rollback_intent(
+                "how do I roll back business_plan_budget.xlsx?",
+                &ws_files,
+                Some("business_plan_budget.xlsx"),
+            ),
+            None
+        );
+        assert_eq!(
+            detect_natural_rollback_intent(
+                "can you undo the last edit",
+                &ws_files,
+                Some("notes.md"),
+            ),
+            None
+        );
+        assert_eq!(
+            detect_natural_rollback_intent(
+                "undo the knot in the pirate rope",
+                &ws_files,
+                Some("notes.md"),
+            ),
+            None
         );
     }
 }

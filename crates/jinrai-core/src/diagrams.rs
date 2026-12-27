@@ -1917,6 +1917,62 @@ fn shared_fontdb() -> Arc<usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
+            // Ensure generic "sans-serif" & "monospace" resolve to an actually installed face on
+            // every Linux/macOS/Windows system so SVG <text> never rasterizes blank!
+            let preferred_sans = [
+                "Adwaita Sans",
+                "Inter",
+                "Noto Sans",
+                "Liberation Sans",
+                "DejaVu Sans",
+                "SF Pro",
+                "Helvetica Neue",
+                "Helvetica",
+                "Segoe UI",
+                "Cantarell",
+                "Roboto",
+                "Arial",
+            ];
+            let chosen_sans = preferred_sans
+                .iter()
+                .find(|&&name| {
+                    db.faces().any(|f| {
+                        f.families
+                            .iter()
+                            .any(|(fam, _)| fam.eq_ignore_ascii_case(name))
+                    })
+                })
+                .map(|s| (*s).to_string())
+                .or_else(|| {
+                    db.faces()
+                        .find_map(|f| f.families.first().map(|(fam, _)| fam.clone()))
+                });
+            if let Some(fam) = chosen_sans {
+                db.set_sans_serif_family(fam);
+            }
+            let preferred_mono = [
+                "JetBrainsMono Nerd Font",
+                "JetBrains Mono",
+                "Adwaita Mono",
+                "Noto Sans Mono",
+                "Liberation Mono",
+                "DejaVu Sans Mono",
+                "SF Mono",
+                "Menlo",
+                "Monaco",
+                "Cascadia Mono",
+                "Consolas",
+                "Courier New",
+            ];
+            if let Some(&fam) = preferred_mono.iter().find(|&&name| {
+                db.faces().any(|f| {
+                    f.families
+                        .iter()
+                        .any(|(fam, _)| fam.eq_ignore_ascii_case(name))
+                })
+            }) {
+                db.set_monospace_family(fam);
+            }
             Arc::new(db)
         })
         .clone()
@@ -1960,12 +2016,12 @@ pub fn ensure_cached_diagram_png(svg: &str, cache_dir: &Path, scale: f32) -> Res
     std::fs::create_dir_all(cache_dir)?;
     let hash = fnv1a_64(svg);
     let scale_tag = (scale * 10.0).round() as u32;
-    let path = cache_dir.join(format!("diag_{hash:016x}_{scale_tag}.png"));
+    let path = cache_dir.join(format!("diag_v2_{hash:016x}_{scale_tag}.png"));
     if path.is_file() {
         return Ok(path);
     }
     let (png, _, _) = rasterize_svg_to_png_bytes(svg, scale)?;
-    let tmp = cache_dir.join(format!("diag_{hash:016x}_{scale_tag}.tmp"));
+    let tmp = cache_dir.join(format!("diag_v2_{hash:016x}_{scale_tag}.tmp"));
     std::fs::write(&tmp, &png)?;
     let _ = std::fs::rename(&tmp, &path);
     Ok(path)
@@ -2119,10 +2175,19 @@ mod tests {
         // Unsupported diagram returns None cleanly
         assert!(render_mermaid_to_svg("gitGraph\n  commit", &pal).is_none());
 
-        // Rasterizes cleanly to valid PNG via resvg + tiny-skia
+        // Rasterizes cleanly to valid PNG via resvg + tiny-skia, including rendered foreground <text> glyphs!
         let (png, w, h) = rasterize_svg_to_png_bytes(&svg_flow.svg, 1.5).unwrap();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(w > 100 && h > 100);
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        let bright_pixels = img
+            .pixels()
+            .filter(|p| p[3] > 200 && p[0] > 180 && p[1] > 180 && p[2] > 180)
+            .count();
+        assert!(
+            bright_pixels > 40,
+            "Mermaid SVG <text> must render bright foreground glyphs (got only {bright_pixels} bright pixels)"
+        );
     }
 
     #[test]

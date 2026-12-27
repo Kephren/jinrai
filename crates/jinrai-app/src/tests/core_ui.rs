@@ -58,12 +58,13 @@ fn switches_find_bar_and_global_fts5_search(cx: &mut TestAppContext) {
         window.click("toggle-markdown", cx);
         assert!(app_entity.read(cx).results.markdown_formatted);
 
-        // Prompt header Switch toggles
+        // Prompt header Switch toggles (Thinking & Diffusion default ON; Online defaults OFF)
+        assert!(app_entity.read(cx).comfy.diffusion_enabled);
         window.click("toggle-thinking", cx);
         window.click("toggle-diffusion", cx);
         window.click("toggle-online", cx);
         assert!(!app_entity.read(cx).llm.thinking_enabled);
-        assert!(app_entity.read(cx).comfy.diffusion_enabled);
+        assert!(!app_entity.read(cx).comfy.diffusion_enabled);
         assert!(app_entity.read(cx).llm.online_enabled);
 
         // Find-in-Results bar (Ctrl+F / button)
@@ -416,6 +417,53 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
 
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
+
+        // Fenced code-block badge + actions sit lifted at the top of the block, strictly
+        // above the reserved top-padding clearance for line 1 of fenced/expanded text,
+        // and clicking Copy works through real mouse dispatch!
+        let hash = fnv1a_hash(code_body);
+        let bar_id = SharedString::from(format!("code-actions-bar-{hash:016x}"));
+        let badge_id = SharedString::from(format!("code-lang-badge-{hash:016x}"));
+        let copy_id = SharedString::from(format!("code-copy-{hash:016x}"));
+        let bar_el = window.find(bar_id);
+        let badge_el = window.find(badge_id);
+        let copy_el = window.find(copy_id.clone());
+        assert!(bar_el.visible() && badge_el.visible() && copy_el.visible());
+        let bar_b = bar_el.bounds();
+        let badge_b = badge_el.bounds();
+        let copy_b = copy_el.bounds();
+        let ui_px = f32::from(cx.theme().font_size);
+        let (btn_h, pill_h, top_pad) = code_block_header_metrics(ui_px);
+        assert!(
+            (f32::from(copy_b.size.height) - btn_h).abs() <= 1.5
+                && (f32::from(badge_b.size.height) - pill_h).abs() <= 1.5,
+            "unexpected fenced header heights: copy={:?} (expected {btn_h}), badge={:?} (expected {pill_h})",
+            copy_b.size.height,
+            badge_b.size.height
+        );
+        // The lifted action bar sits at `y = 0.5*ui_px - 4` inside the code block while line 1
+        // starts at `y = top_pad`, guaranteeing >= 8px of clean vertical clearance above text.
+        let lifted_bar_bottom_rel = (0.5 * ui_px - 4.0) + f32::from(bar_b.size.height);
+        assert!(
+            lifted_bar_bottom_rel + 8.0 <= top_pad,
+            "fenced header bar must clear line 1 of block text by >=8px: bar_bottom_rel={lifted_bar_bottom_rel}, top_pad={top_pad}"
+        );
+        // Badge sits directly to the left of Copy on the same horizontal header row (no wrap/overlap)
+        assert!(
+            badge_b.right() < copy_b.origin.x
+                && (f32::from(badge_b.center().y) - f32::from(copy_b.center().y)).abs() <= 2.0,
+            "badge and Copy must share a single aligned header row: badge={badge_b:?}, copy={copy_b:?}"
+        );
+        window.click(copy_id, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).status_text.as_ref(),
+            "Copied code block to clipboard"
+        );
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()),
+            Some(code_body.to_string())
+        );
 
         // Thinking starts expanded when Brief is OFF
         assert!(
@@ -874,12 +922,143 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
             "draft stays intact"
         );
 
-        // 2. Floating Skills modal (Alt+K) opens cleanly and dismisses on Esc
+        // 2. Floating Skills modal (Alt+K): structured bordered checkbox list, live filter & Clear
         app_entity.update(cx, |app, cx| {
-            app.toggle_skills_modal(cx);
+            app.toggle_skills_modal_in_window(Some(window), cx);
+            app.overlays.discovered_skills = vec![
+                SkillEntry {
+                    name: "moss-image-prompt-enhancer".to_string(),
+                    description: "Craft lean natural-language prompts for MOSS-Image.".to_string(),
+                    body: String::new(),
+                    path: std::path::PathBuf::from("/tmp/jinrai-test-skills/moss/SKILL.md"),
+                    est_tokens: 850,
+                    auto_feature: None,
+                },
+                SkillEntry {
+                    name: "qwen-image-prompt-enhancer".to_string(),
+                    description: "Typography-accurate prompts for Qwen-Image.".to_string(),
+                    body: String::new(),
+                    path: std::path::PathBuf::from("/tmp/jinrai-test-skills/qwen/SKILL.md"),
+                    est_tokens: 1120,
+                    auto_feature: None,
+                },
+            ];
+            cx.notify();
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-skills-panel").visible());
+        assert!(window.find("skills-open-folder-btn").visible());
+        assert!(window.find("skill-toggle-0").visible());
+        assert!(window.find("skill-toggle-1").visible());
+
+        // Clicking the 2nd checkbox row checks it, pins it above row 0, and surfaces it in Active strip!
+        window.click("skill-toggle-1", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).overlays.manual_skills.len(), 1);
+        assert!(window.find("skills-clear-btn").visible());
+        assert!(window.find("skill-active-pill-1").visible());
+        assert!(
+            window.find("skill-toggle-1").bounds().origin.y
+                < window.find("skill-toggle-0").bounds().origin.y,
+            "Active skill must sort to the top of the list"
+        );
+
+        // Live filter narrows rows cleanly without losing checked state
+        app_entity.update(cx, |app, cx| {
+            app.overlays.skills_filter_input.update(cx, |inp, cx| {
+                inp.set_value("qwen", window, cx);
+            });
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("skill-toggle-0").is_none());
+        assert!(window.find("skill-toggle-1").visible());
+
+        // Clicking active pill removes it cleanly
+        window.click("skill-active-pill-1", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.manual_skills.is_empty());
+
+        // Modal drag & 8-edge resize: moving shifts origin 1:1, BR resize keeps top-left pinned, double-click resets
+        assert!(window.find("modal-drag-hdr-skills").visible());
+        assert!(window.find("modal-resize-skills-br").visible());
+        assert!(window.find("modal-resize-skills-left").visible());
+        assert!(window.find("modal-resize-skills-top").visible());
+        let before_b = window.find("jinrai-skills-panel").bounds();
+        let before_x: f32 = before_b.origin.x.into();
+        let before_y: f32 = before_b.origin.y.into();
+        let before_w: f32 = before_b.size.width.into();
+        let before_h: f32 = before_b.size.height.into();
+        app_entity.update(cx, |app, cx| {
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(500.0), px(200.0)),
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            app.start_modal_drag(ModalKind::Skills, ModalDragMode::Move, &down, cx);
+            let mv = MouseMoveEvent {
+                position: point(px(590.0), px(255.0)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            };
+            assert!(app.handle_modal_drag_move(&mv, cx));
+            app.finish_modal_drag(cx);
+        });
+        window.render_frame(cx);
+        let moved_b = window.find("jinrai-skills-panel").bounds();
+        assert!((f32::from(moved_b.origin.x) - (before_x + 90.0)).abs() < 1.5);
+        assert!((f32::from(moved_b.origin.y) - (before_y + 55.0)).abs() < 1.5);
+
+        // Resize from bottom-right (+100w, +80h) -> top-left stays pinned!
+        let moved_x: f32 = moved_b.origin.x.into();
+        let moved_y: f32 = moved_b.origin.y.into();
+        app_entity.update(cx, |app, cx| {
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(700.0), px(500.0)),
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            app.start_modal_drag(ModalKind::Skills, ModalDragMode::ResizeBottomRight, &down, cx);
+            let mv = MouseMoveEvent {
+                position: point(px(800.0), px(580.0)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            };
+            assert!(app.handle_modal_drag_move(&mv, cx));
+            app.finish_modal_drag(cx);
+        });
+        window.render_frame(cx);
+        let resized_b = window.find("jinrai-skills-panel").bounds();
+        assert!((f32::from(resized_b.size.width) - (before_w + 100.0)).abs() < 1.5);
+        assert!((f32::from(resized_b.size.height) - (before_h + 80.0)).abs() < 1.5);
+        assert!(
+            (f32::from(resized_b.origin.x) - moved_x).abs() < 1.5,
+            "BR resize must keep left edge pinned"
+        );
+        assert!(
+            (f32::from(resized_b.origin.y) - moved_y).abs() < 1.5,
+            "BR resize must keep top edge pinned"
+        );
+
+        // Double-click title bar resets to centered default
+        app_entity.update(cx, |app, cx| {
+            let dbl = MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(500.0), px(200.0)),
+                modifiers: Default::default(),
+                click_count: 2,
+                first_mouse: false,
+            };
+            app.start_modal_drag(ModalKind::Skills, ModalDragMode::Move, &dbl, cx);
+        });
+        window.render_frame(cx);
+        let reset_b = window.find("jinrai-skills-panel").bounds();
+        assert!((f32::from(reset_b.origin.x) - before_x).abs() < 1.5);
+        assert!((f32::from(reset_b.size.width) - before_w).abs() < 1.5);
+
         app_entity.update(cx, |app, cx| {
             app.close_overlays(window, cx);
         });
@@ -930,9 +1109,10 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
             );
         }
 
-        // 4. Direct action buttons left of Send appear when Diffusion / Online are enabled
+        // 4. Direct action buttons left of Send appear when Diffusion (default ON) / Online are enabled
+        assert!(app_entity.read(cx).comfy.diffusion_enabled);
+        assert!(window.find("direct-comfy-btn").visible());
         app_entity.update(cx, |app, cx| {
-            app.toggle_diffusion(cx);
             app.toggle_online(cx);
         });
         window.render_frame(cx);
@@ -1718,6 +1898,60 @@ fn global_search_results_are_spaced_scrollable_and_non_overlapping(cx: &mut Test
 
         assert_eq!(app_entity.read(cx).results.global_search_hits.len(), 15);
 
+        // Every search result row displays its compact local YYYY-MM-DD HH:MM timestamp cleanly
+        let ts0 = window.find("gsearch-ts-0");
+        assert!(ts0.visible());
+        let ts0_b = ts0.bounds();
+        let b0 = window.find("gsearch-hit-0").bounds();
+        assert!(
+            ts0_b.origin.x > b0.origin.x && ts0_b.right() <= b0.right(),
+            "Timestamp must stay inside its search row cleanly: ts0={ts0_b:?}, row0={b0:?}"
+        );
+
+        // Clicking the Search Sort toggle flips Relevance <-> Newest first without closing Search
+        assert!(!app_entity.read(cx).results.global_search_sort_newest);
+        window.click("global-search-sort", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results.global_search_sort_newest);
+        assert!(app_entity.read(cx).results.global_search_open);
+        assert_eq!(app_entity.read(cx).results.global_search_hits.len(), 15);
+        // Under Newest sort, created_at timestamps are monotonically non-increasing
+        let hits_newest = app_entity.read(cx).results.global_search_hits.clone();
+        for pair in hits_newest.windows(2) {
+            assert!(
+                pair[0].created_at >= pair[1].created_at,
+                "Newest sort must order hits descending by created_at: {} vs {}",
+                pair[0].created_at,
+                pair[1].created_at
+            );
+        }
+        // Toggle back to Relevance
+        window.click("global-search-sort", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).results.global_search_sort_newest);
+
+        // Option B Results transcript: `[prompt]` turns include `*YYYY-MM-DD HH:MM*`,
+        // while paired assistant replies right below a prompt stay uncluttered (no duplicate timestamp)
+        let raw_transcript = app_entity.read(cx).results.cached_transcript_raw.clone();
+        let prompt_line = raw_transcript
+            .lines()
+            .find(|l| l.starts_with("`[prompt]`"))
+            .expect("expected `[prompt]` turn header in transcript");
+        assert!(
+            prompt_line.contains(" · *20") && prompt_line.contains("* · [✎ Edit]"),
+            "Prompt header must show compact italic timestamp: {prompt_line}"
+        );
+        let paired_asst_line = raw_transcript
+            .lines()
+            .skip_while(|l| !l.starts_with("`[prompt]`"))
+            .skip(1)
+            .find(|l| l.starts_with("`[gemma4:latest]`"))
+            .expect("expected paired assistant header after prompt");
+        assert!(
+            !paired_asst_line.contains(" · *20"),
+            "Paired assistant header must NOT repeat timestamp: {paired_asst_line}"
+        );
+
         // Results container must clamp to <= 345px and scroll instead of squashing cards
         let list_bounds = window.find("global-search-results").bounds();
         let list_h: f32 = list_bounds.size.height.into();
@@ -1727,7 +1961,6 @@ fn global_search_results_are_spaced_scrollable_and_non_overlapping(cx: &mut Test
         );
 
         // Adjacent hit cards must each have generous height (>= 44px) and NEVER overlap!
-        let b0 = window.find("gsearch-hit-0").bounds();
         let b1 = window.find("gsearch-hit-1").bounds();
         let b2 = window.find("gsearch-hit-2").bounds();
         let h0: f32 = b0.size.height.into();
@@ -1992,9 +2225,42 @@ fn phase23_app_guide_fts_slash_guide_f1_tab_and_global_search(cx: &mut TestAppCo
             );
             app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
 
-            // 5. F1 -> Guides tab renders all playbooks, live-filters via FTS5, and executes action chip
+            // 5. F1 -> Guides tab renders Journey filter pills (Visual filters cleanly to Comfy/Deck/Timeline),
+            // live-filters via FTS5, and executes action chip
             app_entity.update(cx, |app, cx| {
                 app.overlays.help_modal = Some(HelpModalKind::Guides);
+                app.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("", window, cx);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("help-guide-journey-visual").visible());
+            window.click("help-guide-journey-visual", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).overlays.help_guide_journey, GuideJourney::Visual);
+            assert!(window
+                .find("help-guide-card-playbook-comfy-active-prompt")
+                .visible());
+            assert!(window
+                .find("help-guide-card-playbook-comfy-matrix-compare")
+                .visible());
+            assert!(
+                window
+                    .try_find("help-guide-card-playbook-timeline-render-queue")
+                    .is_some(),
+                "Visual journey must include the Timeline & Queue playbook"
+            );
+            assert!(
+                window
+                    .try_find("help-guide-card-playbook-table-filter-chart")
+                    .is_none(),
+                "Visual journey filter must hide Data playbooks"
+            );
+            window.click("help-guide-journey-all", cx);
+            window.render_frame(cx);
+
+            app_entity.update(cx, |app, cx| {
                 app.overlays.help_search_input.update(cx, |inp, cx| {
                     inp.set_value("chart spreadsheet", window, cx);
                 });

@@ -40,55 +40,66 @@ use gpui_kit::{
 use gpui_kit::base::input::{TextDecoration, TextDecorationCollection};
 use gpui_kit::gpui::{StrikethroughStyle, UnderlineStyle};
 use jinrai_core::{
-    BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
+    AutocorrectEdit, BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
     ChangelogRelease, ChartDataset, ChartKind, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
     ComfyClient, ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, CreativeSpark,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
     DeckMetaDiffEntry, DeckScope, DelimitedConfig,
-    DiagramPalette, DiffSummary, DivergeCard, DivergePreset, EditorialRedline, ErrorCategory, ErrorDomain, ExportFormat,
+    DiagramPalette, DiffSummary, DiscoveredServer, DiscoveryTargetKind, DivergeCard, DivergePreset,
+    EditorialRedline, ErrorCategory, ErrorDomain, ExportFormat,
     FileBackupEntry, FileStatStamp, GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode,
-    GrammarSeverity, GuardStatus, GuardTripReason, GuideEntryKind, GuideSearchHit,
-    HarvestedShortcut, JinraiGrammarChecker, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
+    GrammarSeverity, GuardStatus, GuardTripReason, GuideEntryKind, GuideJourney, GuideSearchHit,
+    GuideStage, HarvestedShortcut, JinraiGrammarChecker, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
     LexiconInstallOptions, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
-    LoadedWordDoc, LoadedWorkbook, MAX_AUTO_RENDER_IMAGES, MAX_WORKSPACE_PINS, MOODBOARD_FILENAME,
+    LoadedWordDoc, LoadedWorkbook, LocalSubnetInfo, MAX_AUTO_RENDER_IMAGES, MAX_WORKSPACE_PINS,
+    MOODBOARD_FILENAME,
     ManuscriptStats, MarkdownSection,
     MatrixAxis, MatrixRunSpec, ModelProbeOutcome, ModelSamplingProfile, MoodFrame,
     OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PIN_BUDGET_WARN_RATIO,
     ParsedPromptCard, PngComfyMeta, PredictiveContext, ProjectScaffoldKind, PromptIntent,
-    ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, QuoteWritePolicy,
-    RedlineDecision, RedlineSegment, RenderOverrides, RenderedImage, ResolvedPin, SearchHit, SecretsStore, SensoryTexture,
+    ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, ProviderCapabilities,
+    ProviderPreflightReport,
+    QuoteWritePolicy, RULE_CONFUSABLE_WORD, RULE_STYLE_CONSISTENCY, RULE_WORD_ECHO,
+    RedlineDecision, RedlineSegment, RenderOverrides, RenderedImage, ResolvedPin, ReverseLookupHit,
+    SearchHit, SecretsStore, SensoryTexture,
     SessionRecord,
     SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
     StructuredTargetSlice, StructuredValidation, SuggestionSource, TableFileKind, TableSheet,
     TableSnippetTarget, TableSortDir, TableSortSpec, TurnKind, TurnRecord, VimEffect, VimEngine,
     VimExAction, VimMode,
     WEB_FETCH_MAX_CHARS, WordWebConstellation, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
-    WorkspacePin, WorkspaceSearchHit, analyze_manuscript, analyze_prose, analyze_structured_doc,
+    WorkspacePin, WorkspaceSearchHit, WorkspaceStyleBaseline, analyze_manuscript, analyze_prose,
+    analyze_structured_doc,
     api_key_fingerprint, append_moodboard_note, append_moodboard_palette, append_moodboard_snippet,
-    append_moodboard_visual, apply_structured_splice, apply_table_patch, apply_table_snippet,
-    auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
+    append_moodboard_visual, apply_structured_splice, apply_table_patch, apply_table_snippet, apply_text_or_markdown_splice,
+    auto_feature_skills, build_ai_fit_prompt, build_ai_reverse_prompt,
+    build_chapter_summary_prompt,
     build_compaction_messages, build_deck_context_for_llm, build_diverge_system_prompt,
     build_draw_system_prompt_with_context, build_effective_skill_system_message,
     build_html_context_for_llm,
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_mood_strip_system_prompt,
     build_pdf_context_for_llm, build_pinned_context_system_message,
-    build_prompt_draft_system_prompt, build_structured_context_for_llm,
+    build_prompt_draft_system_prompt, build_provider_preflight_report,
+    build_structured_context_for_llm,
     build_table_context_for_llm, build_validator_repair_prompt, build_word_doc_context_for_llm,
     build_workspace_system_prompt,
     build_app_guide_catalog, build_chart_dataset_from_sheet, build_guide_llm_system_prompt,
-    build_proofread_system_prompt, chat_once_provider, classify_prompt_intent, compute_column_stats_for_rows,
+    build_proofread_system_prompt, build_workspace_style_baseline, chat_once_provider,
+    check_safe_autocorrect, classify_prompt_intent, compute_column_stats_for_rows,
     compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip, count_deck_trash,
     create_empty_workspace_files, create_session_starter_workspace_in, decode_guide_uri_component,
     default_chart_columns, default_session_workspace_dir, default_workspaces_root,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
-    default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
+    default_thumbs_cache_dir, detect_api_key_provider_mismatch, detect_local_ipv4_subnet,
+    detect_natural_rollback_intent, detect_style_guide_register, detect_workspace_write_intent,
     diagnose_error, diff_deck_items, diff_file_against_backup, diff_workspace_stamps,
-    discover_user_skills, empty_deck_trash, enforce_global_online_gate,
+    discover_lan_servers, discover_local_servers, discover_user_skills, empty_deck_trash,
+    enforce_global_online_gate,
     ensure_cached_diagram_png, ensure_fresh_oauth_credential, ensure_moodboard,
     ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
     export_manuscript_markdown, export_workbook_to_path, export_workspace_document,
@@ -101,34 +112,45 @@ use jinrai_core::{
     extract_table_snippet, filter_changelog, filter_slash_commands, find_markdown_section,
     find_mentioned_workspace_file, format_compact_tokens, format_dataspace_ident,
     format_grammar_report_markdown, format_guide_grounded_footer, format_instant_guide_markdown,
+    format_local_iso_minute, format_local_iso_minute_from_ns, format_local_timeline_stamp,
     format_rendered_images_markdown, format_structured_document, format_table_patch_json,
-    format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
-    index_markdown_sections, install_lexicon_with_options, is_deck_path, is_html_path,
-    is_local_or_lan_url, is_ollama_cloud_model,
-    is_manuscript_workspace, is_pdf_path, is_readonly_doc_path, is_structured_path, is_table_path,
-    is_tls_cert_error, is_unusable_model_error, is_word_doc_path, join_dataspace_segment,
+    format_voice_analytics_markdown, format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
+    index_markdown_sections, install_lexicon_with_options, is_binary_workspace_path, is_deck_path,
+    is_html_path,
+    is_local_or_lan_url, is_ollama_cloud_model, is_standard_cloud_preset,
+    is_manuscript_workspace, is_pdf_path, is_pure_rerender_active_prompt, is_readonly_doc_path,
+    is_reverse_lookup_query,
+    is_structured_path, is_table_path,
+    is_tls_cert_error, is_unusable_model_error, is_valid_backup_snapshot, is_word_doc_path,
+    join_dataspace_segment,
     layout_word_web_constellation,
     list_comfy_session_images,
     list_comfy_workflows, list_file_backups, list_provider_models, list_workspace_files,
     load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_word_doc_file,
     load_workbook_file,
-    lookup_cached_thumbnail, match_word_case, materialize_markdown_diagrams, model_family_hint,
-    extract_inline_think_blocks, normalize_assistant_output, normalize_lexicon_ai_markdown,
+    lookup_cached_thumbnail, match_replacement_case, match_word_case, materialize_markdown_diagrams, model_family_hint,
+    extract_inline_think_blocks, normalize_assistant_output, normalize_draw_prompt_reply,
+    normalize_lexicon_ai_markdown,
     ollama::DEFAULT_OLLAMA_URL,
-    parse_ai_fit_response, parse_board_args, parse_changelog, parse_chart_command, parse_deck_matrix_args,
+    parse_ai_fit_response, parse_ai_reverse_response, parse_board_args, parse_changelog, parse_chart_command, parse_deck_matrix_args,
     parse_diverge_args, parse_export_args, parse_grammar_args,
     parse_html_document, parse_image_prompt_update, parse_mood_args, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
-    probe_provider_models_batch, provider_browser_auth_kind, provider_capabilities,
-    provider_console_key_url, rasterize_svg_to_png_bytes, read_style_guide, read_workspace_file,
+    probe_provider_model_thinking, probe_provider_models_batch, provider_browser_auth_kind,
+    provider_capabilities_with_probe, provider_console_key_url, provider_setup_guide, rasterize_svg_to_png_bytes, read_style_guide,
+    read_workspace_file,
     relative_luminance, render_chart_to_svg, render_pdf_page_image, repeat_penalty_warning,
-    resolve_comfy_workflow, resolve_structured_targets, resolve_workspace_path,
+    replace_url_host_preserving_port_path, resolve_comfy_workflow, resolve_structured_targets,
+    resolve_workspace_path,
     resolve_workspace_pin, restore_file_from_backup, restore_trashed_deck_image, roll_spark,
-    run_browser_oauth_pkce, sanitize_draw_render_cards, scaffold_manuscript_workspace,
+    run_browser_oauth_pkce, sanitize_active_comfy_prompt, sanitize_draw_render_cards,
+    sanitize_lexicon_error_for_ui,
+    scaffold_manuscript_workspace,
     scaffold_project_workspace, scan_deck_items, scan_workspace_file_stamps,
     search_manuscript_continuity, search_prompt_history, serialize_sheet_delimited,
     splice_markdown_section, stream_provider_chat, strip_file_anchor, strip_file_proposal_blocks,
+    strip_reverse_query_prefix, timeline_needs_date,
     strip_markdown_to_plain_text,
     suggest_completions,
     token_at_cursor, trash_deck_image, unified_diff, upsert_chapter_summary,
@@ -266,6 +288,7 @@ gpui_kit::actions!(
 
 impl Render for JinraiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_pending_autocorrect(window, cx);
         self.sync_model_bar_selects(window, cx);
         self.sync_deck_selects(window, cx);
         self.sync_lexicon_selects(window, cx);
@@ -482,6 +505,9 @@ impl Render for JinraiApp {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.handle_modal_drag_move(ev, cx) {
+                    return;
+                }
                 if this.handle_lexicon_resize_move(ev, cx) {
                     return;
                 }
@@ -646,6 +672,13 @@ impl Render for JinraiApp {
                 if this.active_keyboard_popover(window, cx) == Some(ActivePopover::ZenRedline) {
                     this.resolve_zen_redline_active(false, window, cx);
                     cx.stop_propagation();
+                    return;
+                }
+                if this.active_keyboard_popover(window, cx).is_none()
+                    && this.prompt.input.read(cx).focus_handle(cx).is_focused(window)
+                    && this.try_undo_last_autocorrect(window, cx)
+                {
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &InputDelete, window, cx| {
@@ -665,6 +698,7 @@ impl Render for JinraiApp {
                     || this.deck.matrix_menu_open
                     || this.overlays.pending_delete_turn.is_some()
                     || this.overlays.pending_delete_session.is_some()
+                    || this.overlays.pending_delete_provider.is_some()
                     || this.overlays.help_modal.is_some()
                     || this.overlays.about_modal_open
                     || this.workspace.zen_redline.is_some()
@@ -737,9 +771,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CompactSession, _, cx| {
                 this.compact_session(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleSkillsModal, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleSkillsModal, window, cx| {
                 if this.overlays.skills_modal_open || !this.has_blocking_modal_overlay() {
-                    this.toggle_skills_modal(cx);
+                    this.toggle_skills_modal_in_window(Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleThemeMode, window, cx| {
@@ -1252,6 +1286,9 @@ impl Render for JinraiApp {
             .when_some(self.overlays.pending_delete_session.as_ref(), |el, (_, name, count)| {
                 el.child(self.render_delete_session_modal(name, *count, cx))
             })
+            .when_some(self.overlays.pending_delete_provider.as_ref(), |el, (tab, _, name)| {
+                el.child(self.render_delete_provider_modal(*tab, name, cx))
+            })
             .when_some(self.overlays.image_lightbox.as_ref(), |el, _| {
                 el.child(self.render_image_lightbox(cx))
             })
@@ -1278,6 +1315,48 @@ impl Render for JinraiApp {
             })
             .when_some(self.prompt.grammar_hover, |el, (idx, bounds)| {
                 el.child(self.render_grammar_hover_popover(idx, bounds, cx))
+            })
+            .when_some(self.overlays.modal_drag, |el, drag| {
+                el.child(
+                    div()
+                        .id("modal-drag-capture-overlay")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .map(|d| match drag.mode {
+                            ModalDragMode::Move => d.cursor_grabbing(),
+                            ModalDragMode::ResizeLeft | ModalDragMode::ResizeRight => {
+                                d.cursor_col_resize()
+                            }
+                            ModalDragMode::ResizeTop | ModalDragMode::ResizeBottom => {
+                                d.cursor_row_resize()
+                            }
+                            ModalDragMode::ResizeTopLeft | ModalDragMode::ResizeBottomRight => {
+                                d.cursor_nwse_resize()
+                            }
+                            ModalDragMode::ResizeTopRight | ModalDragMode::ResizeBottomLeft => {
+                                d.cursor_nesw_resize()
+                            }
+                        })
+                        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            this.handle_modal_drag_move(ev, cx);
+                            cx.stop_propagation();
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.finish_modal_drag(cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.finish_modal_drag(cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
             })
             .when_some(self.lexicon.resize_drag, |el, (edge, _, _, _)| {
                 el.child(

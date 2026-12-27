@@ -258,12 +258,89 @@ impl LlmProviderConfig {
         }
     }
 
+    pub fn preset_llama_server() -> Self {
+        Self {
+            id: "llama-server".to_string(),
+            name: "llama.cpp (llama-server)".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
     pub fn preset_vllm() -> Self {
         Self {
             id: "vllm".to_string(),
-            name: "vLLM / llama.cpp".to_string(),
+            name: "vLLM".to_string(),
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "http://127.0.0.1:8000/v1".to_string(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
+    pub fn preset_jan() -> Self {
+        Self {
+            id: "jan".to_string(),
+            name: "Jan".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:1337/v1".to_string(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
+    pub fn preset_localai() -> Self {
+        Self {
+            id: "localai".to_string(),
+            name: "LocalAI".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
+    pub fn preset_koboldcpp() -> Self {
+        Self {
+            id: "koboldcpp".to_string(),
+            name: "KoboldCpp".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:5001/v1".to_string(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
+    pub fn preset_tabbyapi() -> Self {
+        Self {
+            id: "tabbyapi".to_string(),
+            name: "TabbyAPI / oobabooga".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:5000/v1".to_string(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
+    pub fn preset_sglang() -> Self {
+        Self {
+            id: "sglang".to_string(),
+            name: "SGLang".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:30000/v1".to_string(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
+    pub fn preset_mlx() -> Self {
+        Self {
+            id: "mlx".to_string(),
+            name: "MLX (mlx_lm.server)".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
         }
@@ -280,20 +357,27 @@ impl LlmProviderConfig {
         }
     }
 
-    /// Extensible searchable preset catalog for the Providers modal dropdown.
+    /// Extensible searchable preset catalog for the Providers modal dropdown (Local/LAN first, then Cloud).
     pub fn preset_catalog(default_ollama_url: &str) -> Vec<(&'static str, Self)> {
         vec![
-            ("Ollama (Local / LAN)", Self::preset_ollama(default_ollama_url)),
-            ("OpenAI (api.openai.com)", Self::preset_openai()),
-            ("OpenRouter (openrouter.ai)", Self::preset_openrouter()),
-            ("Anthropic (Claude)", Self::preset_anthropic()),
-            ("Google Gemini", Self::preset_gemini()),
-            ("Groq (OpenAI-Compat)", Self::preset_groq()),
-            ("Mistral (OpenAI-Compat)", Self::preset_mistral()),
-            ("DeepSeek (OpenAI-Compat)", Self::preset_deepseek()),
-            ("LM Studio (Local OpenAI-Compat)", Self::preset_lmstudio()),
-            ("vLLM / llama.cpp (Local OpenAI-Compat)", Self::preset_vllm()),
-            ("Custom Provider", Self::preset_custom()),
+            ("Local · Ollama (:11434)", Self::preset_ollama(default_ollama_url)),
+            ("Local · llama.cpp / llama-server (:8080)", Self::preset_llama_server()),
+            ("Local · LM Studio (:1234)", Self::preset_lmstudio()),
+            ("Local · vLLM (:8000)", Self::preset_vllm()),
+            ("Local · Jan (:1337)", Self::preset_jan()),
+            ("Local · LocalAI (:8080)", Self::preset_localai()),
+            ("Local · KoboldCpp (:5001)", Self::preset_koboldcpp()),
+            ("Local · TabbyAPI / oobabooga (:5000)", Self::preset_tabbyapi()),
+            ("Local · SGLang (:30000)", Self::preset_sglang()),
+            ("Local · MLX mlx_lm.server (:8080)", Self::preset_mlx()),
+            ("Local · Custom OpenAI-Compat (:8080)", Self::preset_custom()),
+            ("Cloud · OpenAI (api.openai.com)", Self::preset_openai()),
+            ("Cloud · OpenRouter (openrouter.ai)", Self::preset_openrouter()),
+            ("Cloud · Anthropic (Claude)", Self::preset_anthropic()),
+            ("Cloud · Google Gemini", Self::preset_gemini()),
+            ("Cloud · Groq (OpenAI-Compat)", Self::preset_groq()),
+            ("Cloud · Mistral (OpenAI-Compat)", Self::preset_mistral()),
+            ("Cloud · DeepSeek (OpenAI-Compat)", Self::preset_deepseek()),
         ]
     }
 }
@@ -560,6 +644,495 @@ impl ProvidersConfig {
             .map(|p| format!("{} ({})", p.name, p.protocol.label()))
             .collect()
     }
+
+    /// Reorders an LLM provider profile by `delta` (`-1` = up/earlier, `+1` = down/later).
+    pub fn move_llm_provider(&mut self, id: &str, delta: isize) -> bool {
+        let Some(pos) = self.llm.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let target = pos as isize + delta;
+        if target < 0 || target >= self.llm.len() as isize {
+            return false;
+        }
+        self.llm.swap(pos, target as usize);
+        true
+    }
+
+    /// Marks `id` as the default LLM provider for new sessions.
+    pub fn set_default_llm_provider(&mut self, id: &str) -> bool {
+        if self.llm.iter().any(|p| p.id == id) {
+            self.default_llm_id = id.to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reorders a ComfyUI server profile by `delta` (`-1` = up/earlier, `+1` = down/later).
+    pub fn move_comfy_provider(&mut self, id: &str, delta: isize) -> bool {
+        let Some(pos) = self.comfy.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let target = pos as isize + delta;
+        if target < 0 || target >= self.comfy.len() as isize {
+            return false;
+        }
+        self.comfy.swap(pos, target as usize);
+        true
+    }
+
+    /// Marks `id` as the default ComfyUI server profile for new sessions.
+    pub fn set_default_comfy_provider(&mut self, id: &str) -> bool {
+        if self.comfy.iter().any(|p| p.id == id) {
+            self.default_comfy_id = id.to_string();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Detected active local IPv4 address & `/24` LAN subnet (cross-platform, zero outbound traffic).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalSubnetInfo {
+    pub local_ip: Ipv4Addr,
+    /// Dotted 3-octet prefix ending with `.`, e.g. `"192.168.1."`.
+    pub prefix: String,
+    /// Display CIDR, e.g. `"192.168.1.0/24"`.
+    pub cidr: String,
+}
+
+impl LocalSubnetInfo {
+    pub fn from_ipv4(ip: Ipv4Addr) -> Option<Self> {
+        let [a, b, c, _] = ip.octets();
+        let is_private_or_tailscale = ip.is_private() || (a == 100 && (64..=127).contains(&b));
+        if !is_private_or_tailscale {
+            return None;
+        }
+        Some(Self {
+            local_ip: ip,
+            prefix: format!("{a}.{b}.{c}."),
+            cidr: format!("{a}.{b}.{c}.0/24"),
+        })
+    }
+}
+
+/// Detects the machine's active LAN IPv4 `/24` subnet via a local UDP route lookup
+/// (zero packets transmitted; works offline on Linux, macOS, and Windows).
+pub fn detect_local_ipv4_subnet() -> Option<LocalSubnetInfo> {
+    // RFC 5737 TEST-NET-1 first (uses default gateway route), then private fallbacks for air-gapped LANs.
+    const PROBE_TARGETS: &[&str] = &["192.0.2.1:80", "192.168.1.1:80", "10.255.255.254:80", "172.16.0.1:80"];
+    for target in PROBE_TARGETS {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
+            && sock.connect(target).is_ok()
+            && let Ok(std::net::SocketAddr::V4(v4)) = sock.local_addr()
+            && let Some(info) = LocalSubnetInfo::from_ipv4(*v4.ip())
+        {
+            return Some(info);
+        }
+    }
+    None
+}
+
+/// Replaces only the host portion of an HTTP(S) URL while preserving scheme, port, and path.
+/// Example: `replace_url_host_preserving_port_path("http://127.0.0.1:8080/v1", "192.168.1.")`
+/// returns `"http://192.168.1.:8080/v1"`.
+pub fn replace_url_host_preserving_port_path(raw_url: &str, new_host: &str) -> String {
+    let trimmed = raw_url.trim();
+    let host = new_host.trim();
+    if host.is_empty() {
+        return trimmed.to_string();
+    }
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https://", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http://", r)
+    } else {
+        ("http://", trimmed)
+    };
+    let (authority, path_part) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let port_part = if authority.starts_with('[') {
+        authority
+            .find(']')
+            .and_then(|end| authority[end + 1..].strip_prefix(':'))
+            .map(|p| format!(":{p}"))
+            .unwrap_or_default()
+    } else {
+        authority
+            .rsplit_once(':')
+            .filter(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            .map(|(_, p)| format!(":{p}"))
+            .unwrap_or_default()
+    };
+    format!("{scheme}{host}{port_part}{path_part}")
+}
+
+/// Which category of local/LAN server to discover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryTargetKind {
+    Llm,
+    ComfyUi,
+}
+
+/// Default ports scanned on `localhost` / local `/24` LAN for LLM servers.
+pub const LOCAL_LLM_DISCOVERY_PORTS: &[u16] = &[11434, 8080, 1234, 8000, 1337, 5000, 5001, 30000];
+/// Default ports scanned on `localhost` / local `/24` LAN for ComfyUI servers.
+pub const LOCAL_COMFY_DISCOVERY_PORTS: &[u16] = &[8188, 8189];
+
+/// A running local or LAN LLM / ComfyUI server identified by smart discovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredServer {
+    pub kind: DiscoveryTargetKind,
+    pub server_kind: String,
+    pub protocol: LlmProtocol,
+    pub base_url: String,
+    pub host: String,
+    pub port: u16,
+    pub is_localhost: bool,
+    pub model_count: Option<usize>,
+    pub sample_model: Option<String>,
+    pub detail: String,
+}
+
+impl DiscoveredServer {
+    pub fn to_llm_provider_config(&self) -> LlmProviderConfig {
+        let slug: String = self
+            .server_kind
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        let host_tag = if self.is_localhost {
+            "Local".to_string()
+        } else {
+            self.host.clone()
+        };
+        let id_suffix = if self.is_localhost {
+            "local".to_string()
+        } else {
+            self.host.replace('.', "-")
+        };
+        LlmProviderConfig {
+            id: format!("{slug}-{id_suffix}"),
+            name: format!("{} ({host_tag})", self.server_kind),
+            protocol: self.protocol,
+            base_url: self.base_url.clone(),
+            enabled: true,
+            oauth_client_id: None,
+        }
+    }
+
+    pub fn to_comfy_provider_config(&self) -> ComfyProviderConfig {
+        let host_tag = if self.is_localhost {
+            "Local".to_string()
+        } else {
+            self.host.clone()
+        };
+        let id_suffix = if self.is_localhost {
+            "local".to_string()
+        } else {
+            self.host.replace('.', "-")
+        };
+        ComfyProviderConfig {
+            id: format!("comfy-{id_suffix}"),
+            name: format!("ComfyUI ({host_tag})"),
+            url: self.base_url.clone(),
+            auth_mode: ComfyAuthMode::None,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+}
+
+fn infer_openai_server_kind(port: u16, server_header: &str, body_lower: &str) -> &'static str {
+    let hdr = server_header.to_ascii_lowercase();
+    if hdr.contains("llama.cpp") || body_lower.contains("llama.cpp") || body_lower.contains("llamacpp") {
+        "llama-server"
+    } else if hdr.contains("lmstudio") || body_lower.contains("lmstudio") || port == 1234 {
+        "LM Studio"
+    } else if hdr.contains("vllm") || body_lower.contains("vllm") || port == 8000 {
+        "vLLM"
+    } else if body_lower.contains("kobold") || port == 5001 {
+        "KoboldCpp"
+    } else if port == 1337 {
+        "Jan"
+    } else if port == 30000 {
+        "SGLang"
+    } else if port == 5000 {
+        "TabbyAPI / oobabooga"
+    } else if port == 8080 {
+        "llama-server / LocalAI"
+    } else {
+        "OpenAI-Compatible"
+    }
+}
+
+async fn probe_ollama_tags(
+    client: &reqwest::Client,
+    url: &str,
+) -> Option<(usize, Option<String>, String)> {
+    let resp = client.get(format!("{url}/api/tags")).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = resp.json().await.ok()?;
+    let arr = val.get("models")?.as_array()?;
+    let count = arr.len();
+    let sample = arr
+        .first()
+        .and_then(|m| m.get("name").or_else(|| m.get("model")))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let detail = match &sample {
+        Some(first) if count > 1 => format!("{count} models • {first}"),
+        Some(first) => format!("1 model • {first}"),
+        None => "0 models pulled".to_string(),
+    };
+    Some((count, sample, detail))
+}
+
+/// Fingerprints a single local or LAN `host:port` over HTTP (strictly refuses public IPs).
+pub async fn fingerprint_local_server(
+    host: &str,
+    port: u16,
+    kind: DiscoveryTargetKind,
+) -> Option<DiscoveredServer> {
+    let root_url = format!("http://{host}:{port}");
+    if !is_local_or_lan_url(&root_url) {
+        return None;
+    }
+    let is_localhost = host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(750))
+        .connect_timeout(Duration::from_millis(300))
+        .build()
+        .ok()?;
+
+    match kind {
+        DiscoveryTargetKind::ComfyUi => {
+            let resp = client.get(format!("{root_url}/system_stats")).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: serde_json::Value = resp.json().await.ok()?;
+            if val.get("system").is_none() && val.get("devices").is_none() {
+                return None;
+            }
+            let gpu = val
+                .get("devices")
+                .and_then(|d| d.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|dev| dev.get("name"))
+                .and_then(|n| n.as_str())
+                .map(|s| s.split(':').next_back().unwrap_or(s).trim().to_string());
+            let detail = gpu.unwrap_or_else(|| "ComfyUI API ready".to_string());
+            Some(DiscoveredServer {
+                kind,
+                server_kind: "ComfyUI".to_string(),
+                protocol: LlmProtocol::Ollama,
+                base_url: root_url,
+                host: host.to_string(),
+                port,
+                is_localhost,
+                model_count: None,
+                sample_model: None,
+                detail,
+            })
+        }
+        DiscoveryTargetKind::Llm => {
+            // 1. Check Ollama `/api/tags` first on 11434 (or fallback on 8080/custom if `/v1/models` fails).
+            if port == 11434
+                && let Some((count, sample, detail)) = probe_ollama_tags(&client, &root_url).await
+            {
+                return Some(DiscoveredServer {
+                    kind,
+                    server_kind: "Ollama".to_string(),
+                    protocol: LlmProtocol::Ollama,
+                    base_url: root_url,
+                    host: host.to_string(),
+                    port,
+                    is_localhost,
+                    model_count: Some(count),
+                    sample_model: sample,
+                    detail,
+                });
+            }
+
+            // 2. Check OpenAI-compatible `/v1/models` (llama-server, LM Studio, vLLM, Jan, LocalAI, KoboldCpp, TabbyAPI, SGLang, MLX).
+            if let Ok(resp) = client.get(format!("{root_url}/v1/models")).send().await
+                && resp.status().is_success()
+            {
+                let server_hdr = resp
+                    .headers()
+                    .get(reqwest::header::SERVER)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                if let Ok(body_text) = resp.text().await
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(&body_text)
+                    && let Some(arr) = val.get("data").and_then(|d| d.as_array())
+                {
+                    let count = arr.len();
+                    let sample = arr
+                        .first()
+                        .and_then(|m| m.get("id"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let server_kind = infer_openai_server_kind(
+                        port,
+                        &server_hdr,
+                        &body_text.to_ascii_lowercase(),
+                    );
+                    let detail = match &sample {
+                        Some(first) if count > 1 => format!("{count} models • {first}"),
+                        Some(first) => format!("1 model • {first}"),
+                        None => "API ready (load a model)".to_string(),
+                    };
+                    return Some(DiscoveredServer {
+                        kind,
+                        server_kind: server_kind.to_string(),
+                        protocol: LlmProtocol::OpenAiCompatible,
+                        base_url: format!("{root_url}/v1"),
+                        host: host.to_string(),
+                        port,
+                        is_localhost,
+                        model_count: Some(count),
+                        sample_model: sample,
+                        detail,
+                    });
+                }
+            }
+
+            // 3. Fallback: non-standard port running Ollama
+            if port != 11434
+                && let Some((count, sample, detail)) = probe_ollama_tags(&client, &root_url).await
+            {
+                return Some(DiscoveredServer {
+                    kind,
+                    server_kind: "Ollama".to_string(),
+                    protocol: LlmProtocol::Ollama,
+                    base_url: root_url,
+                    host: host.to_string(),
+                    port,
+                    is_localhost,
+                    model_count: Some(count),
+                    sample_model: sample,
+                    detail,
+                });
+            }
+            None
+        }
+    }
+}
+
+/// Fast `<200 ms` probe of `127.0.0.1` across all known default ports for `kind`.
+pub async fn discover_local_servers(
+    kind: DiscoveryTargetKind,
+    cancel: Arc<AtomicBool>,
+) -> Vec<DiscoveredServer> {
+    let ports = match kind {
+        DiscoveryTargetKind::Llm => LOCAL_LLM_DISCOVERY_PORTS,
+        DiscoveryTargetKind::ComfyUi => LOCAL_COMFY_DISCOVERY_PORTS,
+    };
+    let mut handles = Vec::with_capacity(ports.len());
+    for &port in ports {
+        let cancel_c = cancel.clone();
+        handles.push(tokio::spawn(async move {
+            if cancel_c.load(Ordering::Relaxed) {
+                return None;
+            }
+            let addr = std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            let open = tokio::time::timeout(
+                Duration::from_millis(120),
+                tokio::net::TcpStream::connect(addr),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok());
+            if !open || cancel_c.load(Ordering::Relaxed) {
+                return None;
+            }
+            fingerprint_local_server("127.0.0.1", port, kind).await
+        }));
+    }
+    let mut found = Vec::new();
+    for h in handles {
+        if let Ok(Some(srv)) = h.await {
+            found.push(srv);
+        }
+    }
+    found.sort_by_key(|s| (!s.is_localhost, s.host.clone(), s.port));
+    found
+}
+
+/// Bounded parallel local + `/24` LAN subnet discovery (100% offline/LAN-only, cancellable).
+pub async fn discover_lan_servers(
+    subnet: &LocalSubnetInfo,
+    kind: DiscoveryTargetKind,
+    cancel: Arc<AtomicBool>,
+) -> Vec<DiscoveredServer> {
+    let mut found = discover_local_servers(kind, cancel.clone()).await;
+    if cancel.load(Ordering::Relaxed) {
+        return found;
+    }
+
+    let ports = match kind {
+        DiscoveryTargetKind::Llm => LOCAL_LLM_DISCOVERY_PORTS,
+        DiscoveryTargetKind::ComfyUi => LOCAL_COMFY_DISCOVERY_PORTS,
+    };
+    let [a, b, c, self_last] = subnet.local_ip.octets();
+    let sem = Arc::new(tokio::sync::Semaphore::new(192));
+    let mut handles = Vec::new();
+
+    for host_octet in 1u8..=254u8 {
+        if host_octet == self_last {
+            // Already probed via 127.0.0.1 above — skip duplicate self-host hits!
+            continue;
+        }
+        let ip = Ipv4Addr::new(a, b, c, host_octet);
+        for &port in ports {
+            let sem_c = sem.clone();
+            let cancel_c = cancel.clone();
+            handles.push(tokio::spawn(async move {
+                if cancel_c.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let _permit = sem_c.acquire_owned().await.ok()?;
+                if cancel_c.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let addr = std::net::SocketAddr::new(IpAddr::V4(ip), port);
+                let open = tokio::time::timeout(
+                    Duration::from_millis(180),
+                    tokio::net::TcpStream::connect(addr),
+                )
+                .await
+                .is_ok_and(|r| r.is_ok());
+                if !open || cancel_c.load(Ordering::Relaxed) {
+                    return None;
+                }
+                fingerprint_local_server(&ip.to_string(), port, kind).await
+            }));
+        }
+    }
+
+    for h in handles {
+        if let Ok(Some(srv)) = h.await {
+            found.push(srv);
+        }
+    }
+    found.sort_by_key(|s| (!s.is_localhost, s.host.clone(), s.port));
+    found
 }
 
 /// Returns `true` if `raw_url` points to loopback, RFC1918 private LAN, link-local / mDNS (`*.local`),
@@ -1361,14 +1934,31 @@ pub async fn list_provider_models(
                 .and_then(|d| d.as_array())
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|m| m.get("id").and_then(|id| id.as_str()))
-                        .filter(|id| !is_official_openai || is_chat_capable_openai_model(id))
-                        .map(|id| OllamaModelInfo {
-                            name: id.to_string(),
-                            size_bytes: 0,
-                            parameter_size: None,
-                            quantization_level: None,
-                            is_cloud: !provider.is_local(),
+                        .filter_map(|m| {
+                            let id = m.get("id").and_then(|id| id.as_str())?;
+                            if is_official_openai && !is_chat_capable_openai_model(id) {
+                                return None;
+                            }
+                            let supports_thinking = m
+                                .get("supported_parameters")
+                                .and_then(|p| p.as_array())
+                                .map(|params| {
+                                    params.iter().any(|x| {
+                                        x.as_str().is_some_and(|s| {
+                                            s.eq_ignore_ascii_case("reasoning")
+                                                || s.eq_ignore_ascii_case("include_reasoning")
+                                                || s.eq_ignore_ascii_case("reasoning_effort")
+                                        })
+                                    })
+                                });
+                            Some(OllamaModelInfo {
+                                name: id.to_string(),
+                                size_bytes: 0,
+                                parameter_size: None,
+                                quantization_level: None,
+                                is_cloud: !provider.is_local(),
+                                supports_thinking,
+                            })
                         })
                         .collect()
                 })
@@ -1411,6 +2001,7 @@ pub async fn list_provider_models(
                             parameter_size: None,
                             quantization_level: None,
                             is_cloud: true,
+                            supports_thinking: None,
                         })
                         .collect()
                 })
@@ -1427,6 +2018,7 @@ pub async fn list_provider_models(
                         parameter_size: None,
                         quantization_level: None,
                         is_cloud: true,
+                        supports_thinking: None,
                     });
                 }
             }
@@ -1485,6 +2077,7 @@ pub async fn list_provider_models(
                                 parameter_size: None,
                                 quantization_level: None,
                                 is_cloud: true,
+                                supports_thinking: None,
                             })
                         })
                         .collect()
@@ -1493,6 +2086,62 @@ pub async fn list_provider_models(
             models.sort_by_key(|m| gemini_model_sort_key(&m.name));
             Ok(models)
         }
+    }
+}
+
+/// Parses `llama-server` `GET /props` JSON to detect thinking support from its active chat template.
+pub fn parse_llama_server_props_thinking(val: &serde_json::Value) -> Option<bool> {
+    let tpl = val
+        .get("chat_template")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let low = tpl.to_ascii_lowercase();
+    Some(
+        low.contains("<think>")
+            || low.contains("<|thought|>")
+            || low.contains("enable_thinking")
+            || low.contains("reasoning_content"),
+    )
+}
+
+/// Probes live server metadata to authoritatively determine whether `(provider, model)` supports
+/// thinking/reasoning traces (`POST /api/show` on Ollama, `GET /props` on local `llama-server`).
+/// Returns `None` when the server does not expose capability metadata (fall back to family rules).
+pub async fn probe_provider_model_thinking(
+    provider: &LlmProviderConfig,
+    model: &str,
+    api_key: Option<&str>,
+    global_online: bool,
+) -> Option<bool> {
+    if model.trim().is_empty() {
+        return None;
+    }
+    if enforce_global_online_gate(&provider.base_url, global_online, &provider.name).is_err() {
+        return None;
+    }
+    match provider.protocol {
+        LlmProtocol::Ollama => {
+            let client = OllamaClient::new(provider.base_url.clone()).ok()?;
+            client.probe_model_thinking(model).await.ok().flatten()
+        }
+        LlmProtocol::OpenAiCompatible if provider.is_local() => {
+            let trimmed = provider.base_url.trim().trim_end_matches('/');
+            let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+            let url = format!("{root}/props");
+            let mut req = build_http_client(3).get(&url);
+            if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+                let bearer = key.strip_prefix("oauth:").unwrap_or(key);
+                req = req.bearer_auth(bearer);
+            }
+            let resp = req.send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let val: serde_json::Value = resp.json().await.ok()?;
+            parse_llama_server_props_thinking(&val)
+        }
+        _ => None,
     }
 }
 
@@ -2083,6 +2732,355 @@ pub fn provider_console_key_url(provider: &LlmProviderConfig) -> Option<&'static
         Some("https://platform.deepseek.com/api_keys")
     } else {
         None
+    }
+}
+
+/// Returns the provider's billing / credits dashboard URL when applicable.
+pub fn provider_billing_url(provider: &LlmProviderConfig) -> Option<&'static str> {
+    let url = provider.base_url.to_ascii_lowercase();
+    if url.contains("openrouter.ai") {
+        Some("https://openrouter.ai/credits")
+    } else if provider.protocol == LlmProtocol::Gemini
+        || url.contains("generativelanguage.googleapis.com")
+    {
+        Some("https://aistudio.google.com/app/plan_information")
+    } else if url.contains("api.openai.com") {
+        Some("https://platform.openai.com/settings/organization/billing/overview")
+    } else if provider.protocol == LlmProtocol::Anthropic || url.contains("api.anthropic.com") {
+        Some("https://console.anthropic.com/settings/billing")
+    } else if url.contains("groq.com") {
+        Some("https://console.groq.com/settings/billing")
+    } else if url.contains("mistral.ai") {
+        Some("https://console.mistral.ai/billing")
+    } else if url.contains("deepseek.com") {
+        Some("https://platform.deepseek.com/top_up")
+    } else {
+        None
+    }
+}
+
+/// True for well-known cloud providers whose Protocol and Base URL are fixed, so those fields
+/// can stay cleanly tucked inside the `Advanced` disclosure in the Providers modal.
+pub fn is_standard_cloud_preset(provider: &LlmProviderConfig) -> bool {
+    let url = provider.base_url.to_ascii_lowercase();
+    provider.protocol == LlmProtocol::Anthropic
+        || provider.protocol == LlmProtocol::Gemini
+        || url.contains("api.openai.com")
+        || url.contains("openrouter.ai")
+        || url.contains("groq.com")
+        || url.contains("mistral.ai")
+        || url.contains("deepseek.com")
+}
+
+/// Plain-English 1-line setup guidance tailored to the selected provider (zero backend jargon).
+pub fn provider_setup_guide(provider: &LlmProviderConfig) -> &'static str {
+    let url = provider.base_url.to_ascii_lowercase();
+    let name = provider.name.to_ascii_lowercase();
+    if provider.protocol == LlmProtocol::Ollama {
+        if provider.is_local() {
+            "Ollama (:11434) runs locally or on LAN with no API key. For LAN hosts, set OLLAMA_HOST=0.0.0.0 and click Test."
+        } else {
+            "Remote Ollama host — requires Global Online ON. Enter Base URL and click Test."
+        }
+    } else if url.contains("openrouter.ai") {
+        "Click Sign in with Browser for 1-click setup, or paste an OpenRouter key below."
+    } else if provider.protocol == LlmProtocol::Gemini
+        || url.contains("generativelanguage.googleapis.com")
+    {
+        "1. Click Get Key to create a free Google AI Studio key.  2. Paste below and click Test."
+    } else if provider.protocol == LlmProtocol::Anthropic || url.contains("api.anthropic.com") {
+        "1. Click Get Key to open Anthropic Console.  2. Paste your sk-ant- key below and click Test."
+    } else if url.contains("api.openai.com") {
+        "1. Click Get Key to open OpenAI API keys.  2. Paste your key below and click Test."
+    } else if provider.is_local() {
+        if name.contains("llama") || url.contains(":8080") {
+            "llama-server / LocalAI / MLX (:8080/v1) — start with `--host 0.0.0.0` for LAN access, no key required."
+        } else if name.contains("lm studio") || url.contains(":1234") {
+            "LM Studio (:1234/v1) — enable Local Server in LM Studio (toggle 'Serve on Local Network' for LAN)."
+        } else if name.contains("vllm") || url.contains(":8000") {
+            "vLLM (:8000/v1) — OpenAI-compatible server; no API key required unless `--api-key` is configured."
+        } else if name.contains("jan") || url.contains(":1337") {
+            "Jan (:1337/v1) — enable Jan's Local API Server in Settings and click Test."
+        } else if name.contains("kobold") || url.contains(":5001") {
+            "KoboldCpp (:5001/v1) — launch KoboldCpp with your GGUF model and click Test."
+        } else if name.contains("sglang") || url.contains(":30000") {
+            "SGLang (:30000/v1) — OpenAI-compatible server; start `sglang.launch_server` and click Test."
+        } else if name.contains("tabby") || name.contains("oobabooga") || url.contains(":5000") {
+            "TabbyAPI / oobabooga (:5000/v1) — start with `--api` enabled and click Test."
+        } else {
+            "Local OpenAI-compatible server — start the server on localhost or LAN and click Test."
+        }
+    } else {
+        "Paste your API key below and click Test to verify access and load available models."
+    }
+}
+
+/// Inspects a pasted API key prefix to catch accidental cross-provider pastes (e.g. pasting an
+/// Anthropic `sk-ant-...` key into OpenAI). Returns `Some((suggested_preset_id, display_name))`.
+pub fn detect_api_key_provider_mismatch(
+    provider: &LlmProviderConfig,
+    raw_key: &str,
+) -> Option<(&'static str, &'static str)> {
+    let key = raw_key.trim().trim_matches(['"', '\'']);
+    if key.is_empty() || key.starts_with("env:") {
+        return None;
+    }
+    let url = provider.base_url.to_ascii_lowercase();
+    if key.starts_with("sk-ant-") {
+        if provider.protocol != LlmProtocol::Anthropic && !url.contains("anthropic.com") {
+            return Some(("anthropic", "Anthropic"));
+        }
+    } else if key.starts_with("sk-or-v1-") {
+        if !url.contains("openrouter.ai") {
+            return Some(("openrouter", "OpenRouter"));
+        }
+    } else if key.starts_with("AIza") && key.len() >= 20 {
+        if provider.protocol != LlmProtocol::Gemini && !url.contains("googleapis.com") {
+            return Some(("gemini", "Google Gemini"));
+        }
+    } else if key.starts_with("gsk_") {
+        if !url.contains("groq.com") {
+            return Some(("groq", "Groq"));
+        }
+    } else if key.starts_with("sk-proj-")
+        && !url.contains("api.openai.com")
+    {
+        return Some(("openai", "OpenAI"));
+    }
+    None
+}
+
+/// One step in the structured 4-step Provider Connection Preflight checklist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderPreflightStep {
+    pub label: String,
+    /// `Some(true)` = passed, `Some(false)` = failed, `None` = not reached yet.
+    pub ok: Option<bool>,
+    pub detail: String,
+}
+
+/// Human-readable 4-step preflight diagnostic rendered in the Providers modal after Test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderPreflightReport {
+    pub steps: Vec<ProviderPreflightStep>,
+    pub needs_online_unlock: bool,
+    pub console_url: Option<&'static str>,
+    pub billing_url: Option<&'static str>,
+    pub local_install_hint: Option<&'static str>,
+}
+
+/// Builds a clear 4-step preflight checklist (`Network & Privacy`, `Reachability`,
+/// `Credentials & Account`, `Models Ready`) from a provider test outcome.
+pub fn build_provider_preflight_report(
+    provider: &LlmProviderConfig,
+    global_online: bool,
+    outcome: Result<usize, &str>,
+) -> ProviderPreflightReport {
+    let is_local = provider.is_local();
+    let console_url = provider_console_key_url(provider);
+    let billing_url = provider_billing_url(provider);
+
+    match outcome {
+        Ok(model_count) => ProviderPreflightReport {
+            steps: vec![
+                ProviderPreflightStep {
+                    label: "Network & Privacy".into(),
+                    ok: Some(true),
+                    detail: if is_local {
+                        "Local / LAN endpoint allowed".into()
+                    } else {
+                        "Global Online unlocked".into()
+                    },
+                },
+                ProviderPreflightStep {
+                    label: "Server Connection".into(),
+                    ok: Some(true),
+                    detail: format!("Connected to {}", provider.name),
+                },
+                ProviderPreflightStep {
+                    label: "Credentials & Account".into(),
+                    ok: Some(true),
+                    detail: if provider.protocol == LlmProtocol::Ollama {
+                        "No API key required".into()
+                    } else {
+                        "Accepted".into()
+                    },
+                },
+                ProviderPreflightStep {
+                    label: "Models Ready".into(),
+                    ok: Some(model_count > 0),
+                    detail: if model_count > 0 {
+                        format!(
+                            "{model_count} {} ready to chat",
+                            if model_count == 1 { "model" } else { "models" }
+                        )
+                    } else if provider.protocol == LlmProtocol::Ollama {
+                        "Connected, but no models installed yet — run `ollama pull gemma4`".into()
+                    } else {
+                        "Connected, but no usable chat models were returned".into()
+                    },
+                },
+            ],
+            needs_online_unlock: false,
+            console_url,
+            billing_url,
+            local_install_hint: None,
+        },
+        Err(raw_err) => {
+            let low = raw_err.to_ascii_lowercase();
+            let diag = crate::error_ux::diagnose_error(crate::error_ux::ErrorDomain::Llm, raw_err);
+
+            if !is_local
+                && (!global_online
+                    || matches!(diag.category, crate::error_ux::ErrorCategory::GlobalOnlineLocked))
+            {
+                return ProviderPreflightReport {
+                    steps: vec![
+                        ProviderPreflightStep {
+                            label: "Network & Privacy".into(),
+                            ok: Some(false),
+                            detail: "Global Online is OFF — unlock to reach external providers".into(),
+                        },
+                        ProviderPreflightStep {
+                            label: "Server Connection".into(),
+                            ok: None,
+                            detail: "Waiting for Global Online unlock".into(),
+                        },
+                        ProviderPreflightStep {
+                            label: "Credentials & Account".into(),
+                            ok: None,
+                            detail: "Not checked yet".into(),
+                        },
+                        ProviderPreflightStep {
+                            label: "Models Ready".into(),
+                            ok: None,
+                            detail: "Not checked yet".into(),
+                        },
+                    ],
+                    needs_online_unlock: true,
+                    console_url,
+                    billing_url,
+                    local_install_hint: None,
+                };
+            }
+
+            let is_auth = matches!(diag.category, crate::error_ux::ErrorCategory::AuthRejected);
+            let is_quota = matches!(diag.category, crate::error_ux::ErrorCategory::QuotaExhausted)
+                || low.contains("billing")
+                || low.contains("credit")
+                || low.contains("payment");
+            let is_unreachable =
+                matches!(diag.category, crate::error_ux::ErrorCategory::HostUnreachable)
+                    || low.contains("connection refused")
+                    || low.contains("dns error")
+                    || low.contains("timed out")
+                    || low.contains("connect error");
+
+            if is_unreachable {
+                let install_hint = if provider.protocol == LlmProtocol::Ollama && is_local {
+                    Some("https://ollama.com/download")
+                } else {
+                    None
+                };
+                return ProviderPreflightReport {
+                    steps: vec![
+                        ProviderPreflightStep {
+                            label: "Network & Privacy".into(),
+                            ok: Some(true),
+                            detail: if is_local { "Local / LAN allowed".into() } else { "Global Online ON".into() },
+                        },
+                        ProviderPreflightStep {
+                            label: "Server Connection".into(),
+                            ok: Some(false),
+                            detail: if provider.protocol == LlmProtocol::Ollama && is_local {
+                                "Ollama isn't responding on localhost:11434 — start Ollama or install it".into()
+                            } else {
+                                format!("Could not reach {} — check the address or internet connection", provider.base_url)
+                            },
+                        },
+                        ProviderPreflightStep {
+                            label: "Credentials & Account".into(),
+                            ok: None,
+                            detail: "Waiting for server connection".into(),
+                        },
+                        ProviderPreflightStep {
+                            label: "Models Ready".into(),
+                            ok: None,
+                            detail: "Not checked yet".into(),
+                        },
+                    ],
+                    needs_online_unlock: false,
+                    console_url,
+                    billing_url,
+                    local_install_hint: install_hint,
+                };
+            }
+
+            if is_auth || is_quota {
+                let cred_detail = if is_quota {
+                    "Key is valid, but this account needs billing credits or a funded tier".into()
+                } else {
+                    "API key rejected — check for typos or generate a fresh key".into()
+                };
+                return ProviderPreflightReport {
+                    steps: vec![
+                        ProviderPreflightStep {
+                            label: "Network & Privacy".into(),
+                            ok: Some(true),
+                            detail: if is_local { "Local / LAN allowed".into() } else { "Global Online ON".into() },
+                        },
+                        ProviderPreflightStep {
+                            label: "Server Connection".into(),
+                            ok: Some(true),
+                            detail: format!("Reached {}", provider.name),
+                        },
+                        ProviderPreflightStep {
+                            label: "Credentials & Account".into(),
+                            ok: Some(false),
+                            detail: cred_detail,
+                        },
+                        ProviderPreflightStep {
+                            label: "Models Ready".into(),
+                            ok: None,
+                            detail: "Waiting for valid credentials".into(),
+                        },
+                    ],
+                    needs_online_unlock: false,
+                    console_url,
+                    billing_url,
+                    local_install_hint: None,
+                };
+            }
+
+            ProviderPreflightReport {
+                steps: vec![
+                    ProviderPreflightStep {
+                        label: "Network & Privacy".into(),
+                        ok: Some(true),
+                        detail: if is_local { "Local / LAN allowed".into() } else { "Global Online ON".into() },
+                    },
+                    ProviderPreflightStep {
+                        label: "Server Connection".into(),
+                        ok: Some(false),
+                        detail: diag.headline,
+                    },
+                    ProviderPreflightStep {
+                        label: "Credentials & Account".into(),
+                        ok: None,
+                        detail: diag.hint,
+                    },
+                    ProviderPreflightStep {
+                        label: "Models Ready".into(),
+                        ok: None,
+                        detail: "Not checked yet".into(),
+                    },
+                ],
+                needs_online_unlock: false,
+                console_url,
+                billing_url,
+                local_install_hint: None,
+            }
+        }
     }
 }
 
@@ -2977,5 +3975,153 @@ mod tests {
         assert!(unavail);
         assert!(is_unusable_model_error(&msg));
         assert!(msg.contains("limit: 0"));
+    }
+
+    #[test]
+    fn key_prefix_mismatch_and_4_step_preflight_report_work() {
+        let openai = LlmProviderConfig::preset_openai();
+        let anthropic = LlmProviderConfig::preset_anthropic();
+        let gemini = LlmProviderConfig::preset_gemini();
+        let openrouter = LlmProviderConfig::preset_openrouter();
+        let ollama = LlmProviderConfig::preset_ollama("http://127.0.0.1:11434");
+
+        assert!(is_standard_cloud_preset(&openai));
+        assert!(is_standard_cloud_preset(&anthropic));
+        assert!(is_standard_cloud_preset(&gemini));
+        assert!(is_standard_cloud_preset(&openrouter));
+        assert!(!is_standard_cloud_preset(&ollama));
+
+        // Detect cross-provider key pastes (including surrounding quotes/spaces)
+        assert_eq!(
+            detect_api_key_provider_mismatch(&openai, "  \"sk-ant-api03-abcdef\" "),
+            Some(("anthropic", "Anthropic"))
+        );
+        assert_eq!(
+            detect_api_key_provider_mismatch(&anthropic, "AIzaSyD1234567890abcdefghijk"),
+            Some(("gemini", "Google Gemini"))
+        );
+        assert_eq!(
+            detect_api_key_provider_mismatch(&openai, "sk-or-v1-123456"),
+            Some(("openrouter", "OpenRouter"))
+        );
+        assert_eq!(
+            detect_api_key_provider_mismatch(&gemini, "sk-proj-123456"),
+            Some(("openai", "OpenAI"))
+        );
+        // Matching keys and env: references produce no warning
+        assert_eq!(detect_api_key_provider_mismatch(&anthropic, "sk-ant-api03-ok"), None);
+        assert_eq!(detect_api_key_provider_mismatch(&openai, "env:OPENAI_API_KEY"), None);
+
+        // Preflight reports cover Online lock, auth failure, quota, local Ollama down, and success
+        let locked = build_provider_preflight_report(&anthropic, false, Err("Global Online is OFF"));
+        assert!(locked.needs_online_unlock);
+        assert_eq!(locked.steps.len(), 4);
+        assert_eq!(locked.steps[0].ok, Some(false));
+
+        let auth_err = build_provider_preflight_report(&anthropic, true, Err("HTTP 401 Unauthorized"));
+        assert!(!auth_err.needs_online_unlock);
+        assert_eq!(auth_err.steps[2].ok, Some(false));
+        assert!(auth_err.console_url.is_some());
+        assert!(auth_err.billing_url.is_some());
+
+        let ollama_down = build_provider_preflight_report(
+            &ollama,
+            false,
+            Err("error sending request: connection refused"),
+        );
+        assert_eq!(ollama_down.steps[1].ok, Some(false));
+        assert_eq!(ollama_down.local_install_hint, Some("https://ollama.com/download"));
+
+        let ok = build_provider_preflight_report(&gemini, true, Ok(8));
+        assert!(ok.steps.iter().all(|s| s.ok == Some(true)));
+    }
+
+    #[test]
+    fn provider_reorder_default_pin_presets_url_host_swap_and_fingerprinting_work() {
+        let mut cfg = ProvidersConfig::default();
+        cfg.llm.clear();
+        cfg.comfy.clear();
+        cfg.llm.push(LlmProviderConfig::preset_ollama("http://127.0.0.1:11434"));
+        cfg.llm.push(LlmProviderConfig::preset_llama_server());
+        cfg.llm.push(LlmProviderConfig::preset_lmstudio());
+        cfg.default_llm_id = "ollama-local".to_string();
+
+        // Reorder bounds + swap
+        assert!(!cfg.move_llm_provider("ollama-local", -1));
+        assert!(cfg.move_llm_provider("lmstudio", -1));
+        assert_eq!(cfg.llm[1].id, "lmstudio");
+        assert!(cfg.move_llm_provider("lmstudio", -1));
+        assert_eq!(cfg.llm[0].id, "lmstudio");
+        assert!(cfg.set_default_llm_provider("llama-server"));
+        assert_eq!(cfg.default_llm_id, "llama-server");
+        assert!(!cfg.set_default_llm_provider("nonexistent"));
+
+        // ComfyUI reorder + default
+        cfg.comfy.push(ComfyProviderConfig::preset_local("http://127.0.0.1:8188"));
+        let mut lan_comfy = ComfyProviderConfig::preset_local("http://192.168.1.50:8188");
+        lan_comfy.id = "comfy-lan".to_string();
+        lan_comfy.name = "ComfyUI LAN".to_string();
+        cfg.comfy.push(lan_comfy);
+        assert!(cfg.move_comfy_provider("comfy-lan", -1));
+        assert_eq!(cfg.comfy[0].id, "comfy-lan");
+        assert!(cfg.set_default_comfy_provider("comfy-lan"));
+        assert_eq!(cfg.default_comfy_id, "comfy-lan");
+
+        // Expanded local server preset catalog
+        let cat = LlmProviderConfig::preset_catalog("http://127.0.0.1:11434");
+        assert!(cat.iter().any(|(_, p)| p.id == "llama-server" && p.base_url == "http://127.0.0.1:8080/v1"));
+        assert!(cat.iter().any(|(_, p)| p.id == "lmstudio" && p.base_url == "http://127.0.0.1:1234/v1"));
+        assert!(cat.iter().any(|(_, p)| p.id == "vllm" && p.base_url == "http://127.0.0.1:8000/v1"));
+        assert!(cat.iter().any(|(_, p)| p.id == "jan" && p.base_url == "http://127.0.0.1:1337/v1"));
+        assert!(cat.iter().any(|(_, p)| p.id == "koboldcpp" && p.base_url == "http://127.0.0.1:5001/v1"));
+        assert!(cat.iter().any(|(_, p)| p.id == "sglang" && p.base_url == "http://127.0.0.1:30000/v1"));
+
+        // Host swap preserves port and /v1 path
+        assert_eq!(
+            replace_url_host_preserving_port_path("http://127.0.0.1:8080/v1", "192.168.1."),
+            "http://192.168.1.:8080/v1"
+        );
+        assert_eq!(
+            replace_url_host_preserving_port_path("http://192.168.1.50:11434", "127.0.0.1"),
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(
+            replace_url_host_preserving_port_path("http://127.0.0.1:8188", "10.0.0.25"),
+            "http://10.0.0.25:8188"
+        );
+
+        // LocalSubnetInfo validation (private & Tailscale accepted; public rejected)
+        let sub = LocalSubnetInfo::from_ipv4(Ipv4Addr::new(192, 168, 42, 17)).unwrap();
+        assert_eq!(sub.prefix, "192.168.42.");
+        assert_eq!(sub.cidr, "192.168.42.0/24");
+        assert!(LocalSubnetInfo::from_ipv4(Ipv4Addr::new(100, 88, 1, 5)).is_some());
+        assert!(LocalSubnetInfo::from_ipv4(Ipv4Addr::new(8, 8, 8, 8)).is_none());
+
+        // Live local HTTP fingerprint for llama-server (`/v1/models` + Server: llama.cpp)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = r#"{"object":"list","data":[{"id":"qwen3-32b.gguf"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nServer: llama.cpp\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let found = rt
+            .block_on(fingerprint_local_server("127.0.0.1", port, DiscoveryTargetKind::Llm))
+            .expect("llama.cpp server must be fingerprinted cleanly");
+        assert_eq!(found.server_kind, "llama-server");
+        assert_eq!(found.protocol, LlmProtocol::OpenAiCompatible);
+        assert_eq!(found.base_url, format!("http://127.0.0.1:{port}/v1"));
+        assert_eq!(found.model_count, Some(1));
+        assert_eq!(found.sample_model.as_deref(), Some("qwen3-32b.gguf"));
     }
 }

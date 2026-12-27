@@ -125,14 +125,38 @@ pub(crate) struct WritingIssue {
 }
 
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ApprovalTarget {
+    WorkspaceFile,
+    PromptDraft {
+        selection: Option<std::ops::Range<usize>>,
+        original_full: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DrawerTarget {
+    PromptSelection,
+    PromptDraft,
+    ActiveDoc,
+}
+
 #[derive(Clone)]
 pub(crate) struct PendingWsApproval {
+    pub(crate) target: ApprovalTarget,
     pub(crate) rel_path: String,
     pub(crate) new_content: String,
     pub(crate) diff: DiffSummary,
+    pub(crate) notes: Option<String>,
     pub(crate) workbook_write: Option<LoadedWorkbook>,
     pub(crate) focus_target: Option<String>,
     pub(crate) focus_line: Option<usize>,
+}
+
+impl PendingWsApproval {
+    pub(crate) fn is_prompt_draft(&self) -> bool {
+        matches!(self.target, ApprovalTarget::PromptDraft { .. })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -594,6 +618,8 @@ pub(crate) struct PendingValidatorRepair {
     pub(crate) kind: ValidatorRepairKind,
     pub(crate) error_msg: String,
     pub(crate) failed_block: String,
+    pub(crate) user_prompt: Option<String>,
+    pub(crate) live_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +682,7 @@ pub(crate) struct LayoutState {
     pub(crate) timeline_height: f32,
     pub(crate) timeline_filter: TimelineFilter,
     pub(crate) timeline_scroll: ScrollHandle,
+    pub(crate) sidebar_scroll: ScrollHandle,
     pub(crate) timeline_scroll_to_end: Rc<Cell<bool>>,
     pub(crate) timeline_focus: FocusHandle,
     pub(crate) timeline_selected_key: Option<String>,
@@ -681,6 +708,7 @@ pub(crate) struct ResultsState {
     pub(crate) find_error: Option<SharedString>,
     pub(crate) find_input: Entity<InputState>,
     pub(crate) global_search_open: bool,
+    pub(crate) global_search_sort_newest: bool,
     pub(crate) global_search_hits: Vec<SearchHit>,
     pub(crate) global_search_ws_hits: Vec<WorkspaceSearchHit>,
     pub(crate) global_search_guide_hits: Vec<GuideSearchHit>,
@@ -690,9 +718,22 @@ pub(crate) struct ResultsState {
     pub(crate) thinking_overrides: HashMap<String, bool>,
     pub(crate) error_details_expanded: std::collections::HashSet<String>,
     pub(crate) render_prompt_expanded: std::collections::HashSet<String>,
+    pub(crate) edit_blocks_expanded: std::collections::HashSet<String>,
     pub(crate) pending_validator_repairs: HashMap<String, PendingValidatorRepair>,
     pub(crate) turn_actions_popover: Option<String>,
     pub(crate) cached_transcript_raw: String,
+}
+
+/// Tracks the most recent inline safe auto-correct so a single immediate `Backspace` reverts it
+/// back to the exact original word without deleting it (#17).
+#[derive(Debug, Clone)]
+pub(crate) struct LastAutocorrect {
+    pub(crate) word_start: usize,
+    pub(crate) corrected_end: usize,
+    pub(crate) trigger_len: usize,
+    pub(crate) original: String,
+    pub(crate) corrected: String,
+    pub(crate) cursor_after: usize,
 }
 
 pub(crate) struct PromptState {
@@ -741,6 +782,17 @@ pub(crate) struct PromptState {
     pub(crate) grammar_debounce_seq: u64,
     pub(crate) grammar_nav_idx: usize,
     pub(crate) grammar_hover: Option<(usize, Bounds<Pixels>)>,
+    /// #17 Opt-in inline safe auto-correct (undoable on Backspace).
+    pub(crate) autocorrect_enabled: bool,
+    pub(crate) last_autocorrect: Option<LastAutocorrect>,
+    pub(crate) pending_autocorrect: Option<AutocorrectEdit>,
+    pub(crate) suppress_next_autocorrect: bool,
+    pub(crate) last_observed_prompt_text: String,
+    /// #14 Shared local SQLite personal typo pairs (`from_lower -> (best_to, count)`):
+    /// `count >= 1` promotes to spellcheck #1; `count >= 3` graduates to safe auto-correct.
+    pub(crate) learned_typo_pairs: Arc<Mutex<HashMap<String, (String, usize)>>>,
+    /// #2 Cross-workspace variant baseline for style consistency linting.
+    pub(crate) workspace_style_baseline: Option<WorkspaceStyleBaseline>,
     pub(crate) vim_enabled: bool,
     pub(crate) vim: VimEngine,
     pub(crate) vim_cmd_input: Entity<InputState>,
@@ -817,6 +869,9 @@ pub(crate) struct LexiconState {
     pub(crate) entry: Option<LexiconEntry>,
     pub(crate) candidates: Vec<LexiconSynonym>,
     pub(crate) suggestions: Vec<String>,
+    /// Active Tier 1 + Tier 2 Reverse Dictionary query & results (`"the sound a frog makes"` -> `croak`).
+    pub(crate) reverse_query: Option<String>,
+    pub(crate) reverse_hits: Vec<ReverseLookupHit>,
     pub(crate) selected_idx: usize,
     pub(crate) scroll: ScrollHandle,
     pub(crate) ai_busy: bool,
@@ -831,6 +886,7 @@ pub(crate) struct LexiconState {
 pub(crate) struct AiDrawerState {
     pub(crate) open: bool,
     pub(crate) mode: AiDrawerMode,
+    pub(crate) target_override: Option<DrawerTarget>,
     pub(crate) zen_tab: ZenCompanionTab,
     pub(crate) input: Entity<InputState>,
     pub(crate) slash_matches: Vec<&'static SlashCommandSpec>,
@@ -841,8 +897,6 @@ pub(crate) struct AiDrawerState {
     pub(crate) pending_prompt: Option<String>,
     pub(crate) md_state: Entity<TextViewState>,
     pub(crate) scroll: ScrollHandle,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
     pub(crate) busy: bool,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
@@ -853,6 +907,10 @@ pub(crate) struct LlmState {
     pub(crate) api_base: String,
     pub(crate) api_input: Entity<InputState>,
     pub(crate) thinking_enabled: bool,
+    /// User's saved session thinking preference (`sessions.thinking`). Auto-disabling thinking
+    /// for a non-thinking model flips `thinking_enabled = false` without overwriting this, so
+    /// switching back to a thinking model automatically restores the user's session preference.
+    pub(crate) session_thinking_pref: bool,
     pub(crate) online_enabled: bool,
     pub(crate) ctx_override: Option<u32>,
     pub(crate) temp_override: Option<f32>,
@@ -890,8 +948,20 @@ pub(crate) struct LlmState {
     pub(crate) provider_oauth_client_secret_input: Entity<InputState>,
     pub(crate) provider_oauth_cancel: Option<Arc<AtomicBool>>,
     pub(crate) provider_oauth_in_flight: bool,
+    pub(crate) provider_advanced_open: bool,
+    pub(crate) provider_preflight: Option<ProviderPreflightReport>,
     pub(crate) provider_test_status: SharedString,
+    pub(crate) local_subnet: Option<LocalSubnetInfo>,
+    pub(crate) discovery_busy: bool,
+    pub(crate) discovery_kind: DiscoveryTargetKind,
+    pub(crate) discovery_results: Vec<DiscoveredServer>,
+    pub(crate) discovery_status: SharedString,
+    pub(crate) discovery_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) discovery_scroll: ScrollHandle,
     pub(crate) unavailable_models: std::collections::HashSet<(String, String)>,
+    /// Cached live/catalog thinking support per `(provider_id, model_name)` from Ollama `/api/show`,
+    /// OpenRouter `supported_parameters`, or local `llama-server /props`.
+    pub(crate) thinking_caps_cache: HashMap<(String, String), bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -1067,17 +1137,20 @@ pub(crate) struct WorkspaceState {
     pub(crate) files: Vec<WorkspaceFileEntry>,
     pub(crate) active_doc: Option<String>,
     pub(crate) panel_open: bool,
+    pub(crate) panel_scroll: ScrollHandle,
     pub(crate) dir_input: Entity<InputState>,
     pub(crate) new_name_input: Entity<InputState>,
     pub(crate) pending_approvals: Vec<PendingWsApproval>,
     pub(crate) pending_idx: usize,
     pub(crate) approval_return_doc: Option<String>,
+    pub(crate) approval_prev_doc: Option<(SharedString, SharedString, bool)>,
     pub(crate) draft_stash: HashMap<String, StashedDraft>,
     pub(crate) dataspace_depth: u8,
     pub(crate) editing_file: Option<String>,
     pub(crate) editing_snippet: Option<ActiveSnippetEdit>,
     pub(crate) edit_saved_draft: String,
     pub(crate) edit_original_content: String,
+    pub(crate) edit_commit_error: Option<String>,
     pub(crate) manuscript_stats: Option<ManuscriptStats>,
     pub(crate) manuscript_baseline_words: Option<(PathBuf, usize)>,
     pub(crate) manuscript_style_register: Option<LexiconRegister>,
@@ -1127,6 +1200,7 @@ pub(crate) struct DocViewState {
     pub(crate) table_editor_cell_input: Entity<InputState>,
     pub(crate) table_editor_focus: FocusHandle,
     pub(crate) table_editor_scroll: ScrollHandle,
+    pub(crate) table_editor_h_scroll: ScrollHandle,
     pub(crate) table_filter_open: bool,
     pub(crate) table_filter_input: Entity<InputState>,
     pub(crate) table_filter_query: String,
@@ -1258,6 +1332,7 @@ pub(crate) struct DeckState {
     pub(crate) grid_viewport_w: Rc<Cell<f32>>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) collage_scroll: ScrollHandle,
+    pub(crate) view_scroll: ScrollHandle,
 }
 
 pub(crate) struct WordWebContextMenuState {
@@ -1299,7 +1374,89 @@ pub(crate) enum PopoverResizeKind {
     History,
     Slash,
     Predictive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ModalKind {
+    Workspace,
+    Providers,
+    Skills,
+    Fonts,
+    Help,
+    About,
     AiDrawer,
+}
+
+impl ModalKind {
+    pub(crate) fn default_rect(self) -> ModalRect {
+        match self {
+            Self::Workspace => ModalRect { dx: 0.0, dy: 0.0, width: 560.0, height: None },
+            Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 660.0, height: None },
+            Self::Skills => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
+            Self::Fonts => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
+            Self::Help => ModalRect { dx: 0.0, dy: 0.0, width: 1280.0, height: None },
+            Self::About => ModalRect { dx: 0.0, dy: 0.0, width: 480.0, height: None },
+            Self::AiDrawer => ModalRect { dx: 0.0, dy: 0.0, width: 720.0, height: None },
+        }
+    }
+
+    pub(crate) fn size_limits(self) -> (f32, f32, f32, f32) {
+        // (min_w, max_w, min_h, max_h)
+        match self {
+            Self::Workspace => (420.0, 1280.0, 200.0, 920.0),
+            Self::Providers => (500.0, 1320.0, 260.0, 940.0),
+            Self::Skills => (440.0, 1280.0, 200.0, 920.0),
+            Self::Fonts => (440.0, 1240.0, 260.0, 900.0),
+            Self::Help => (600.0, 1520.0, 320.0, 980.0),
+            Self::About => (380.0, 1040.0, 200.0, 860.0),
+            Self::AiDrawer => (480.0, 1320.0, 200.0, 860.0),
+        }
+    }
+
+    pub(crate) fn fallback_height(self) -> f32 {
+        match self {
+            Self::Workspace => 480.0,
+            Self::Providers => 640.0,
+            Self::Skills => 540.0,
+            Self::Fonts => 540.0,
+            Self::Help => 740.0,
+            Self::About => 460.0,
+            Self::AiDrawer => 420.0,
+        }
+    }
+
+    pub(crate) fn is_bottom_anchored(self) -> bool {
+        matches!(self, Self::AiDrawer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModalDragMode {
+    Move,
+    ResizeLeft,
+    ResizeRight,
+    ResizeTop,
+    ResizeBottom,
+    ResizeTopLeft,
+    ResizeTopRight,
+    ResizeBottomLeft,
+    ResizeBottomRight,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModalRect {
+    pub(crate) dx: f32,
+    pub(crate) dy: f32,
+    pub(crate) width: f32,
+    pub(crate) height: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModalDragState {
+    pub(crate) kind: ModalKind,
+    pub(crate) mode: ModalDragMode,
+    pub(crate) start_mouse: Point<Pixels>,
+    pub(crate) start_rect: ModalRect,
 }
 
 pub(crate) struct ImageLightboxState {
@@ -1330,6 +1487,9 @@ pub(crate) struct OverlaysState {
     pub(crate) picker_trigger_bounds: HashMap<PickerKind, Rc<Cell<Bounds<Pixels>>>>,
     pub(crate) popover_resize_drag:
         Option<(PopoverResizeKind, LexiconResizeEdge, Point<Pixels>, f32, f32)>,
+    pub(crate) modal_rects: HashMap<ModalKind, ModalRect>,
+    pub(crate) modal_bounds: HashMap<ModalKind, Rc<Cell<Bounds<Pixels>>>>,
+    pub(crate) modal_drag: Option<ModalDragState>,
     pub(crate) image_lightbox: Option<ImageLightboxState>,
     pub(crate) image_context_menu: Option<ImageContextMenuState>,
     pub(crate) word_web_context_menu: Option<WordWebContextMenuState>,
@@ -1342,11 +1502,16 @@ pub(crate) struct OverlaysState {
     pub(crate) installed_fonts: Vec<String>,
     pub(crate) discovered_skills: Vec<SkillEntry>,
     pub(crate) manual_skills: Vec<String>,
+    pub(crate) skills_filter_input: Entity<InputState>,
+    pub(crate) skills_scroll: ScrollHandle,
     pub(crate) help_modal: Option<HelpModalKind>,
+    pub(crate) help_guide_journey: GuideJourney,
     pub(crate) help_search_input: Entity<InputState>,
+    pub(crate) help_scroll: ScrollHandle,
     pub(crate) about_modal_open: bool,
     pub(crate) pending_delete_turn: Option<(String, usize, String)>,
     pub(crate) pending_delete_session: Option<(String, String, usize)>,
+    pub(crate) pending_delete_provider: Option<(ProvidersModalTab, String, String)>,
 }
 
 pub struct JinraiApp {

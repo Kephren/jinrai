@@ -61,8 +61,8 @@
   <!-- Header -->
   <g transform="translate(36, 26)">
     <rect x="0" y="2" width="6" height="44" rx="3" fill="#f59e0b"/>
-    <text x="18" y="24" class="title">Jinr.ai — Image Creation, Prompt Cards &amp; Local/Remote ComfyUI Diffusion</text>
-    <text x="18" y="45" class="subtitle">Three Creation Paths (`/draft`, `/draw`, `/comfy`) • Prompt Card Cleaner • `ws://`/`wss://` Zero-Chatter Streaming • Friendly Failure Recovery</text>
+    <text x="18" y="24" class="title">Jinr.ai — Active Image Prompt, ComfyUI Queue, Deck Collage &amp; Timeline</text>
+    <text x="18" y="45" class="subtitle">Living Active Prompt (3-Back Folding) • Dual-Layer Negatives (`Alt+Shift+N`) • `Alt+X` Bar Swap • FIFO Queue &amp; Timeline (`Ctrl+Shift+B`)</text>
   </g>
 
   <!-- LEFT COLUMN: 3 Entry Paths -->
@@ -70,14 +70,14 @@
   <g transform="translate(36, 102)" filter="url(#shadow)">
     <rect width="380" height="196" rx="14" fill="#0f172a" stroke="#8b5cf6" stroke-width="1.5"/>
     <rect width="380" height="36" rx="14" fill="url(#violetGrad)"/>
-    <text x="16" y="23" class="h2">Path 1: Iterate First (`/draft`)</text>
+    <text x="16" y="23" class="h2">Path 1: Living Active Prompt (`/draft`)</text>
     <text x="16" y="60" class="monoViolet">/draft sunlit brass astrolabe on oak</text>
-    <text x="16" y="84" class="body">• ComfyUI locked OFF — refine composition,</text>
-    <text x="16" y="102" class="body">  mood &amp; lighting with any local/cloud LLM.</text>
-    <text x="16" y="126" class="body">• Turn header exposes inline actions:</text>
+    <text x="16" y="84" class="body">• Syncs into the Active Prompt strip above</text>
+    <text x="16" y="102" class="body">  Prompt; older cards auto-fold after 3 turns.</text>
+    <text x="16" y="126" class="body">• Card header exposes inline actions:</text>
     <rect x="16" y="138" width="348" height="30" rx="6" fill="#1e293b" stroke="#8b5cf6"/>
-    <text x="190" y="157" text-anchor="middle" class="monoCyan">[◈ Render]  ·  [↑ Pull]  ·  [⧉ Copy]</text>
-    <text x="16" y="184" class="muted">Or run `/render 2mp 16:9 x2` / `Alt+Shift+Enter`.</text>
+    <text x="190" y="157" text-anchor="middle" class="monoCyan">[● Active] · [◈ Render] · [↑ Yank] · [⧉ Copy]</text>
+    <text x="16" y="184" class="muted">Pin manual edits back to LLM context or `/render 2mp 16:9`.</text>
   </g>
 
   <!-- Path 2: Draw -->
@@ -97,13 +97,13 @@
   <g transform="translate(36, 534)" filter="url(#shadow)">
     <rect width="380" height="196" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
     <rect width="380" height="36" rx="14" fill="url(#emeraldGrad)"/>
-    <text x="16" y="23" class="h2">Path 3: Direct Literal (`/comfy`)</text>
+    <text x="16" y="23" class="h2">Path 3: Direct / Queue Comfy (`Alt+Enter`)</text>
     <text x="16" y="60" class="monoEmerald">/comfy &lt;exact prompt&gt;  or  Alt+Enter</text>
-    <text x="16" y="84" class="body">• Skips the LLM completely — zero wait,</text>
-    <text x="16" y="102" class="body">  zero rewriting, 100% verbatim caption.</text>
-    <text x="16" y="126" class="body">• Ideal when you already crafted your exact</text>
-    <text x="16" y="144" class="body">  prompt or pulled one with `Ctrl+Shift+↑`.</text>
-    <text x="16" y="172" class="muted">Override per render: `2mp`, `16:9`, `x4`, `seed=42`.</text>
+    <text x="16" y="84" class="body">• Hold `Alt` to preview `Send → Comfy` live;</text>
+    <text x="16" y="102" class="body">  skips LLM completely &amp; updates Active Prompt.</text>
+    <text x="16" y="126" class="body">• Already rendering? `Alt+Enter` queues into</text>
+    <text x="16" y="144" class="body">  the non-blocking FIFO background queue!</text>
+    <text x="16" y="172" class="muted">Set workflow/session Negatives anytime (`Alt+Shift+N`).</text>
   </g>
 
   <!-- CENTER COLUMN: Cleaner + Patcher + WS Engine -->
@@ -124,28 +124,28 @@
   <g transform="translate(476, 306)" filter="url(#shadow)">
     <rect width="460" height="202" rx="14" fill="#0f172a" stroke="#06b6d4" stroke-width="1.5"/>
     <rect width="460" height="36" rx="14" fill="url(#cyanGrad)"/>
-    <text x="16" y="23" class="h2">B. Workflow Auto-Patcher &amp; VRAM Batches</text>
-    <text x="16" y="60" class="monoCyan">~/.config/jinrai/comfy-workflows/*.json</text>
-    <text x="16" y="84" class="body">• Auto-detects `CLIPTextEncode`, `KSampler`, Seed,</text>
-    <text x="16" y="102" class="body">  `ResolutionSelector` / `Empty*LatentImage`, `CacheCleaner`.</text>
-    <text x="16" y="126" class="body">• Sequential VRAM-aware batches (`×1..×4`): keeps</text>
-    <text x="16" y="144" class="body">  models hot on items `1..N-1`, flushes cache on final `N`.</text>
-    <text x="16" y="168" class="body">• Multi-server selector in Model Bar switches between</text>
-    <text x="16" y="186" class="body">  Local, LAN, Tailscale, Modal &amp; Comfy Cloud presets.</text>
+    <text x="16" y="23" class="h2">B. `Alt+X` Bar Swap, Negatives &amp; Patcher</text>
+    <text x="16" y="60" class="monoCyan">Import JSON… → ~/.config/jinrai/comfy-workflows/</text>
+    <text x="16" y="84" class="body">• `Alt+X` swaps top bar into Comfy controls (Server,</text>
+    <text x="16" y="102" class="body">  Workflow, AR, MP, Batch, Steps, CFG, Sampler, Neg).</text>
+    <text x="16" y="126" class="body">• Auto-patches positive &amp; dual-layer negative prompts,</text>
+    <text x="16" y="144" class="body">  KSampler, Seed, Resolution &amp; VRAM CacheCleaner.</text>
+    <text x="16" y="168" class="body">• Per-workflow saved profiles (`✦` resets to default);</text>
+    <text x="16" y="186" class="body">  supports Local, LAN, Tailscale, Modal &amp; Comfy Cloud.</text>
   </g>
 
   <!-- Stage C: Zero-Chatter ws:// & wss:// -->
   <g transform="translate(476, 528)" filter="url(#shadow)">
     <rect width="460" height="202" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
     <rect width="460" height="36" rx="14" fill="url(#emeraldGrad)"/>
-    <text x="16" y="23" class="h2">C. `ws://` &amp; `wss://` TLS Live Progress</text>
-    <text x="16" y="60" class="monoEmerald">tokio-tungstenite + rustls TLS + Auth Headers</text>
-    <text x="16" y="84" class="body">• Streams live node &amp; step bar (`KSampler • 12/20 • 60%`)</text>
-    <text x="16" y="102" class="body">  with ~3 HTTP calls per image (zero 500ms polling spam).</text>
-    <text x="16" y="126" class="body">• Cold-start heartbeat on remote HTTPS GPUs:</text>
-    <text x="28" y="146" class="monoAmber">"Waking remote ComfyUI container… (12s)"</text>
-    <text x="16" y="170" class="body">• Instant `Esc` / `Ctrl+.` sends `POST /interrupt` to GPU.</text>
-    <text x="16" y="190" class="muted">Enforces Global Online gate for remote HTTPS endpoints.</text>
+    <text x="16" y="23" class="h2">C. FIFO Queue, `ws://`/`wss://` &amp; Timeline</text>
+    <text x="16" y="60" class="monoEmerald">Background FIFO Queue + Foldable Timeline (`Ctrl+Shift+B`)</text>
+    <text x="16" y="84" class="body">• Streams live step bar (`KSampler • 12/20 • 60%`) via</text>
+    <text x="16" y="102" class="body">  `ws://`/`wss://` TLS (~3 HTTP calls, cold-start status).</text>
+    <text x="16" y="126" class="body">• Queue more renders from Prompt, Matrix, or right-click;</text>
+    <text x="16" y="144" class="body">  Bump (`↑`), Drop (`×`), Pause/Resume, or Skip Current.</text>
+    <text x="16" y="170" class="body">• Scrub Past Milestones → NOW → Up Next in Timeline</text>
+    <text x="16" y="190" class="muted">  or right-click to Re-render (Keep Original) / Fork.</text>
   </g>
 
   <!-- RIGHT COLUMN: Success Gallery & Friendly Error Recovery -->
@@ -153,20 +153,20 @@
   <g transform="translate(996, 102)" filter="url(#shadow)">
     <rect width="408" height="304" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
     <rect width="408" height="36" rx="14" fill="url(#emeraldGrad)"/>
-    <text x="16" y="23" class="h2">Rendered Inline Gallery</text>
+    <text x="16" y="23" class="h2">Deck Collage, Lightbox &amp; Right-Click</text>
 
     <rect x="16" y="54" width="376" height="104" rx="10" fill="#1e293b" stroke="#334155"/>
-    <text x="30" y="78" class="monoEmerald">~/Pictures/jinrai/&lt;session&gt;/</text>
-    <text x="30" y="100" class="body">• Fast disk-cached PNG thumbnails</text>
-    <text x="30" y="120" class="body">• Workflow, dims, seed &amp; render time</text>
-    <text x="30" y="140" class="body">  displayed cleanly below the image(s)</text>
+    <text x="30" y="78" class="monoEmerald">&lt;Pictures&gt;/jinrai/&lt;session&gt;/</text>
+    <text x="30" y="100" class="body">• Collage (`Alt+Shift+D`): Gallery, Inspect,</text>
+    <text x="30" y="120" class="body">  A/B Compare, Matrix Sweeps, Word-Web &amp; Spark</text>
+    <text x="30" y="140" class="body">• Embedded PNG metadata &amp; Deck Trash safety</text>
 
-    <text x="16" y="182" class="h3">Session-Aware Polish</text>
-    <text x="16" y="206" class="body">• Click thumbnail to open full-res PNG.</text>
-    <text x="16" y="226" class="body">• Auto-indexed for `Ctrl+Space` predictive</text>
-    <text x="16" y="244" class="body">  filename completions in the same session.</text>
-    <text x="16" y="268" class="body">• Edit prompt in place (`Ctrl+Shift+E`) to</text>
-    <text x="16" y="286" class="body">  re-render right where the image lives!</text>
+    <text x="16" y="182" class="h3">Consistent Image Controls</text>
+    <text x="16" y="206" class="body">• Double-click opens zoom/pan Lightbox (`Esc`).</text>
+    <text x="16" y="226" class="body">• Right-click opens unified menu: Inspect, Copy</text>
+    <text x="16" y="244" class="body">  Image, Yank, Set Active, Compare A/B, Queue.</text>
+    <text x="16" y="268" class="body">• Deck hotkeys (`i/f/c/y/p/r/a/b/x/Del/+/-/0`)</text>
+    <text x="16" y="286" class="body">  plus `Alt+F` full-area pane expansion!</text>
   </g>
 
   <!-- Failure Recovery -->

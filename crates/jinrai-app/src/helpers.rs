@@ -734,14 +734,36 @@ impl JinraiApp {
 }
 
 
-/// Tight, single-line (`nowrap`), zero-truncation table styling for LLM-crafted Markdown tables
-/// in Results, Document Column Markdown/HTML/Slide Decks, and `Ctrl+I` Scratchpad.
-/// Columns expand to full content width and scroll horizontally instead of wrapping or truncating.
-pub(crate) fn compact_markdown_table_style(base_font_px: f32, doc_heading_px: Option<f32>) -> TextViewStyle {
+/// Shared vertical metrics for fenced code-block header pills/actions and the matching
+/// `TextViewStyle::code_block` top padding so badges and `Render`/`Copy` actions sit
+/// cleanly along the top edge and never overlap the first line of expanded fenced text.
+pub(crate) fn code_block_header_metrics(ui_font_px: f32) -> (f32, f32, f32) {
+    let ui_px = ui_font_px.clamp(11.0, 24.0);
+    let btn_h = (ui_px + 10.0).max(24.0);
+    let pill_h = (ui_px + 8.0).max(22.0);
+    // gpui-base positions its `actions` wrapper at `top_2()` (`0.5rem`). Lifting our bar
+    // up by 4px (`mt(px(-4.))`) tucks it neatly near the top border (`y ≈ 0.5rem - 4px`),
+    // while `top_pad = 0.5rem + btn_h + 6px` keeps ~10px of clear air above line 1 of the
+    // fenced block at every UI font size.
+    let top_pad = (0.5 * ui_px + btn_h + 6.0).ceil();
+    (btn_h, pill_h, top_pad)
+}
+
+/// Tight, single-line (`nowrap`), zero-truncation table styling plus header-cleared fenced
+/// code-block padding for Results, Document Markdown/HTML/Slide Decks, Zen Companion,
+/// Lexicon notes, and the `Alt+I` Command & AI Popup.
+pub(crate) fn compact_markdown_table_style(
+    base_font_px: f32,
+    doc_heading_px: Option<f32>,
+    cx: &App,
+) -> TextViewStyle {
     let mut style = TextViewStyle::default();
     if let Some(h_px) = doc_heading_px {
         style.heading_base_font_size = px(h_px);
     }
+    let (_, _, code_top_pad) = code_block_header_metrics(f32::from(cx.theme().font_size));
+    style.code_block = StyleRefinement::default().pt(px(code_top_pad));
+
     let mut tbl = StyleRefinement::default();
     tbl.overflow.x = Some(Overflow::Scroll);
     style.table = tbl;
@@ -771,7 +793,13 @@ pub(crate) fn build_code_block_action_bar(
     code: SharedString,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let muted_fg = cx.theme().muted_foreground;
+    let theme = cx.theme();
+    let muted_fg = theme.muted_foreground;
+    let secondary = theme.secondary;
+    let border = theme.border;
+    let primary = theme.primary;
+    let ui_font = theme.font_family.clone();
+    let (btn_h, pill_h, _) = code_block_header_metrics(f32::from(theme.font_size));
     let hash = fnv1a_hash(code.as_ref());
     let btn_id = SharedString::from(format!("code-copy-{hash:016x}"));
     let render_btn_id = SharedString::from(format!("code-render-{hash:016x}"));
@@ -804,33 +832,60 @@ pub(crate) fn build_code_block_action_bar(
                     .map(|ap| ap.trim() == code_copy.trim())
             })
             .unwrap_or(false);
-    let primary = cx.theme().primary;
-
     div()
+        .id(SharedString::from(format!("code-actions-bar-{hash:016x}")))
+        .test_support()
+        .mt(px(-4.))
+        .font_family(ui_font)
         .flex()
         .items_center()
-        .gap_1()
+        .gap_1p5()
         .when(is_active_prompt, |el| {
             el.child(
                 div()
+                    .px_2()
+                    .h(px(pill_h))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(primary.opacity(0.14))
+                    .border_1()
+                    .border_color(primary.opacity(0.45))
                     .text_base()
                     .font_semibold()
                     .text_color(primary)
-                    .px_1()
                     .child("● Active"),
             )
         })
         .when_some(
             lang.filter(|l| !l.trim().is_empty() && !is_prompt_card),
             |el, l| {
-                el.child(div().text_base().text_color(muted_fg).px_1().child(l))
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("code-lang-badge-{hash:016x}")))
+                        .test_support()
+                        .px_2()
+                        .h(px(pill_h))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(secondary)
+                        .border_1()
+                        .border_color(border)
+                        .text_base()
+                        .font_medium()
+                        .text_color(muted_fg)
+                        .child(l),
+                )
             },
         )
         .when(is_prompt_card, |el| {
             el.child(
                 Button::new(render_btn_id)
                     .ghost()
-                    .large().h(px(28.)).px_2()
+                    .large()
+                    .h(px(btn_h))
+                    .px_2()
                     .icon(Icon::new(IconName::Paintbrush))
                     .label("Render")
                     .tooltip("Render this prompt in ComfyUI")
@@ -864,7 +919,9 @@ pub(crate) fn build_code_block_action_bar(
         .child(
             Button::new(btn_id)
                 .ghost()
-                .large().h(px(28.)).px_2()
+                .large()
+                .h(px(btn_h))
+                .px_2()
                 .icon(Icon::new(IconName::Copy))
                 .label("Copy")
                 .tooltip(if is_prompt_card {
@@ -919,6 +976,7 @@ pub(crate) const STRUCTURED_PAGE_SIZE: usize = 300;
 
 pub(crate) struct GpuSpellChecker {
     pub(crate) inner: Arc<Mutex<JinraiSpellChecker>>,
+    pub(crate) learned_typos: Arc<Mutex<HashMap<String, (String, usize)>>>,
 }
 
 impl SpellChecker for GpuSpellChecker {
@@ -930,15 +988,21 @@ impl SpellChecker for GpuSpellChecker {
     }
 
     fn guesses(&self, word: &str, _cx: &App) -> Vec<SharedString> {
-        self.inner
+        let mut out: Vec<String> = self
+            .inner
             .lock()
-            .map(|c| {
-                c.suggest(word, 6)
-                    .into_iter()
-                    .map(SharedString::from)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map(|c| c.suggest(word, 6))
+            .unwrap_or_default();
+        // #14: Promote the user's personal learned typo pair (`count >= 1`) to suggestion #1
+        if let Ok(map) = self.learned_typos.lock()
+            && let Some((preferred, _)) = map.get(&word.trim().to_ascii_lowercase())
+        {
+            let cased = match_replacement_case(word, preferred);
+            out.retain(|s| !s.eq_ignore_ascii_case(&cased));
+            out.insert(0, cased);
+            out.truncate(6);
+        }
+        out.into_iter().map(SharedString::from).collect()
     }
 
     fn learn(&self, word: &str, _cx: &mut App) {
@@ -1405,6 +1469,7 @@ pub(crate) fn apply_omarchy_palette(
         }
         theme.font_size = px(ui_px);
         theme.mono_font_size = px(prompt_px);
+        theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always;
         if let Some(fam) = resolved_ui {
             theme.font_family = SharedString::from(fam);
         }
@@ -1525,7 +1590,10 @@ pub(crate) fn build_active_comfy_prompt_system_message(
 /// Builds the LLM chat message history from persisted turns while strictly excluding:
 /// - `role == "error"` failure notes and the failed `user` prompt right before them
 /// - `TurnKind::ComfyRender` image turns (and direct `/comfy` prompts whose only reply is a
-///   ComfyUI render) so rendered images stay in session history & Deck without polluting LLM context.
+///   ComfyUI render) so rendered images stay in session history & Deck without polluting LLM context
+/// - Poisoned binary-`jinrai-file` / XML workbook turns and hollow prose-only document edit turns
+///   (where the user requested an edit to a table/structured file but the assistant emitted no edit
+///   block at all), preventing local models from few-shot imitating broken or hollow prior replies.
 /// Also automatically folds older superseded ` ```prompt ` fenced blocks beyond the last
 /// [`LLM_CONTEXT_KEEP_RECENT_PROMPT_CARDS`] (3) prompt-card assistant turns into a 1-line stub.
 /// Guarantees excluded items consume zero LLM context tokens.
@@ -1534,30 +1602,50 @@ pub(crate) fn build_llm_context_messages(
     stop_at_user_turn_id: Option<&str>,
 ) -> Vec<ChatMessage> {
     let mut out: Vec<(bool, ChatMessage)> = Vec::with_capacity(turns.len());
+    let mut skip_next_assistant = false;
     for (idx, t) in turns.iter().enumerate() {
         let is_target_retry = stop_at_user_turn_id == Some(t.id.as_str());
         let is_comfy = t.kind == TurnKind::ComfyRender || t.model.starts_with("ComfyUI");
         if t.role == "error" || is_comfy {
+            skip_next_assistant = false;
             continue;
         }
+        if skip_next_assistant && t.role == "assistant" {
+            skip_next_assistant = false;
+            continue;
+        }
+        skip_next_assistant = false;
+
         if t.role == "user"
             && !is_target_retry
-            && turns.get(idx + 1).is_some_and(|next| {
-                next.role == "error"
-                    || next.kind == TurnKind::ComfyRender
-                    || next.model.starts_with("ComfyUI")
-            })
+            && let Some(next) = turns.get(idx + 1)
         {
-            continue;
+            if next.role == "error"
+                || next.kind == TurnKind::ComfyRender
+                || next.model.starts_with("ComfyUI")
+            {
+                continue;
+            }
+            if next.role == "assistant"
+                && is_poisoned_or_hollow_doc_edit_pair(&t.content, &next.content)
+            {
+                skip_next_assistant = true;
+                continue;
+            }
         }
         let is_prompt_turn = t.role == "assistant"
             && (t.kind == TurnKind::DrawPrompt || has_prompt_card_fence(&t.content))
             && has_prompt_card_fence(&t.content);
+        let msg_content = if t.role == "assistant" {
+            sanitize_historical_assistant_turn(&t.content)
+        } else {
+            t.content.clone()
+        };
         out.push((
             is_prompt_turn,
             ChatMessage {
                 role: t.role.clone(),
-                content: t.content.clone(),
+                content: msg_content,
             },
         ));
         if is_target_retry {
@@ -1577,6 +1665,140 @@ pub(crate) fn build_llm_context_messages(
         }
     }
     out.into_iter().map(|(_, m)| m).collect()
+}
+
+/// Detects historical `(user, assistant)` pairs that would few-shot-poison future document edits:
+/// 1. The assistant emitted a forbidden `jinrai-file` block targeting a binary file (`.xlsx`,
+///    `.pdf`, `.docx`, `.pptx`, `.ods`) or SpreadsheetML `<Workbook` XML.
+/// 2. The user issued a write/edit instruction targeting a table or structured document
+///    (`.xlsx`/`.csv`/`.tsv`/`.json`/`.yaml`/`.toml`/`.xml`), and the assistant replied with
+///    bare prose (no fenced edit block at all) without asking a clarifying question.
+pub(crate) fn is_poisoned_or_hollow_doc_edit_pair(user_msg: &str, asst_msg: &str) -> bool {
+    if assistant_has_forbidden_binary_write(asst_msg) {
+        return true;
+    }
+    let addressed_file = extract_dataspace_addresses(user_msg)
+        .into_iter()
+        .find_map(|a| a.file);
+    let targets_table_or_structured = prompt_targets_table_or_structured_path(user_msg);
+    if !targets_table_or_structured {
+        return false;
+    }
+    if !detect_workspace_write_intent(user_msg, true, addressed_file.as_deref()) {
+        return false;
+    }
+    let has_any_fence = asst_msg.contains("```") || asst_msg.contains("~~~");
+    let trimmed = asst_msg.trim();
+    !has_any_fence && !trimmed.ends_with('?')
+}
+
+fn assistant_has_forbidden_binary_write(asst_msg: &str) -> bool {
+    if asst_msg.contains("<Workbook")
+        || asst_msg.contains("schemas-microsoft-com:office:spreadsheet")
+    {
+        return true;
+    }
+    if !asst_msg.contains("jinrai-file") && !asst_msg.contains("jinrai_file") {
+        return false;
+    }
+    extract_file_proposals(asst_msg, None)
+        .iter()
+        .any(|p| is_binary_workspace_path(std::path::Path::new(&p.rel_path)))
+}
+
+fn prompt_targets_table_or_structured_path(prompt: &str) -> bool {
+    for addr in extract_dataspace_addresses(prompt) {
+        if let Some(f) = addr.file.as_deref() {
+            let p = std::path::Path::new(f);
+            if is_table_path(p) || is_structured_path(p) {
+                return true;
+            }
+        }
+    }
+    let low = prompt.to_ascii_lowercase();
+    [
+        ".xlsx", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".xml",
+    ]
+    .iter()
+    .any(|ext| low.contains(ext))
+}
+
+/// Strips poisonous or stale `jinrai-file` full-document dumps from historical assistant turns
+/// before feeding conversation history back to the LLM:
+/// - ALWAYS strips any `jinrai-file` block targeting a binary file (e.g. `.xlsx`, `.pdf`, `.docx`)
+///   so a prior LLM mistake (like dumping SpreadsheetML XML into `jinrai-file path="...xlsx"`)
+///   can NEVER few-shot-poison subsequent turns into repeating the same broken format.
+/// - Folds large stale `jinrai-file` blocks (> 600 chars) into a 1-line stub because Jinrai
+///   always injects authoritative live on-disk state in the system prompt.
+pub(crate) fn sanitize_historical_assistant_turn(content: &str) -> String {
+    if !content.contains("jinrai-file") && !content.contains("path=") {
+        return content.to_string();
+    }
+    static PATH_ATTR_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let path_re = PATH_ATTR_RE.get_or_init(|| {
+        regex::Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap()
+    });
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut lines = content.lines().peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        let fc = trimmed.chars().next();
+        if matches!(fc, Some('`' | '~')) {
+            let ch = fc.unwrap();
+            let flen = trimmed.chars().take_while(|&c| c == ch).count();
+            if flen >= 3 {
+                let info = trimmed[flen..].trim();
+                let info_low = info.to_ascii_lowercase();
+                let is_jinrai_file = info_low.starts_with("jinrai-file")
+                    || info_low.starts_with("jinrai_file")
+                    || path_re.is_match(info);
+                if is_jinrai_file && !info_low.starts_with("jinrai-table") && !info_low.starts_with("jinrai-splice") {
+                    let target_path = path_re
+                        .captures(info)
+                        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+                        .map(|m| m.as_str().trim().to_string())
+                        .unwrap_or_default();
+                    let mut body_lines: Vec<&str> = Vec::new();
+                    let mut block_lines: Vec<&str> = vec![line];
+                    for inner in lines.by_ref() {
+                        block_lines.push(inner);
+                        let it = inner.trim();
+                        if it.starts_with(ch)
+                            && it.chars().take_while(|&c| c == ch).count() >= flen
+                            && it.trim_start_matches(ch).trim().is_empty()
+                        {
+                            break;
+                        }
+                        body_lines.push(inner);
+                    }
+                    let body_len: usize = body_lines.iter().map(|l| l.len() + 1).sum();
+                    let is_binary_target = !target_path.is_empty()
+                        && is_binary_workspace_path(std::path::Path::new(&target_path));
+                    let looks_like_xml_workbook = body_lines
+                        .iter()
+                        .take(5)
+                        .any(|l| l.contains("<Workbook") || l.contains("schemas-microsoft-com:office:spreadsheet"));
+                    if is_binary_target || looks_like_xml_workbook {
+                        out_lines.push(format!(
+                            "[invalid previous `jinrai-file` block for `{target_path}` omitted — use ONLY `jinrai-table` JSON ops for `.xlsx`]"
+                        ));
+                    } else if body_len > 600 && !target_path.is_empty() {
+                        out_lines.push(format!(
+                            "[previous file block for `{target_path}` omitted — refer to authoritative live on-disk state above]"
+                        ));
+                    } else {
+                        for bl in block_lines {
+                            out_lines.push(bl.to_string());
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    out_lines.join("\n")
 }
 
 /// Estimates LLM context tokens from the exact turns included in `build_llm_context_messages`
@@ -1659,7 +1881,914 @@ pub(crate) fn parse_delim_picker_label(label: &str) -> Option<u8> {
 }
 
 
-/// Lightweight, allocation-minimal single-line syntax highlighter for JSON, YAML, TOML, and XML.
+/// Formats data & edit fenced code blocks in an assistant turn for clean display in Results and
+/// Zen Companion (without mutating stored SQLite turns or breaking patch extraction):
+/// - Edit blocks (`jinrai-table`, `jinrai-splice`, `jinrai-file`) start **collapsed** as a
+///   compact 1-line non-pretty summary toggle (`jinrai://toggle-edit-block/<turn_id>:<idx>`).
+/// - When expanded, they render **pretty-formatted** inside a standard language fence (`json`,
+///   `yaml`, `toml`, `xml`, `markdown`, etc.) so Tree-Sitter automatically color-codes them.
+/// - Standalone minified `json` / `jsonc` / `xml` blocks stay inline and are auto-pretty-formatted.
+/// - Unclosed fences (still streaming) are emitted verbatim so live streaming never flickers.
+pub(crate) fn format_turn_data_blocks_for_display(
+    turn_id: &str,
+    content: &str,
+    expanded_keys: &std::collections::HashSet<String>,
+) -> String {
+    if !content.contains("```") && !content.contains("~~~") {
+        return content.to_string();
+    }
+    static PATH_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static SHEET_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static TARGET_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let path_re = PATH_RE.get_or_init(|| {
+        regex::Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap()
+    });
+    let sheet_re = SHEET_RE.get_or_init(|| {
+        regex::Regex::new(r#"sheet\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap()
+    });
+    let target_re = TARGET_RE.get_or_init(|| {
+        regex::Regex::new(r#"target\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap()
+    });
+
+    let mut out = String::with_capacity(content.len() + 128);
+    let mut lines = content.lines().peekable();
+    let mut edit_block_idx = 0usize;
+    let mut first_out = true;
+
+    let push_line = |out: &mut String, first: &mut bool, s: &str| {
+        if !*first {
+            out.push('\n');
+        }
+        *first = false;
+        out.push_str(s);
+    };
+
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        let fc = trimmed.chars().next();
+        if matches!(fc, Some('`' | '~')) {
+            let ch = fc.unwrap();
+            let flen = trimmed.chars().take_while(|&c| c == ch).count();
+            if flen >= 3 {
+                let info = trimmed[flen..].trim();
+                let mut body_lines: Vec<&str> = Vec::new();
+                let mut closed = false;
+                let mut closing_line = "";
+                for inner in lines.by_ref() {
+                    let it = inner.trim();
+                    if it.starts_with(ch)
+                        && it.chars().take_while(|&c| c == ch).count() >= flen
+                        && it.trim_start_matches(ch).trim().is_empty()
+                    {
+                        closed = true;
+                        closing_line = inner;
+                        break;
+                    }
+                    body_lines.push(inner);
+                }
+                if !closed {
+                    // Still streaming — leave verbatim so incomplete blocks never flicker
+                    push_line(&mut out, &mut first_out, line);
+                    for bl in body_lines {
+                        push_line(&mut out, &mut first_out, bl);
+                    }
+                    continue;
+                }
+
+                let first_tok = info
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let raw_body = body_lines.join("\n");
+                let body_trim = raw_body.trim();
+
+                let is_table = matches!(first_tok.as_str(), "jinrai-table" | "jinrai_table");
+                let is_splice = matches!(first_tok.as_str(), "jinrai-splice" | "jinrai_splice");
+                let is_file = matches!(first_tok.as_str(), "jinrai-file" | "jinrai_file");
+
+                if is_table || is_splice || is_file {
+                    let block_key = format!("{turn_id}:{edit_block_idx}");
+                    edit_block_idx += 1;
+                    let is_expanded = expanded_keys.contains(&block_key);
+
+                    let path_val = path_re
+                        .captures(info)
+                        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+                        .map(|m| m.as_str().trim().to_string())
+                        .unwrap_or_default();
+                    let sheet_val = sheet_re
+                        .captures(info)
+                        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+                        .map(|m| m.as_str().trim().to_string())
+                        .unwrap_or_default();
+                    let target_val = target_re
+                        .captures(info)
+                        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+                        .map(|m| m.as_str().trim().to_string())
+                        .unwrap_or_default();
+
+                    let display_lang = if is_table {
+                        "json"
+                    } else {
+                        infer_display_lang_for_snippet(&path_val, body_trim)
+                    };
+
+                    let header_title = if is_table {
+                        let mut parts = String::from("Table Patch");
+                        if !path_val.is_empty() {
+                            parts.push_str(&format!(" · {path_val}"));
+                        }
+                        if !sheet_val.is_empty() {
+                            parts.push_str(&format!(" ({sheet_val})"));
+                        }
+                        if let Some(op_sum) = summarize_table_patch_json(body_trim) {
+                            parts.push_str(&format!(" · {op_sum}"));
+                        }
+                        parts
+                    } else if is_splice {
+                        let mut parts = String::from("Splice");
+                        if !path_val.is_empty() {
+                            parts.push_str(&format!(" · {path_val}"));
+                        }
+                        if !target_val.is_empty() {
+                            parts.push_str(&format!(" → {target_val}"));
+                        }
+                        parts
+                    } else {
+                        let line_cnt = body_lines.len().max(1);
+                        let mut parts = String::from("File");
+                        if !path_val.is_empty() {
+                            parts.push_str(&format!(" · {path_val}"));
+                        }
+                        parts.push_str(&format!(
+                            " ({line_cnt} {})",
+                            if line_cnt == 1 { "line" } else { "lines" }
+                        ));
+                        parts
+                    };
+
+                    if !is_expanded {
+                        let compact = compact_single_line_snippet(body_trim, 76);
+                        let toggle_line = if compact.is_empty() {
+                            format!("> [+ {header_title}](jinrai://toggle-edit-block/{block_key})")
+                        } else {
+                            format!(
+                                "> [+ {header_title}](jinrai://toggle-edit-block/{block_key}) · `{compact}`"
+                            )
+                        };
+                        push_line(&mut out, &mut first_out, &toggle_line);
+                    } else {
+                        let pretty_body = pretty_format_data_body(body_trim, display_lang);
+                        let fence = if pretty_body.contains("```") {
+                            "````"
+                        } else {
+                            "```"
+                        };
+                        push_line(
+                            &mut out,
+                            &mut first_out,
+                            &format!(
+                                "> [- Hide {header_title}](jinrai://toggle-edit-block/{block_key})"
+                            ),
+                        );
+                        push_line(&mut out, &mut first_out, "");
+                        push_line(&mut out, &mut first_out, &format!("{fence}{display_lang}"));
+                        for pl in pretty_body.lines() {
+                            push_line(&mut out, &mut first_out, pl);
+                        }
+                        push_line(&mut out, &mut first_out, fence);
+                    }
+                    continue;
+                }
+
+                // Standalone minified JSON / XML fences stay inline, but auto-pretty-format for clarity
+                if matches!(first_tok.as_str(), "json" | "jsonc")
+                    && body_lines.len() <= 2
+                    && body_trim.len() > 24
+                    && (body_trim.starts_with('{') || body_trim.starts_with('['))
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(body_trim)
+                    && let Ok(pretty) = serde_json::to_string_pretty(&val)
+                {
+                    push_line(&mut out, &mut first_out, line);
+                    for pl in pretty.lines() {
+                        push_line(&mut out, &mut first_out, pl);
+                    }
+                    push_line(&mut out, &mut first_out, closing_line);
+                    continue;
+                }
+                if first_tok == "xml"
+                    && body_lines.len() == 1
+                    && body_trim.starts_with('<')
+                    && body_trim.contains("><")
+                    && let Ok(pretty) =
+                        format_structured_document(body_trim, StructuredFormat::Xml)
+                {
+                    push_line(&mut out, &mut first_out, line);
+                    for pl in pretty.trim_end().lines() {
+                        push_line(&mut out, &mut first_out, pl);
+                    }
+                    push_line(&mut out, &mut first_out, closing_line);
+                    continue;
+                }
+
+                // Pass all other fences through verbatim
+                push_line(&mut out, &mut first_out, line);
+                for bl in body_lines {
+                    push_line(&mut out, &mut first_out, bl);
+                }
+                push_line(&mut out, &mut first_out, closing_line);
+                continue;
+            }
+        }
+        push_line(&mut out, &mut first_out, line);
+    }
+    out
+}
+
+fn infer_display_lang_for_snippet(path: &str, body: &str) -> &'static str {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("json" | "jsonc") => "json",
+        Some("yaml" | "yml") => "yaml",
+        Some("toml") => "toml",
+        Some("xml" | "svg" | "html" | "htm") => "xml",
+        Some("md" | "markdown") => "markdown",
+        Some("csv" | "tsv") => "csv",
+        Some("rs") => "rust",
+        Some("py") => "python",
+        Some("sh" | "bash" | "zsh") => "bash",
+        Some("diff" | "patch") => "diff",
+        _ => {
+            if (body.starts_with('{') || body.starts_with('['))
+                && serde_json::from_str::<serde_json::Value>(body).is_ok()
+            {
+                "json"
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+fn pretty_format_data_body(body: &str, display_lang: &str) -> String {
+    if display_lang == "json"
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(body)
+        && let Ok(pretty) = serde_json::to_string_pretty(&val)
+    {
+        return pretty;
+    }
+    if display_lang == "xml"
+        && body.starts_with('<')
+        && let Ok(pretty) = format_structured_document(body, StructuredFormat::Xml)
+    {
+        return pretty.trim_end().to_string();
+    }
+    body.trim_end().to_string()
+}
+
+fn compact_single_line_snippet(raw: &str, max_chars: usize) -> String {
+    let collapsed: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('`', "'");
+    if collapsed.chars().count() <= max_chars {
+        collapsed
+    } else {
+        let mut s: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
+}
+
+fn summarize_table_patch_json(body: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    let ops = val
+        .get("ops")
+        .and_then(|v| v.as_array())
+        .or_else(|| val.as_array())?;
+    let first = ops.first()?;
+    let op_name = first.get("op")?.as_str()?;
+    let first_desc = match op_name {
+        "set_cell" | "update_cell" | "edit_cell" | "change_cell" | "set_value" => {
+            let target = first
+                .get("cell")
+                .or_else(|| first.get("coord"))
+                .or_else(|| first.get("address"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    let r = first.get("row")?.as_u64()?;
+                    let c = first
+                        .get("col")
+                        .or_else(|| first.get("column"))
+                        .and_then(|v| v.as_str())?;
+                    Some(format!("row {r}.{c}"))
+                })
+                .unwrap_or_else(|| "cell".to_string());
+            let v = first
+                .get("value")
+                .or_else(|| first.get("val"))
+                .or_else(|| first.get("new_value"))
+                .map(|v| match v {
+                    serde_json::Value::String(s) => format!("\"{s}\""),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default();
+            format!("set {target} = {v}")
+        }
+        "set_formula" | "update_formula" | "formula" => {
+            let target = first
+                .get("cell")
+                .or_else(|| first.get("coord"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("cell");
+            let f = first
+                .get("formula")
+                .or_else(|| first.get("value"))
+                .or_else(|| first.get("expr"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("formula {target} = {f}")
+        }
+        "add_row" | "insert_row" | "append_row" | "new_row" => "add row".to_string(),
+        "update_row" | "edit_row" | "set_row" | "modify_row" => {
+            let r = first
+                .get("row")
+                .or_else(|| first.get("row_index"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            format!("update row {r}")
+        }
+        "delete_row" | "remove_row" | "drop_row" => {
+            let r = first
+                .get("row")
+                .or_else(|| first.get("row_index"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            format!("delete row {r}")
+        }
+        "add_column" | "insert_column" | "append_column" | "new_column" | "add_col" => {
+            let h = first
+                .get("header")
+                .or_else(|| first.get("name"))
+                .or_else(|| first.get("column"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("col");
+            format!("add col {h}")
+        }
+        "rename_column"
+        | "set_column_name"
+        | "rename_col"
+        | "update_column_name"
+        | "set_header"
+        | "rename_header"
+        | "update_header"
+        | "edit_column_name"
+        | "change_column_name" => {
+            let h = first
+                .get("new_header")
+                .or_else(|| first.get("value"))
+                .or_else(|| first.get("new_name"))
+                .or_else(|| first.get("name"))
+                .or_else(|| first.get("to"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("col");
+            format!("rename col → {h}")
+        }
+        "add_sheet" | "create_sheet" | "new_sheet" | "insert_sheet" => {
+            let n = first
+                .get("name")
+                .or_else(|| first.get("sheet"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("sheet");
+            format!("add sheet {n}")
+        }
+        "replace_sheet" | "set_sheet" | "overwrite_sheet" => "replace sheet".to_string(),
+        other => other.to_string(),
+    };
+    if ops.len() > 1 {
+        Some(format!("{first_desc} (+{} more)", ops.len() - 1))
+    } else {
+        Some(first_desc)
+    }
+}
+
+/// Auto-pretty-formats single-line minified JSON or XML snippets when yanked into the Prompt
+/// editor for manual editing, while leaving already-formatted multi-line snippets untouched.
+pub(crate) fn maybe_pretty_format_yanked_snippet(
+    raw_snippet: &str,
+    format: StructuredFormat,
+) -> String {
+    if raw_snippet.contains('\n') {
+        return raw_snippet.to_string();
+    }
+    let trimmed = raw_snippet.trim();
+    match format {
+        StructuredFormat::Json => {
+            let indent_len = raw_snippet.len() - raw_snippet.trim_start().len();
+            let base_indent = &raw_snippet[..indent_len];
+            // Case 1: standalone JSON object or array
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && trimmed.len() > 24
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+                && let Ok(pretty) = serde_json::to_string_pretty(&val)
+            {
+                return pretty
+                    .lines()
+                    .map(|l| format!("{base_indent}{l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            // Case 2: `"key": {minified}` or `"key": [minified]`
+            if let Some(after_q) = trimmed.strip_prefix('"')
+                && let Some(end_q) = after_q.find('"')
+            {
+                let rest = &after_q[end_q + 1..];
+                if let Some(colon) = rest.find(':')
+                    && rest[..colon].trim().is_empty()
+                {
+                    let val_raw = rest[colon + 1..].trim();
+                    let trailing_comma = val_raw.ends_with(',');
+                    let val_clean = val_raw.trim_end_matches(',').trim();
+                    if (val_clean.starts_with('{') || val_clean.starts_with('['))
+                        && val_clean.len() > 24
+                        && let Ok(val) = serde_json::from_str::<serde_json::Value>(val_clean)
+                        && let Ok(pretty) = serde_json::to_string_pretty(&val)
+                    {
+                        let key_prefix = format!("{base_indent}\"{}\": ", &after_q[..end_q]);
+                        let mut lines_iter = pretty.lines();
+                        let mut out = String::new();
+                        if let Some(first_l) = lines_iter.next() {
+                            out.push_str(&key_prefix);
+                            out.push_str(first_l);
+                        }
+                        for l in lines_iter {
+                            out.push('\n');
+                            out.push_str(base_indent);
+                            out.push_str(l);
+                        }
+                        if trailing_comma {
+                            out.push(',');
+                        }
+                        return out;
+                    }
+                }
+            }
+            raw_snippet.to_string()
+        }
+        StructuredFormat::Xml => {
+            if trimmed.starts_with('<')
+                && trimmed.contains("><")
+                && let Ok(pretty) = format_structured_document(trimmed, StructuredFormat::Xml)
+            {
+                return pretty.trim_end().to_string();
+            }
+            raw_snippet.to_string()
+        }
+        StructuredFormat::Yaml | StructuredFormat::Toml => raw_snippet.to_string(),
+    }
+}
+
+/// Token-level single-line syntax highlighter for JSON, YAML, TOML, and XML using GPUI `StyledText`.
+/// Produces crisp theme-aware coloring for keys, strings, numbers, booleans/null, tags/attributes,
+/// comments, and structural punctuation (including inline objects/arrays on a single line).
+pub(crate) fn compute_structured_line_highlights(
+    line: &str,
+    format: StructuredFormat,
+    fg: Hsla,
+    primary: Hsla,
+    muted_fg: Hsla,
+    warning: Hsla,
+    success: Hsla,
+    info: Hsla,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let key_style = HighlightStyle {
+        color: Some(primary),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let str_style = HighlightStyle {
+        color: Some(success),
+        ..Default::default()
+    };
+    let num_style = HighlightStyle {
+        color: Some(warning),
+        ..Default::default()
+    };
+    let kw_style = HighlightStyle {
+        color: Some(info),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let punct_style = HighlightStyle {
+        color: Some(muted_fg),
+        ..Default::default()
+    };
+    let comment_style = HighlightStyle {
+        color: Some(muted_fg),
+        font_style: Some(gpui_kit::gpui::FontStyle::Italic),
+        ..Default::default()
+    };
+    let section_style = HighlightStyle {
+        color: Some(warning),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let attr_style = HighlightStyle {
+        color: Some(info),
+        ..Default::default()
+    };
+    let _ = fg;
+
+    let mut spans: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    match format {
+        StructuredFormat::Json => {
+            scan_json_tokens(
+                line,
+                0,
+                key_style,
+                str_style,
+                num_style,
+                kw_style,
+                punct_style,
+                &mut spans,
+            );
+        }
+        StructuredFormat::Yaml => {
+            let trimmed = line.trim_start();
+            let indent = line.len() - trimmed.len();
+            if trimmed.starts_with('#') {
+                spans.push((indent..line.len(), comment_style));
+                return spans;
+            }
+            let mut pos = indent;
+            if trimmed.starts_with("- ") {
+                spans.push((pos..pos + 1, punct_style));
+                pos += 2;
+            }
+            let body = &line[pos..];
+            if let Some(colon) = find_unquoted_byte(body, b':') {
+                let key_slice = &body[..colon];
+                let after = &body[colon + 1..];
+                if !key_slice.is_empty() && (after.is_empty() || after.starts_with(' ')) {
+                    spans.push((pos..pos + colon, key_style));
+                    spans.push((pos + colon..pos + colon + 1, punct_style));
+                    let val_offset = pos + colon + 1;
+                    scan_scalar_or_inline_tokens(
+                        after,
+                        val_offset,
+                        key_style,
+                        str_style,
+                        num_style,
+                        kw_style,
+                        punct_style,
+                        comment_style,
+                        &mut spans,
+                    );
+                    return spans;
+                }
+            }
+            scan_scalar_or_inline_tokens(
+                body,
+                pos,
+                key_style,
+                str_style,
+                num_style,
+                kw_style,
+                punct_style,
+                comment_style,
+                &mut spans,
+            );
+        }
+        StructuredFormat::Toml => {
+            let trimmed = line.trim_start();
+            let indent = line.len() - trimmed.len();
+            if trimmed.starts_with('#') {
+                spans.push((indent..line.len(), comment_style));
+                return spans;
+            }
+            if trimmed.starts_with('[')
+                && let Some(end_b) = trimmed.rfind(']')
+            {
+                spans.push((indent..indent + end_b + 1, section_style));
+                let tail = &trimmed[end_b + 1..];
+                if let Some(hash) = tail.find('#') {
+                    spans.push((indent + end_b + 1 + hash..line.len(), comment_style));
+                }
+                return spans;
+            }
+            if let Some(eq) = find_unquoted_byte(trimmed, b'=') {
+                let key_end = indent + trimmed[..eq].trim_end().len();
+                if key_end > indent {
+                    spans.push((indent..key_end, key_style));
+                }
+                spans.push((indent + eq..indent + eq + 1, punct_style));
+                scan_scalar_or_inline_tokens(
+                    &trimmed[eq + 1..],
+                    indent + eq + 1,
+                    key_style,
+                    str_style,
+                    num_style,
+                    kw_style,
+                    punct_style,
+                    comment_style,
+                    &mut spans,
+                );
+            }
+        }
+        StructuredFormat::Xml => {
+            let bytes = line.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if bytes[i..].starts_with(b"<!--") {
+                    let end = line[i..]
+                        .find("-->")
+                        .map(|e| i + e + 3)
+                        .unwrap_or(bytes.len());
+                    spans.push((i..end, comment_style));
+                    i = end;
+                    continue;
+                }
+                if bytes[i..].starts_with(b"<?") {
+                    let end = line[i..]
+                        .find("?>")
+                        .map(|e| i + e + 2)
+                        .unwrap_or(bytes.len());
+                    spans.push((i..end, comment_style));
+                    i = end;
+                    continue;
+                }
+                if bytes[i] == b'<' {
+                    let open_end = if bytes.get(i + 1) == Some(&b'/') {
+                        i + 2
+                    } else {
+                        i + 1
+                    };
+                    spans.push((i..open_end, punct_style));
+                    i = open_end;
+                    let name_start = i;
+                    while i < bytes.len()
+                        && !bytes[i].is_ascii_whitespace()
+                        && bytes[i] != b'>'
+                        && bytes[i] != b'/'
+                    {
+                        i += 1;
+                    }
+                    if i > name_start {
+                        spans.push((name_start..i, key_style));
+                    }
+                    while i < bytes.len() && bytes[i] != b'>' {
+                        if bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                            continue;
+                        }
+                        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'>') {
+                            spans.push((i..i + 2, punct_style));
+                            i += 2;
+                            break;
+                        }
+                        if bytes[i] == b'"' || bytes[i] == b'\'' {
+                            let q = bytes[i];
+                            let q_start = i;
+                            i += 1;
+                            while i < bytes.len() && bytes[i] != q {
+                                i += 1;
+                            }
+                            if i < bytes.len() {
+                                i += 1;
+                            }
+                            spans.push((q_start..i, str_style));
+                            continue;
+                        }
+                        if bytes[i] == b'=' {
+                            spans.push((i..i + 1, punct_style));
+                            i += 1;
+                            continue;
+                        }
+                        let a_start = i;
+                        while i < bytes.len()
+                            && !bytes[i].is_ascii_whitespace()
+                            && bytes[i] != b'='
+                            && bytes[i] != b'>'
+                            && bytes[i] != b'/'
+                        {
+                            i += 1;
+                        }
+                        if i > a_start {
+                            spans.push((a_start..i, attr_style));
+                        }
+                    }
+                    if i < bytes.len() && bytes[i] == b'>' {
+                        spans.push((i..i + 1, punct_style));
+                        i += 1;
+                    }
+                    continue;
+                }
+                i += line[i..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    spans
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_json_tokens(
+    s: &str,
+    base: usize,
+    key_style: HighlightStyle,
+    str_style: HighlightStyle,
+    num_style: HighlightStyle,
+    kw_style: HighlightStyle,
+    punct_style: HighlightStyle,
+    spans: &mut Vec<(std::ops::Range<usize>, HighlightStyle)>,
+) {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let after = s[i..].trim_start();
+            let style = if after.starts_with(':') {
+                key_style
+            } else {
+                str_style
+            };
+            spans.push((base + start..base + i, style));
+            continue;
+        }
+        if matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',') {
+            spans.push((base + i..base + i + 1, punct_style));
+            i += 1;
+            continue;
+        }
+        if b == b'-' || b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_digit()
+                    || matches!(bytes[i], b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
+                i += 1;
+            }
+            spans.push((base + start..base + i, num_style));
+            continue;
+        }
+        let mut matched_kw = false;
+        for kw in ["true", "false", "null"] {
+            if s[i..].starts_with(kw)
+                && !bytes
+                    .get(i + kw.len())
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            {
+                spans.push((base + i..base + i + kw.len(), kw_style));
+                i += kw.len();
+                matched_kw = true;
+                break;
+            }
+        }
+        if !matched_kw {
+            i += s[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_scalar_or_inline_tokens(
+    s: &str,
+    base: usize,
+    key_style: HighlightStyle,
+    str_style: HighlightStyle,
+    num_style: HighlightStyle,
+    kw_style: HighlightStyle,
+    punct_style: HighlightStyle,
+    comment_style: HighlightStyle,
+    spans: &mut Vec<(std::ops::Range<usize>, HighlightStyle)>,
+) {
+    let comment_pos = find_inline_comment_byte(s);
+    let (val_part, comment_start) = match comment_pos {
+        Some(pos) => (&s[..pos], Some(pos)),
+        None => (s, None),
+    };
+    let trimmed = val_part.trim();
+    if !trimmed.is_empty() {
+        let lead = val_part.len() - val_part.trim_start().len();
+        let val_start = base + lead;
+        let val_end = val_start + trimmed.len();
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            scan_json_tokens(
+                trimmed,
+                val_start,
+                key_style,
+                str_style,
+                num_style,
+                kw_style,
+                punct_style,
+                spans,
+            );
+        } else if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+        {
+            spans.push((val_start..val_end, str_style));
+        } else if matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null" | "~" | "yes" | "no"
+        ) {
+            spans.push((val_start..val_end, kw_style));
+        } else if looks_like_numeric_or_date_scalar(trimmed) {
+            spans.push((val_start..val_end, num_style));
+        }
+    }
+    if let Some(pos) = comment_start {
+        spans.push((base + pos..base + s.len(), comment_style));
+    }
+}
+
+fn find_unquoted_byte(s: &str, target: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && q == b'"' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == target {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_inline_comment_byte(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && q == b'"' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn looks_like_numeric_or_date_scalar(s: &str) -> bool {
+    let clean = s.replace('_', "");
+    if clean.parse::<f64>().is_ok() {
+        return true;
+    }
+    // ISO date like 2026-12-27
+    let b = s.as_bytes();
+    b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_structured_code_line(
     line: &str,
     format: StructuredFormat,
@@ -1667,176 +2796,20 @@ pub(crate) fn render_structured_code_line(
     primary: Hsla,
     muted_fg: Hsla,
     warning: Hsla,
+    success: Hsla,
+    info: Hsla,
 ) -> gpui_kit::gpui::AnyElement {
-    let trimmed = line.trim_start();
-    if trimmed.is_empty() {
+    if line.trim().is_empty() {
         return div().child(" ").into_any_element();
     }
-    let indent_len = line.len() - trimmed.len();
-    let indent = &line[..indent_len];
-
-    match format {
-        StructuredFormat::Json => {
-            if let Some(rest) = trimmed.strip_prefix('"')
-                && let Some(end_q) = rest.find('"')
-            {
-                let after_q = &rest[end_q + 1..];
-                if let Some(colon_pos) = after_q.find(':')
-                    && after_q[..colon_pos].trim().is_empty()
-                {
-                    let key_part = format!("{indent}\"{}\"", &rest[..end_q]);
-                    let val_part = after_q[colon_pos..].to_string();
-                    let val_trimmed = after_q[colon_pos + 1..].trim();
-                    let val_color = if val_trimmed.starts_with('"') {
-                        fg
-                    } else if val_trimmed.starts_with("true")
-                        || val_trimmed.starts_with("false")
-                        || val_trimmed.starts_with("null")
-                        || val_trimmed
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c == '-' || c.is_ascii_digit())
-                    {
-                        warning
-                    } else {
-                        muted_fg
-                    };
-                    return div()
-                        .flex()
-                        .flex_row()
-                        .whitespace_nowrap()
-                        .child(div().text_color(primary).child(key_part))
-                        .child(div().text_color(val_color).child(val_part))
-                        .into_any_element();
-                }
-            }
-            let color = if matches!(trimmed, "{" | "}" | "}," | "[" | "]" | "],") {
-                muted_fg
-            } else if trimmed.starts_with('"') {
-                fg
-            } else {
-                warning
-            };
-            div()
-                .whitespace_nowrap()
-                .text_color(color)
-                .child(line.to_string())
-                .into_any_element()
-        }
-        StructuredFormat::Yaml => {
-            if trimmed.starts_with('#') {
-                return div()
-                    .whitespace_nowrap()
-                    .text_color(muted_fg)
-                    .child(line.to_string())
-                    .into_any_element();
-            }
-            let (prefix, body) = if let Some(b) = trimmed.strip_prefix("- ") {
-                (format!("{indent}- "), b)
-            } else {
-                (indent.to_string(), trimmed)
-            };
-            if let Some(colon) = body.find(':') {
-                let key = &body[..colon];
-                let after = &body[colon..];
-                if !key.is_empty() && !key.contains('"') && (after == ":" || after.starts_with(": "))
-                {
-                    return div()
-                        .flex()
-                        .flex_row()
-                        .whitespace_nowrap()
-                        .child(div().text_color(muted_fg).child(prefix))
-                        .child(div().text_color(primary).child(key.to_string()))
-                        .child(div().text_color(fg).child(after.to_string()))
-                        .into_any_element();
-                }
-            }
-            div()
-                .whitespace_nowrap()
-                .text_color(fg)
-                .child(line.to_string())
-                .into_any_element()
-        }
-        StructuredFormat::Toml => {
-            if trimmed.starts_with('#') {
-                return div()
-                    .whitespace_nowrap()
-                    .text_color(muted_fg)
-                    .child(line.to_string())
-                    .into_any_element();
-            }
-            if trimmed.starts_with('[') && trimmed.contains(']') {
-                return div()
-                    .whitespace_nowrap()
-                    .font_semibold()
-                    .text_color(warning)
-                    .child(line.to_string())
-                    .into_any_element();
-            }
-            if let Some(eq) = trimmed.find('=') {
-                let key = format!("{indent}{}", &trimmed[..eq]);
-                let val = trimmed[eq..].to_string();
-                return div()
-                    .flex()
-                    .flex_row()
-                    .whitespace_nowrap()
-                    .child(div().text_color(primary).child(key))
-                    .child(div().text_color(fg).child(val))
-                    .into_any_element();
-            }
-            div()
-                .whitespace_nowrap()
-                .text_color(fg)
-                .child(line.to_string())
-                .into_any_element()
-        }
-        StructuredFormat::Xml => {
-            if trimmed.starts_with("<!--") {
-                return div()
-                    .whitespace_nowrap()
-                    .text_color(muted_fg)
-                    .child(line.to_string())
-                    .into_any_element();
-            }
-            if trimmed.starts_with('<')
-                && let Some(gt) = trimmed.find('>')
-            {
-                let open_tag = format!("{indent}{}", &trimmed[..=gt]);
-                let rest = &trimmed[gt + 1..];
-                if rest.is_empty() {
-                    return div()
-                        .whitespace_nowrap()
-                        .text_color(primary)
-                        .child(open_tag)
-                        .into_any_element();
-                }
-                if let Some(close_lt) = rest.rfind("</") {
-                    let inner = rest[..close_lt].to_string();
-                    let close_tag = rest[close_lt..].to_string();
-                    return div()
-                        .flex()
-                        .flex_row()
-                        .whitespace_nowrap()
-                        .child(div().text_color(primary).child(open_tag))
-                        .child(div().text_color(fg).child(inner))
-                        .child(div().text_color(primary).child(close_tag))
-                        .into_any_element();
-                }
-                return div()
-                    .flex()
-                    .flex_row()
-                    .whitespace_nowrap()
-                    .child(div().text_color(primary).child(open_tag))
-                    .child(div().text_color(fg).child(rest.to_string()))
-                    .into_any_element();
-            }
-            div()
-                .whitespace_nowrap()
-                .text_color(fg)
-                .child(line.to_string())
-                .into_any_element()
-        }
-    }
+    let spans = compute_structured_line_highlights(
+        line, format, fg, primary, muted_fg, warning, success, info,
+    );
+    div()
+        .whitespace_nowrap()
+        .text_color(fg)
+        .child(StyledText::new(line.to_string()).with_highlights(spans))
+        .into_any_element()
 }
 
 

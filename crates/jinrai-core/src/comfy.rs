@@ -1509,7 +1509,8 @@ pub fn build_draw_system_prompt_with_context(ctx: &ComfyDrawContext) -> String {
             - If the user asks for N distinct images/scenes (e.g. \"2 images of the sky\"), output N separate ```prompt blocks.\n\
             - If the user asks for N variations of the same scene (e.g. \"3 variations of a fox\"), output 1 ```prompt block with `count: N`.\n\
          3. Optional render overrides: ONLY when the user specifies a workflow, aspect ratio, megapixels, count, seed, steps, cfg, or negative prompt different from defaults, put `key: value` lines at the top of the ```prompt block followed by `---`, then the single-paragraph natural-language caption. Valid keys: `workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`. Omit the header when defaults are fine.\n\
-         4. Inside each caption body: concise, vivid, single-paragraph natural prose—no bullet lists, no Markdown headings, no field labels, no negative-prompt boilerplate.\n\n\
+         4. Inside each caption body: concise, vivid, single-paragraph natural prose—no bullet lists, no Markdown headings, no field labels, no negative-prompt boilerplate.\n\
+         5. Output ONLY plain natural-language prose inside fenced ```prompt blocks—NEVER output JSON, function calls, or tool-call wrappers (such as `dalle.text2im`, `action`, or `action_input`).\n\n\
          Example with overrides:\n\
          ```prompt\n\
          workflow: {active_wf}\n\
@@ -1525,7 +1526,7 @@ pub fn build_draw_system_prompt_with_context(ctx: &ComfyDrawContext) -> String {
 pub fn build_draw_system_prompt() -> &'static str {
     "You are crafting ready-to-render image generation prompt card(s) for the user's ComfyUI server. \
      Translate the user's request into a pure visual scene (photograph, painting, or artwork)—NEVER an infographic, diagram, chart, poster, or labeled illustration, and NEVER include embedded text, lettering, captions, facts, or watermarks unless the user explicitly asks for visible text. \
-     Write a concise, vivid, single-paragraph natural-language caption inside a fenced ```prompt code block—no bullet lists, no Markdown headings, no field labels, no camera-jargon spam, and no negative-prompt boilerplate unless explicitly asked. \
+     Write a concise, vivid, single-paragraph natural-language caption inside a fenced ```prompt code block—no bullet lists, no Markdown headings, no field labels, no camera-jargon spam, no JSON/tool-call wrappers (`dalle.text2im`, `action_input`), and no negative-prompt boilerplate unless explicitly asked. \
      Jinrai will automatically queue and render all ```prompt blocks right after your reply (up to 4 total images).\n\n\
      Example format:\n\
      ```prompt\n\
@@ -1567,18 +1568,23 @@ pub fn strip_markdown_to_plain_text(md: &str) -> String {
 /// Safely extracts a clean, renderable visual prompt from an LLM `/draw` reply.
 ///
 /// 1. Prefers an explicit fenced ```prompt card (via `extract_prompt_cards`).
-/// 2. If the model omitted the fence, rejects Markdown essays / Q&A / bullet lists so raw
-///    formatted text can NEVER leak into ComfyUI and render garbled lettering on photographs.
+/// 2. Unwraps hallucinated JSON tool-call envelopes (`dalle.text2im`, `action_input`, `{"prompt": ...}`).
+/// 3. Refuses raw un-unwrappable JSON blobs and Markdown essays / Q&A / bullet lists so raw
+///    formatted text or JSON can NEVER leak into ComfyUI and render garbled lettering on photographs.
 pub fn sanitize_draw_render_prompt(llm_reply: &str) -> Option<String> {
     if let Some(card) = extract_prompt_cards(llm_reply).into_iter().last() {
         let trimmed = card.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && !crate::output_normalizer::looks_like_raw_json_blob(trimmed) {
             return Some(trimmed.to_string());
         }
     }
 
+    if let Some((prompt, _)) = crate::output_normalizer::extract_json_image_prompt(llm_reply) {
+        return Some(prompt);
+    }
+
     let trimmed = llm_reply.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || crate::output_normalizer::looks_like_raw_json_blob(trimmed) {
         return None;
     }
 
@@ -1620,15 +1626,26 @@ pub fn sanitize_draw_render_prompt(llm_reply: &str) -> Option<String> {
 }
 
 /// Extracts all safe, ready-to-render prompt cards (with parsed ComfyUI directives)
-/// from an LLM `/draw` reply. Prefers explicit fenced ```prompt blocks; falls back to
-/// a single safe plain-prose prompt only when the reply passes `sanitize_draw_render_prompt`.
+/// from an LLM `/draw` reply. Prefers explicit fenced ```prompt blocks; unwraps hallucinated
+/// JSON tool-call envelopes (preserving any `negative_prompt`); falls back to a single safe
+/// plain-prose prompt only when the reply passes `sanitize_draw_render_prompt`.
 pub fn sanitize_draw_render_cards(
     llm_reply: &str,
     workflows: &[ComfyWorkflowSummary],
 ) -> Vec<ParsedPromptCard> {
-    let structured = extract_structured_prompt_cards(llm_reply, workflows);
+    let structured: Vec<ParsedPromptCard> = extract_structured_prompt_cards(llm_reply, workflows)
+        .into_iter()
+        .filter(|c| !crate::output_normalizer::looks_like_raw_json_blob(&c.prompt))
+        .collect();
     if !structured.is_empty() {
         return structured;
+    }
+    if let Some((prompt, neg)) = crate::output_normalizer::extract_json_image_prompt(llm_reply) {
+        let mut overrides = RenderOverrides::default();
+        if neg.is_some() {
+            overrides.negative_prompt = neg;
+        }
+        return vec![ParsedPromptCard { prompt, overrides }];
     }
     sanitize_draw_render_prompt(llm_reply)
         .map(|prompt| {
@@ -1638,6 +1655,114 @@ pub fn sanitize_draw_render_cards(
             }]
         })
         .unwrap_or_default()
+}
+
+/// Normalizes a `DrawPrompt` assistant reply before saving to SQLite:
+/// if the model omitted a ```` ```prompt ```` fence and instead hallucinated a JSON tool-call
+/// envelope (`{"action": "dalle.text2im", "action_input": "{ \"prompt\": \"...\" }"}`),
+/// rewrites it into a canonical fenced ```` ```prompt ```` block so Results, Active Image Prompt,
+/// Copy, Yank, and ComfyUI all stay clean and consistent.
+pub fn normalize_draw_prompt_reply(reply: &str) -> String {
+    if !extract_prompt_cards(reply).is_empty() {
+        return reply.to_string();
+    }
+    if let Some((prompt, neg)) = crate::output_normalizer::extract_json_image_prompt(reply) {
+        return if let Some(n) = neg {
+            format!("```prompt\nnegative: {n}\n---\n{prompt}\n```")
+        } else {
+            format!("```prompt\n{prompt}\n```")
+        };
+    }
+    reply.to_string()
+}
+
+/// Canonical persistence & load sanitizer for the session's Active Image Prompt:
+/// unwraps any JSON tool-call envelope and refuses raw un-unwrappable JSON blobs.
+pub fn sanitize_active_comfy_prompt(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((prompt, _)) = crate::output_normalizer::extract_json_image_prompt(trimmed) {
+        return Some(prompt);
+    }
+    if crate::output_normalizer::looks_like_raw_json_blob(trimmed) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Returns `true` when `prompt` is a pure re-render command referencing the already-active
+/// image prompt (e.g., `"render it"`, `"draw it"`, `"reroll"`, `"render it 2mp 16:9"`,
+/// `"reroll 3 variations"`, `"render it with qwen-turbo"`) with ZERO new scene/subject edits.
+///
+/// Allows Jinrai to dispatch straight to ComfyUI with the Active Image Prompt + parsed overrides
+/// without burning LLM tokens or risking prompt drift / hallucinated tool calls.
+pub fn is_pure_rerender_active_prompt(
+    prompt: &str,
+    workflows: &[ComfyWorkflowSummary],
+) -> bool {
+    static HAS_VERB_RE: OnceLock<Regex> = OnceLock::new();
+    static OVERRIDE_STRIP_RE: OnceLock<Regex> = OnceLock::new();
+
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.ends_with('?') {
+        return false;
+    }
+    let verb_re = HAS_VERB_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:render|re-?render|reroll|re-?roll|draw|generate|comfy|comfyui|same\s+seed)\b",
+        )
+        .unwrap()
+    });
+    if !verb_re.is_match(trimmed) {
+        return false;
+    }
+
+    let mut work = trimmed.to_ascii_lowercase();
+    // Strip explicit workflow stems/names referenced in the command
+    for wf in workflows {
+        let stem_low = wf.stem.to_ascii_lowercase();
+        if !stem_low.is_empty() {
+            work = work.replace(&stem_low, " ");
+        }
+        let file_low = wf.file_name.to_ascii_lowercase();
+        if !file_low.is_empty() && file_low != stem_low {
+            work = work.replace(&file_low, " ");
+        }
+        // Also strip spaced form of hyphenated/underscored workflow stems (e.g. "qwen turbo" for "qwen-turbo")
+        let spaced = stem_low.replace(['-', '_'], " ");
+        if !spaced.is_empty() && spaced != stem_low {
+            work = work.replace(&spaced, " ");
+        }
+    }
+
+    let ov_re = OVERRIDE_STRIP_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:\d+(?:\.\d+)?\s*mp|\d+\s*[:x×]\s*\d+|(?:count|batch)\s*[:=]?\s*\d+|\d+\s+(?:variations?|images?|pictures?|renders?|copies|versions?)|same\s+seed|seed\s*[:=]?\s*\d+|steps\s*[:=]?\s*\d+|cfg\s*[:=]?\s*\d+(?:\.\d+)?)\b",
+        )
+        .unwrap()
+    });
+    let stripped = ov_re.replace_all(&work, " ");
+
+    const ALLOWED_FILLERS: &[&str] = &[
+        "please", "now", "again", "go", "ahead", "and", "just", "simply", "ok", "okay", "yes",
+        "yeah", "yep", "sure", "send", "to", "comfy", "comfyui", "render", "rerender",
+        "re-render", "reroll", "re-roll", "draw", "generate", "make", "create", "run", "try",
+        "it", "this", "that", "one", "with", "using", "use", "in", "at", "for", "as", "a", "an",
+        "the", "me", "workflow", "model",
+    ];
+
+    for raw_tok in stripped.split(|c: char| !c.is_alphanumeric() && c != '-') {
+        let tok = raw_tok.trim_matches('-');
+        if tok.is_empty() {
+            continue;
+        }
+        if !ALLOWED_FILLERS.contains(&tok) {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn build_prompt_draft_system_prompt() -> &'static str {
@@ -3490,5 +3615,67 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         let info_no_neg = inspect_comfy_workflow(&no_neg);
         assert_eq!(info_no_neg.negative_id, None);
         assert_eq!(info_no_neg.defaults.negative_prompt, None);
+    }
+
+    #[test]
+    fn draw_normalizer_unwraps_dalle_json_blocks_raw_json_and_detects_pure_rerender() {
+        let dalle = r#"{
+  "action": "dalle.text2im",
+  "action_input": "{ \"prompt\": \"A 16-bit pixel art chicken soaring at twilight\", \"negative_prompt\": \"blurry\" }"
+}"#;
+        let normalized = normalize_draw_prompt_reply(dalle);
+        assert!(normalized.starts_with("```prompt\n"), "got: {normalized}");
+        assert!(normalized.contains("negative: blurry"));
+        assert!(normalized.contains("A 16-bit pixel art chicken soaring at twilight"));
+
+        let cards = sanitize_draw_render_cards(dalle, &[]);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            cards[0].prompt,
+            "A 16-bit pixel art chicken soaring at twilight"
+        );
+        assert_eq!(cards[0].overrides.negative_prompt.as_deref(), Some("blurry"));
+
+        // Raw non-prompt JSON is strictly refused
+        assert!(sanitize_draw_render_cards(r#"{"status": "ok", "id": 42}"#, &[]).is_empty());
+        assert_eq!(sanitize_active_comfy_prompt(r#"{"status": "ok"}"#), None);
+        assert_eq!(
+            sanitize_active_comfy_prompt(dalle).as_deref(),
+            Some("A 16-bit pixel art chicken soaring at twilight")
+        );
+
+        // Pure re-render fast path: true ONLY when no new visual edits exist
+        let wf = ComfyWorkflowSummary {
+            file_name: "qwen-turbo.json".into(),
+            stem: "qwen-turbo".into(),
+            path: std::path::PathBuf::from("qwen-turbo.json"),
+            info: WorkflowInfo::default(),
+        };
+        for fast in [
+            "render it",
+            "draw it",
+            "please render it 2mp 16:9",
+            "reroll 3 variations",
+            "render it with qwen-turbo",
+            "re-render same seed",
+        ] {
+            assert!(
+                is_pure_rerender_active_prompt(fast, std::slice::from_ref(&wf)),
+                "expected pure re-render for {fast:?}"
+            );
+        }
+        for needs_llm in [
+            "render it at night",
+            "draw a frog",
+            "make the sky darker and render it",
+            "render it with dramatic lighting",
+            "yes please",
+            "should we render it?",
+        ] {
+            assert!(
+                !is_pure_rerender_active_prompt(needs_llm, std::slice::from_ref(&wf)),
+                "expected LLM routing for {needs_llm:?}"
+            );
+        }
     }
 }

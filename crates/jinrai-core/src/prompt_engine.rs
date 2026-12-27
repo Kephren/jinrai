@@ -196,7 +196,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/proofread",
         category: "Writing",
-        description: "Voice-preserving collaborative AI flow & clarity review (/proofread [focus])",
+        description: "Voice-preserving AI review of active prompt, selection, or doc (/proofread [focus])",
         needs_arg: false,
     },
     SlashCommandSpec {

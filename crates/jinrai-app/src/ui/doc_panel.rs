@@ -328,10 +328,18 @@ impl JinraiApp {
                 _ => "",
             };
             let hdr_title = format!("{}{sort_glyph}", col.header);
-            let hdr_tip = format!(
-                "Click to sort by {} (Asc ▲ / Desc ▼ / Reset) & inspect stats",
-                col.header
-            );
+            let can_yank_table = wb.kind.is_writable();
+            let hdr_tip = if can_yank_table {
+                format!(
+                    "Click to select & sort by {} (Asc ▲ / Desc ▼ / Reset) • Double-click to yank column into Prompt",
+                    col.header
+                )
+            } else {
+                format!(
+                    "Click to sort by {} (Asc ▲ / Desc ▼ / Reset) & inspect stats",
+                    col.header
+                )
+            };
             let sub_key = format!("{} • {} • {type_glyph}", col.excel_col, col.key);
             header_row = header_row.child(
                 div()
@@ -361,13 +369,21 @@ impl JinraiApp {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             this.doc.active_table_selected_col = Some(ci);
                             this.doc.active_table_selected_row = None;
                             this.doc.active_table_selected_cell = None;
                             this.workspace.dataspace_depth = 2;
                             if editor_on_this_sheet {
-                                this.table_editor_select_cell(None, ci, false, Some(window), cx);
+                                this.table_editor_select_cell(
+                                    None,
+                                    ci,
+                                    ev.click_count >= 2,
+                                    Some(window),
+                                    cx,
+                                );
+                            } else if ev.click_count >= 2 && can_yank_table {
+                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
                             } else {
                                 this.toggle_table_sort_col(ci, cx);
                             }
@@ -422,6 +438,7 @@ impl JinraiApp {
                     }),
             );
         } else {
+            let can_yank_table = wb.kind.is_writable();
             let selected_row_idx = self.doc.active_table_selected_row;
             let selected_cell = self.doc.active_table_selected_cell;
             for (offset, &data_row_idx) in visible_indices.iter().enumerate() {
@@ -468,7 +485,7 @@ impl JinraiApp {
                             .text_color(if is_row_sel { primary } else { muted_fg })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                     if editor_on_this_sheet {
                                         let cur_c = this
                                             .doc.active_table_editor
@@ -478,10 +495,15 @@ impl JinraiApp {
                                         this.table_editor_select_cell(
                                             Some(data_row_idx),
                                             cur_c,
-                                            false,
+                                            ev.click_count >= 2,
                                             Some(window),
                                             cx,
                                         );
+                                    } else if ev.click_count >= 2 && can_yank_table {
+                                        this.doc.active_table_selected_row = Some(data_row_idx);
+                                        this.doc.active_table_selected_cell = None;
+                                        this.workspace.dataspace_depth = 2;
+                                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
                                     } else {
                                         if this.doc.active_table_selected_row == Some(data_row_idx)
                                             && this.doc.active_table_selected_cell.is_none()
@@ -512,6 +534,7 @@ impl JinraiApp {
 
                     let mut cell_div = div()
                         .id(SharedString::from(format!("doc-tbl-c-{data_row_idx}-{ci}")))
+                        .test_support()
                         .w(px(w))
                         .flex_shrink_0()
                         .px_1p5()
@@ -531,7 +554,7 @@ impl JinraiApp {
                         .text_color(if is_formula { warning } else { fg })
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 this.doc.active_table_selected_row = Some(data_row_idx);
                                 this.doc.active_table_selected_col = Some(ci);
                                 this.doc.active_table_selected_cell = Some((data_row_idx, ci));
@@ -540,10 +563,12 @@ impl JinraiApp {
                                     this.table_editor_select_cell(
                                         Some(data_row_idx),
                                         ci,
-                                        false,
+                                        ev.click_count >= 2,
                                         Some(window),
                                         cx,
                                     );
+                                } else if ev.click_count >= 2 && can_yank_table {
+                                    this.start_edit_ws_snippet_in_prompt(None, window, cx);
                                 } else {
                                     cx.notify();
                                 }
@@ -735,32 +760,39 @@ impl JinraiApp {
             .when_some(chart_panel, |el, panel| el.child(panel))
             .child(
                 div()
-                    .id("jinrai-table-hscroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.doc.table_h_scroll)
                     .child(
                         div()
-                            .min_w(px(total_grid_w))
-                            .flex_1()
-                            .min_h_0()
+                            .id("jinrai-table-hscroll")
+                            .size_full()
                             .flex()
                             .flex_col()
-                            .child(header_row)
+                            .overflow_x_scroll()
+                            .track_scroll(&self.doc.table_h_scroll)
+                            .pb_2p5()
                             .child(
                                 div()
-                                    .relative()
+                                    .min_w(px(total_grid_w))
                                     .flex_1()
                                     .min_h_0()
-                                    .w_full()
-                                    .child(rows_col)
-                                    .child(Scrollbar::vertical(&self.doc.table_scroll)),
+                                    .flex()
+                                    .flex_col()
+                                    .child(header_row)
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .child(rows_col)
+                                            .child(Scrollbar::vertical(&self.doc.table_scroll)),
+                                    ),
                             ),
-                    ),
+                    )
+                    .child(Scrollbar::horizontal(&self.doc.table_h_scroll)),
             )
             .child(summary_bar)
             .into_any_element()
@@ -1349,20 +1381,38 @@ impl JinraiApp {
             .child(formula_bar)
             .child(
                 div()
-                    .id("tbl-ed-x-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_x_scroll()
                     .child(
                         div()
-                            .min_w(px(total_w))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(grid_hdr)
-                            .child(grid_rows),
-                    ),
+                            .id("tbl-ed-x-scroll")
+                            .size_full()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.doc.table_editor_h_scroll)
+                            .pb_2p5()
+                            .child(
+                                div()
+                                    .min_w(px(total_w))
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(grid_hdr)
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .child(grid_rows)
+                                            .child(Scrollbar::vertical(
+                                                &self.doc.table_editor_scroll,
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(Scrollbar::horizontal(&self.doc.table_editor_h_scroll)),
             )
             .into_any_element()
     }
@@ -1378,6 +1428,8 @@ impl JinraiApp {
         let primary = theme.primary;
         let danger = theme.danger;
         let warning = theme.warning;
+        let success = theme.success;
+        let info = theme.info;
         let list_hover = theme.list_hover;
         let mono_font = theme.mono_font_family.clone();
         let code_px = doc_px;
@@ -1482,6 +1534,42 @@ impl JinraiApp {
                     }))
                     .child(badge_text),
             )
+            .when(!is_valid, |row| {
+                let has_backups = self
+                    .workspace
+                    .dir
+                    .as_ref()
+                    .and_then(|root| list_file_backups(root, &doc.rel_path).ok())
+                    .is_some_and(|v| !v.is_empty());
+                row.child(
+                    Button::new("structured-error-ai-fix-btn")
+                        .primary()
+                        .large()
+                        .h(px(26.))
+                        .px_2()
+                        .icon(Icon::new(IconName::Wand))
+                        .label("Ask AI to Fix")
+                        .tooltip("Send exact syntax error location to the active LLM to propose a surgical repair")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ask_ai_to_fix_active_doc_syntax(window, cx);
+                        })),
+                )
+                .when(has_backups, |r| {
+                    r.child(
+                        Button::new("structured-error-restore-btn")
+                            .outline()
+                            .large()
+                            .h(px(26.))
+                            .px_2()
+                            .icon(Icon::new(IconName::RotateCcw))
+                            .label("Restore Backup")
+                            .tooltip("Roll back to the latest snapshot in .jinrai-backups/ (/history undo)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.undo_last_doc_edit(Some(window), cx);
+                            })),
+                    )
+                })
+            })
             .when_some(selected_node, |row, node| {
                 row.child(
                     div()
@@ -1605,11 +1693,14 @@ impl JinraiApp {
                 primary,
                 muted_fg,
                 warning,
+                success,
+                info,
             );
 
             lines_col = lines_col.child(
                 div()
-                    .id(("structured-line", line_no))
+                    .id(SharedString::from(format!("structured-line-{line_no}")))
+                    .test_support()
                     .w_full()
                     .min_h(px((code_px * 1.48).round()))
                     .px_2()
@@ -1619,9 +1710,15 @@ impl JinraiApp {
                     .bg(row_bg)
                     .hover(move |s| s.bg(list_hover.opacity(0.45)))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.jump_to_structured_line(line_no, cx);
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.jump_to_structured_line(line_no, cx);
+                            if ev.click_count >= 2 && this.workspace.pending_approvals.is_empty() {
+                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                            }
+                        }),
+                    )
                     .child(
                         div()
                             .w(px(gutter_w))
@@ -1848,38 +1945,49 @@ impl JinraiApp {
         let body = if showing_image {
             if let Some(png_path) = cached_png {
                 div()
-                    .id("jinrai-pdf-image-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.doc.pdf_scroll)
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child({
-                        let pdf_lb = png_path.clone();
+                    .child(
                         div()
-                            .id("doc-pdf-page-img")
-                            .w_full()
-                            .rounded_md()
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(border)
-                            .bg(gpui_kit::gpui::white())
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                    if ev.click_count >= 2 {
-                                        this.open_image_lightbox(pdf_lb.clone(), window, cx);
-                                        cx.stop_propagation();
-                                    }
-                                }),
-                            )
-                            .child(img(png_path).w_full())
-                    })
+                            .id("jinrai-pdf-image-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.doc.pdf_scroll)
+                            .p_3()
+                            .pr_4()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child({
+                                let pdf_lb = png_path.clone();
+                                div()
+                                    .id("doc-pdf-page-img")
+                                    .w_full()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(gpui_kit::gpui::white())
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            if ev.click_count >= 2 {
+                                                this.open_image_lightbox(
+                                                    pdf_lb.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }
+                                        }),
+                                    )
+                                    .child(img(png_path).w_full())
+                            }),
+                    )
+                    .child(Scrollbar::vertical(&self.doc.pdf_scroll))
                     .into_any_element()
             } else {
                 // While `pdftoppm` renders on background thread, show selectable extracted Markdown immediately!
@@ -2119,12 +2227,46 @@ impl JinraiApp {
             }
         };
 
+        let is_doc_readonly = self.doc.active_pdf.is_some()
+            || self.doc.active_html.is_some()
+            || self.doc.active_word.is_some()
+            || self.doc.active_deck.is_some()
+            || self
+                .workspace
+                .active_doc
+                .as_deref()
+                .is_some_and(|r| is_readonly_doc_path(std::path::Path::new(r)));
+
         let doc_view = if !self.results.markdown_formatted {
-            Textarea::new(&self.doc.raw_state)
-                .readonly(true)
-                .appearance(false)
-                .bordered(false)
-                .h_full()
+            div()
+                .id("jinrai-doc-raw-surface")
+                .test_support()
+                .size_full()
+                .capture_any_mouse_down(cx.listener(
+                    move |this, ev: &MouseDownEvent, window, cx| {
+                        if ev.button == MouseButton::Left
+                            && ev.click_count >= 2
+                            && !is_doc_readonly
+                            && this.workspace.dir.is_some()
+                            && this.workspace.active_doc.is_some()
+                            && this.workspace.pending_approvals.is_empty()
+                        {
+                            if this.doc.active_md_section.is_some() {
+                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                            } else {
+                                this.start_edit_ws_file_in_prompt(None, window, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+                .child(
+                    Textarea::new(&self.doc.raw_state)
+                        .readonly(true)
+                        .appearance(false)
+                        .bordered(false)
+                        .h_full(),
+                )
                 .into_any_element()
         } else {
             let weak_for_copy = cx.weak_entity();
@@ -2133,6 +2275,7 @@ impl JinraiApp {
                 .style(compact_markdown_table_style(
                     doc_px,
                     Some(doc_px),
+                    cx,
                 ))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
@@ -2158,12 +2301,31 @@ impl JinraiApp {
                 .scrollable(true)
                 .size_full();
             div()
+                .id("jinrai-doc-text-surface")
+                .test_support()
                 .size_full()
-                .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
+                .capture_any_mouse_down(cx.listener(
+                    move |this, ev: &MouseDownEvent, window, cx| {
+                        if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if ev.button == MouseButton::Left
+                            && ev.click_count >= 2
+                            && !is_doc_readonly
+                            && this.workspace.dir.is_some()
+                            && this.workspace.active_doc.is_some()
+                            && this.workspace.pending_approvals.is_empty()
+                        {
+                            if this.doc.active_md_section.is_some() {
+                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                            } else {
+                                this.start_edit_ws_file_in_prompt(None, window, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
                 .child(tv)
                 .into_any_element()
         };
@@ -2191,12 +2353,11 @@ impl JinraiApp {
                         .border_b_1()
                         .border_color(border)
                         .flex()
-                        .flex_wrap()
-                        .items_center()
+                        .items_start()
                         .justify_between()
-                        .gap_1p5()
+                        .gap_1()
                         .child(self.render_doc_breadcrumb_indicator(cx))
-                        .child(self.render_doc_breadcrumb_actions("collage-doc-breadcrumb-pin-btn", cx)),
+                        .child(self.render_doc_pane_controls(cx)),
                 )
             })
             .child(
@@ -2204,7 +2365,7 @@ impl JinraiApp {
                     .id("jinrai-doc-header-bar")
                     .test_support()
                     .flex_shrink_0()
-                    .min_h(px(36.))
+                    .min_h(px(32.))
                     .px_2()
                     .py_1()
                     .flex()
@@ -2212,257 +2373,17 @@ impl JinraiApp {
                     .items_center()
                     .justify_between()
                     .gap_1p5()
-                    .bg(secondary)
+                    .bg(secondary.opacity(0.72))
                     .border_b_1()
                     .border_color(border)
-                    .child({
-                        let show_sheet_crumb = self
-                            .doc.active_table
-                            .as_ref()
-                            .is_some_and(|wb| !wb.kind.is_delimited() || wb.sheets.len() > 1);
-                        let show_structured_crumb = !show_sheet_crumb
-                            && self.workspace.pending_approvals.is_empty()
-                            && self
-                                .doc.active_structured
-                                .as_ref()
-                                .is_some_and(|d| !d.nodes.is_empty());
-                        let show_pdf_crumb = !show_sheet_crumb
-                            && !show_structured_crumb
-                            && self.workspace.pending_approvals.is_empty()
-                            && self.doc.active_pdf.is_some();
-                        let show_html_crumb = !show_sheet_crumb
-                            && !show_structured_crumb
-                            && !show_pdf_crumb
-                            && self.workspace.pending_approvals.is_empty()
-                            && self
-                                .doc.active_html
-                                .as_ref()
-                                .is_some_and(|h| !h.sections.is_empty());
-                        let show_word_crumb = !show_sheet_crumb
-                            && !show_structured_crumb
-                            && !show_pdf_crumb
-                            && !show_html_crumb
-                            && self.workspace.pending_approvals.is_empty()
-                            && self
-                                .doc.active_word
-                                .as_ref()
-                                .is_some_and(|w| !w.sections.is_empty());
-                        let show_deck_crumb = !show_sheet_crumb
-                            && !show_structured_crumb
-                            && !show_pdf_crumb
-                            && !show_html_crumb
-                            && !show_word_crumb
-                            && self.workspace.pending_approvals.is_empty()
-                            && self.doc.active_deck.is_some();
-                        let show_md_crumb = !show_sheet_crumb
-                            && !show_structured_crumb
-                            && !show_pdf_crumb
-                            && !show_html_crumb
-                            && !show_word_crumb
-                            && !show_deck_crumb
-                            && self.workspace.pending_approvals.is_empty()
-                            && !self.doc.active_md_sections.is_empty();
-                        let file_crumb = if has_ws && !self.workspace.files.is_empty() {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.render_picker_trigger(
-                                    PickerKind::WorkspaceDoc,
-                                    "ws-doc-select",
-                                    "Select Workspace document…",
-                                    false,
-                                    cx,
-                                ))
-                                .into_any_element()
+                    .child(self.render_doc_breadcrumb_actions(
+                        if self.layout.collage_mode {
+                            "collage-doc-breadcrumb-pin-btn"
                         } else {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px_1()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(fg)
-                                .truncate()
-                                .child(self.doc.title.clone())
-                                .into_any_element()
-                        };
-                        div()
-                            .flex_1()
-                            .min_w(px(140.))
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .child(file_crumb)
-                            .when(show_sheet_crumb, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_0p5()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("/"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(110.))
-                                        .max_w(px(160.))
-                                        .child(self.render_picker_trigger(
-                                            PickerKind::TableSheet,
-                                            "table-sheet-select",
-                                            "Sheet…",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            })
-                            .when(show_structured_crumb, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_0p5()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("/"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(120.))
-                                        .max_w(px(210.))
-                                        .child(self.render_picker_trigger(
-                                            PickerKind::StructuredPath,
-                                            "structured-path-select",
-                                            "Jump to node / key…",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            })
-                            .when(show_pdf_crumb, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_0p5()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("/"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(108.))
-                                        .max_w(px(152.))
-                                        .child(self.render_picker_trigger(
-                                            PickerKind::PdfPage,
-                                            "pdf-page-select",
-                                            "Page…",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            })
-                            .when(show_html_crumb, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_0p5()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("/"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(120.))
-                                        .max_w(px(196.))
-                                        .child(self.render_picker_trigger(
-                                            PickerKind::HtmlSection,
-                                            "html-section-select",
-                                            "Section…",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            })
-                            .when(show_word_crumb, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_0p5()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("/"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(120.))
-                                        .max_w(px(196.))
-                                        .child(self.render_picker_trigger(
-                                            PickerKind::WordSection,
-                                            "word-section-select",
-                                            "Section…",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            })
-                            .when(show_deck_crumb, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_0p5()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("/"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(116.))
-                                        .max_w(px(164.))
-                                        .child(self.render_picker_trigger(
-                                            PickerKind::DeckSlide,
-                                            "deck-slide-select",
-                                            "Slide…",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            })
-                            .when(show_md_crumb, |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_0p5()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("/"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(120.))
-                                        .max_w(px(210.))
-                                        .child(self.render_picker_trigger(
-                                            PickerKind::MarkdownSection,
-                                            "md-section-select",
-                                            "Section…",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            })
-                    })
+                            "doc-breadcrumb-pin-btn"
+                        },
+                        cx,
+                    ))
                     .child({
                         let show_table_tools = self.doc.active_table.as_ref().is_some_and(|wb| {
                             self.workspace.pending_approvals.is_empty()
@@ -2592,50 +2513,25 @@ impl JinraiApp {
                                     select_btn
                                 })
                             })
-                            .child({
-                                let doc_is_max =
-                                    self.layout.maximized_pane == Some(MaximizedPane::Document);
-                                let expand_k = if cfg!(target_os = "macos") {
-                                    "⌘⌥F"
-                                } else {
-                                    "Alt+F"
-                                };
-                                let btn = Button::new("doc-expand-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(if doc_is_max {
-                                        IconName::Minimize2
-                                    } else {
-                                        IconName::Maximize2
-                                    }))
-                                    .tooltip(if doc_is_max {
-                                        format!("Restore split layout ({expand_k})")
-                                    } else {
-                                        format!("Expand Document to full workspace ({expand_k})")
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_maximize_pane(MaximizedPane::Document, window, cx);
-                                    }));
-                                if doc_is_max { btn.primary() } else { btn }
-                            })
-                            .when(!self.layout.collage_mode && self.layout.maximized_pane != Some(MaximizedPane::Document), |row| {
-                                row.child(
-                                    Button::new("close-doc")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::X))
-                                        .tooltip("Hide Document (Alt+D)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_doc_column(cx);
-                                        })),
-                                )
-                            })
                     }),
             )
             .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
                 let total = self.workspace.pending_approvals.len();
                 let pos = self.workspace.pending_idx + 1;
-                let title_lbl = if total > 1 {
+                let is_prompt_rev = pending.is_prompt_draft();
+                let title_lbl = if is_prompt_rev {
+                    if total > 1 {
+                        format!(
+                            "Proposed revisions ({pos} of {total}): {} (+{} / -{})",
+                            pending.rel_path, pending.diff.added, pending.diff.removed
+                        )
+                    } else {
+                        format!(
+                            "Proposed revision: {} (+{} / -{})",
+                            pending.rel_path, pending.diff.added, pending.diff.removed
+                        )
+                    }
+                } else if total > 1 {
                     format!(
                         "Proposed edits ({pos} of {total}): {} (+{} / -{})",
                         pending.rel_path, pending.diff.added, pending.diff.removed
@@ -2705,8 +2601,9 @@ impl JinraiApp {
                                     )
                                 })
                                 .when_some(
-                                    self.workspace.approval_return_doc
-                                        .as_ref()
+                                    (!is_prompt_rev)
+                                        .then(|| self.workspace.approval_return_doc.as_ref())
+                                        .flatten()
                                         .filter(|ret| ret.as_str() != pending.rel_path.as_str())
                                         .cloned(),
                                     |row, ret_rel| {
@@ -2739,7 +2636,11 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::X))
                                         .label("Reject")
-                                        .tooltip("Reject proposed workspace edit (Alt+N)")
+                                        .tooltip(if is_prompt_rev {
+                                            "Reject suggested prompt revision (Alt+N)"
+                                        } else {
+                                            "Reject proposed workspace edit (Alt+N)"
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(false, Some(window), cx);
                                         })),
@@ -2750,7 +2651,11 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
                                         .label("Approve")
-                                        .tooltip("Approve & write to disk (Alt+Y)")
+                                        .tooltip(if is_prompt_rev {
+                                            "Apply suggested revision to prompt (Alt+Y)"
+                                        } else {
+                                            "Approve & write to disk (Alt+Y)"
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(true, Some(window), cx);
                                         })),
@@ -2864,6 +2769,16 @@ impl JinraiApp {
                 } else if let Some(err_msg) = self.doc.active_table_error.as_ref()
                     && self.workspace.pending_approvals.is_empty()
                 {
+                    let active_rel = self.workspace.active_doc.as_deref();
+                    let has_backups = self
+                        .workspace
+                        .dir
+                        .as_ref()
+                        .zip(active_rel)
+                        .and_then(|(root, rel)| list_file_backups(root, rel).ok())
+                        .is_some_and(|v| !v.is_empty());
+                    let is_text_table = active_rel
+                        .is_some_and(|rel| !is_binary_workspace_path(std::path::Path::new(rel)));
                     div()
                         .id("jinrai-table-error")
                         .test_support()
@@ -2873,7 +2788,7 @@ impl JinraiApp {
                         .p_4()
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_3()
                         .child(
                             div()
                                 .text_base()
@@ -2887,6 +2802,57 @@ impl JinraiApp {
                                 .text_color(fg.opacity(0.85))
                                 .child(err_msg.clone()),
                         )
+                        .when(has_backups || is_text_table, |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(has_backups, |row| {
+                                        row.child(
+                                            Button::new("table-error-restore-btn")
+                                                .primary()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .icon(Icon::new(IconName::RotateCcw))
+                                                .label("Restore Last Backup")
+                                                .tooltip("Restore the latest intact snapshot from .jinrai-backups/ (/history undo)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.undo_last_doc_edit(Some(window), cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("table-error-history-btn")
+                                                .outline()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .label("Browse History…")
+                                                .tooltip("Inspect all snapshots in .jinrai-backups/ (/history)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_doc_history(Some(window), cx);
+                                                })),
+                                        )
+                                    })
+                                    .when(is_text_table, |row| {
+                                        row.child(
+                                            Button::new("table-error-ai-fix-btn")
+                                                .outline()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .icon(Icon::new(IconName::Wand))
+                                                .label("Ask AI to Fix Syntax")
+                                                .tooltip("Send the parser error to the active LLM to propose a repair")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.ask_ai_to_fix_active_doc_syntax(window, cx);
+                                                })),
+                                        )
+                                    }),
+                            )
+                        })
                         .into_any_element()
                 } else if self.doc.active_table.as_ref().is_some_and(|wb| {
                     self.workspace.pending_approvals.is_empty()
@@ -3696,7 +3662,7 @@ impl JinraiApp {
                     .child(
                         TextView::new(&self.doc.history_diff_state)
                             .selectable(true)
-                            .style(compact_markdown_table_style(doc_px, None)),
+                            .style(compact_markdown_table_style(doc_px, None, cx)),
                     ),
             )
     }

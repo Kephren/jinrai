@@ -1817,56 +1817,155 @@ pub fn build_table_context_for_llm(
             if cfg.has_header { "ON" } else { "OFF (auto keys: col_1, col_2, ...)" }
         ));
     }
+    let slices = parse_table_slice_requests(prompt, wb);
+
+    // Resolve exact addressed target(s) from canonical `::` addresses (`budget.xlsx::Projections.cell[B11]`,
+    // `Projections.col[revenue]`, `Projections.row[2]`) so the LLM receives ONLY the addressed
+    // sheet schema + exact live cell value(s) + compact neighborhood slice (never the whole workbook!).
+    let mut exact_target_lines: Vec<String> = Vec::new();
+    let mut addressed_sheet_idx: Option<usize> = None;
+    for addr in crate::dataspace::extract_dataspace_addresses(prompt) {
+        let tq = addr.to_table_query();
+        if tq.is_empty() {
+            continue;
+        }
+        if let Some(target) = parse_table_snippet_target(wb, active_sheet_idx, &tq) {
+            let s_idx = target.sheet_idx();
+            if addressed_sheet_idx.is_none() {
+                addressed_sheet_idx = Some(s_idx);
+            }
+            if let Some(sh) = wb.sheets.get(s_idx) {
+                match target {
+                    TableSnippetTarget::Cell {
+                        row_idx: Some(r),
+                        col_idx: c,
+                        ..
+                    } => {
+                        let excel_row = if sh.has_header { r + 2 } else { r + 1 };
+                        let coord = format!("{}{}", excel_col_letter(c), excel_row);
+                        let disp = sh
+                            .rows
+                            .get(r)
+                            .and_then(|row| row.get(c))
+                            .map(CellValue::display)
+                            .unwrap_or_else(|| "<empty>".to_string());
+                        let raw = sh.raw_cell_text(Some(r), c);
+                        let col_hdr = sh
+                            .columns
+                            .get(c)
+                            .map(|col| format!("{} / {}", col.header, col.key))
+                            .unwrap_or_else(|| excel_col_letter(c));
+                        exact_target_lines.push(format!(
+                            "- `{}!{coord}` (col `{col_hdr}`, data row {}): displayed=`{disp}`, raw=`{raw}`",
+                            sh.name,
+                            r + 1
+                        ));
+                    }
+                    TableSnippetTarget::Row { row_idx: r, .. } => {
+                        let excel_row = if sh.has_header { r + 2 } else { r + 1 };
+                        exact_target_lines.push(format!(
+                            "- `{}!row[{}]` (Excel row {excel_row})",
+                            sh.name,
+                            r + 1
+                        ));
+                    }
+                    TableSnippetTarget::Column { col_idx: c, .. } => {
+                        if let Some(col) = sh.columns.get(c) {
+                            exact_target_lines.push(format!(
+                                "- `{}!col[{}]` (Excel col `{}`, header `{}`)",
+                                sh.name, col.key, col.excel_col, col.header
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if addressed_sheet_idx.is_none()
+        && let Some(first_slice) = slices.first()
+        && let Some(sname) = first_slice.sheet.as_deref()
+    {
+        addressed_sheet_idx = wb.sheet_index_by_name(sname);
+    }
+    let effective_sheet_idx = addressed_sheet_idx.unwrap_or(active_sheet_idx);
+
     let sheet_summary: Vec<String> = wb
         .sheets
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let marker = if i == active_sheet_idx { " [active]" } else { "" };
-            format!("`{}` ({} rows × {} cols){marker}", s.name, s.rows.len(), s.columns.len())
+            let marker = if i == effective_sheet_idx {
+                " [target]"
+            } else {
+                ""
+            };
+            format!(
+                "`{}` ({} rows × {} cols){marker}",
+                s.name,
+                s.rows.len(),
+                s.columns.len()
+            )
         })
         .collect();
     ctx.push_str(&format!("- Sheets: {}\n", sheet_summary.join(", ")));
 
-    if let Some(sheet) = wb.active_sheet(active_sheet_idx) {
+    if let Some(sheet) = wb.active_sheet(effective_sheet_idx) {
         ctx.push_str(&format!(
-            "\n#### Columns in `{}` ({} data rows):\n",
+            "\n#### Columns in `{}` ({} data rows, Excel row 1 = header, row 2 = data row 1):\n",
             sheet.name,
             sheet.rows.len()
         ));
         for col in &sheet.columns {
-            ctx.push_str(&format!("- `{}` ({}): {}\n", col.excel_col, col.key, col.format_summary()));
+            ctx.push_str(&format!(
+                "- `{}` ({}): {}\n",
+                col.excel_col,
+                col.key,
+                col.format_summary()
+            ));
         }
 
-        if sheet.rows.len() <= max_inline_rows {
-            ctx.push_str(&format!("\n#### Full Data (`{}`):\n", sheet.name));
-            ctx.push_str(&render_slice_markdown(sheet, 1, sheet.rows.len(), None));
-        } else {
-            let head_n = 15.min(max_inline_rows.max(1)).min(sheet.rows.len());
-            ctx.push_str(&format!(
-                "\n#### Sample Preview (first {head_n} & tail of {} rows):\n",
-                sheet.rows.len()
-            ));
-            ctx.push_str(&render_slice_markdown(sheet, 1, head_n, None));
-            if sheet.rows.len() > head_n {
-                let tail_start = sheet.rows.len().saturating_sub(4).max(head_n + 1);
-                if tail_start > head_n + 1 {
-                    ctx.push_str("\n…\n");
+        // Only dump the full sheet preview when the user did NOT address a specific slice/cell!
+        // When addressed via `::` or A1 range, stay strictly slice-only to keep tokens minimal
+        // and prevent local LLMs from rewriting the entire workbook.
+        if slices.is_empty() {
+            if sheet.rows.len() <= max_inline_rows {
+                ctx.push_str(&format!("\n#### Full Data (`{}`):\n", sheet.name));
+                ctx.push_str(&render_slice_markdown(sheet, 1, sheet.rows.len(), None));
+            } else {
+                let head_n = 15.min(max_inline_rows.max(1)).min(sheet.rows.len());
+                ctx.push_str(&format!(
+                    "\n#### Sample Preview (first {head_n} & tail of {} rows):\n",
+                    sheet.rows.len()
+                ));
+                ctx.push_str(&render_slice_markdown(sheet, 1, head_n, None));
+                if sheet.rows.len() > head_n {
+                    let tail_start = sheet.rows.len().saturating_sub(4).max(head_n + 1);
+                    if tail_start > head_n + 1 {
+                        ctx.push_str("\n…\n");
+                    }
+                    ctx.push_str(&render_slice_markdown(sheet, tail_start, sheet.rows.len(), None));
                 }
-                ctx.push_str(&render_slice_markdown(sheet, tail_start, sheet.rows.len(), None));
             }
         }
     }
 
-    // Add any prompt-addressed slices (e.g. `Sheet2!A1:D20`, `rows 10..30`, or specific column keys)
-    let slices = parse_table_slice_requests(prompt, wb);
+    if !exact_target_lines.is_empty() {
+        ctx.push_str("\n#### Exact Addressed Target(s) (live on disk):\n");
+        for l in &exact_target_lines {
+            ctx.push_str(l);
+            ctx.push('\n');
+        }
+    }
+
+    // Add prompt-addressed slices (e.g. `Projections.cell[B11]`, `Sheet2!A1:D20`, `rows 10..30`, or column keys)
     for req in slices.into_iter().take(3) {
         let target_sheet = req
             .sheet
             .as_deref()
             .and_then(|n| wb.sheet_index_by_name(n))
             .and_then(|i| wb.sheets.get(i))
-            .or_else(|| wb.active_sheet(active_sheet_idx));
+            .or_else(|| wb.active_sheet(effective_sheet_idx));
         let Some(sheet) = target_sheet else {
             continue;
         };
@@ -1891,7 +1990,7 @@ pub fn build_table_context_for_llm(
         };
         if r_start <= r_end {
             ctx.push_str(&format!(
-                "\n#### Addressed Slice (`{}` rows {r_start}..{r_end}):\n",
+                "\n#### Addressed Slice (`{}` data rows {r_start}..{r_end}):\n",
                 sheet.name
             ));
             ctx.push_str(&render_slice_markdown(
@@ -1903,39 +2002,44 @@ pub fn build_table_context_for_llm(
         }
     }
 
+    let target_sheet_name = wb
+        .active_sheet(effective_sheet_idx)
+        .map(|s| s.name.as_str())
+        .unwrap_or("Sheet1");
+
     if write_armed && wb.kind.is_writable() {
         ctx.push_str("\n#### Editing Instructions:\n");
         if wb.kind == TableFileKind::Xlsx {
             ctx.push_str(&format!(
-                "To propose surgical edits to `{}` (shown as a diff for user approval), emit a fenced `jinrai-table` JSON block:\n\
-```jinrai-table path=\"{}\" sheet=\"{}\"\n\
+                "CRITICAL: `{}` is a binary Excel (.xlsx) workbook. NEVER emit `jinrai-file`, XML, or raw spreadsheet text—ONLY emit a fenced `jinrai-table` JSON patch block (shown as a diff for user approval):\n\
+```jinrai-table path=\"{}\" sheet=\"{target_sheet_name}\"\n\
 {{\"ops\": [\n\
-  {{\"op\": \"set_cell\", \"row\": 2, \"col\": \"col_2\", \"value\": 1500}},\n\
-  {{\"op\": \"set_formula\", \"cell\": \"D2\", \"formula\": \"=B2-C2\"}},\n\
-  {{\"op\": \"add_row\", \"values\": [\"Q5\", 24000, 11000, \"=B6-C6\"]}}\n\
+  {{\"op\": \"set_cell\", \"cell\": \"B8\", \"value\": 1500}}\n\
 ]}}\n\
 ```\n\
-Supported ops: `set_cell`, `set_formula`, `add_row`, `update_row`, `delete_row`, `add_column`, `rename_column`, `add_sheet`, `replace_sheet`. Row numbers are 1-based data rows (row 1 = first data row under header). You may reference columns by normalized lowercase key (`col_1`, `monthly_revenue`), Excel letter (`A`, `B`), or header name.\n",
-                wb.rel_path,
-                wb.rel_path,
-                wb.active_sheet(active_sheet_idx)
-                    .map(|s| s.name.as_str())
-                    .unwrap_or("Sheet1")
+Supported ops & exact JSON fields:\n\
+- `{{\"op\": \"set_cell\", \"cell\": \"B8\", \"value\": 1500}}` (or `\"row\": 7, \"col\": \"revenue\", \"value\": 1500`; Excel row 1 = header, row 2 = first data row)\n\
+- `{{\"op\": \"set_formula\", \"cell\": \"D2\", \"formula\": \"=B2-C2\"}}`\n\
+- `{{\"op\": \"rename_column\", \"col\": \"revenue\", \"new_header\": \"New Header\"}}`\n\
+- `{{\"op\": \"add_column\", \"header\": \"Tax\", \"default_value\": 0}}` (or `\"values\": [...]`)\n\
+- `{{\"op\": \"add_row\", \"values\": [\"Q5\", 24000, 11000, \"=B6-C6\"]}}`\n\
+- `{{\"op\": \"update_row\", \"row\": 2, \"fields\": {{\"revenue\": 50000}}}}` (or `\"values\": [...]`, 1-based data row)\n\
+- `{{\"op\": \"delete_row\", \"row\": 3}}`\n\
+- `{{\"op\": \"add_sheet\", \"name\": \"Summary\", \"headers\": [...], \"rows\": [[...]]}}`\n\
+- `{{\"op\": \"replace_sheet\", \"headers\": [...], \"rows\": [[...]]}}`\n\
+You may reference columns by normalized lowercase key (`col_1`, `revenue`), Excel letter (`A`, `B`), or header name.\n",
+                wb.rel_path, wb.rel_path
             ));
         } else {
             ctx.push_str(&format!(
-                "To edit `{}` (shown as a diff for user approval), either emit a surgical `jinrai-table` JSON block (`set_cell`, `add_row`, `update_row`, `delete_row`, `add_column`, `rename_column`) OR emit the complete updated file inside a `jinrai-file path=\"{}\"` block.\n",
+                "To edit `{}` (shown as a diff for user approval), either emit a surgical `jinrai-table` JSON block (`set_cell`, `set_formula`, `rename_column` with `col`+`new_header`, `add_row`, `update_row`, `delete_row`, `add_column`) OR emit the complete updated file inside a `jinrai-file path=\"{}\"` block.\n",
                 wb.rel_path, wb.rel_path
             ));
         }
     } else if wb.kind.is_writable() {
         ctx.push_str(&format!(
-            "\nIf the user asks to edit `{}`, never claim you edited it without emitting a ` ```jinrai-table path=\"{}\" sheet=\"{}\" ` JSON block (`ops`: `set_cell`, `set_formula`, `add_row`, `update_row`, `delete_row`, `add_column`, `rename_column`, `add_sheet`, `replace_sheet`) so Jinrai can show the Approval/Diff queue.\n",
-            wb.rel_path,
-            wb.rel_path,
-            wb.active_sheet(active_sheet_idx)
-                .map(|s| s.name.as_str())
-                .unwrap_or("Sheet1")
+            "\nIf the user asks to edit `{}`, NEVER emit `jinrai-file` or XML for `.xlsx`—emit ONLY a fenced `jinrai-table` JSON patch block like:\n```jinrai-table path=\"{}\" sheet=\"{target_sheet_name}\"\n{{\"ops\": [{{\"op\": \"set_cell\", \"cell\": \"B8\", \"value\": 1500}}]}}\n```\n",
+            wb.rel_path, wb.rel_path
         ));
     }
     ctx
@@ -1986,59 +2090,89 @@ fn render_slice_markdown(
     out
 }
 
-/// Surgical table edit operations emitted by Ollama inside ```` ```jinrai-table ... ```` blocks.
+/// Surgical table edit operations emitted by LLMs inside ```` ```jinrai-table ... ```` blocks.
+/// Includes resilient `serde(alias = ...)` op and field synonyms so natural LLM variations
+/// (e.g. `set_column_name` with `column`/`value` vs `rename_column` with `col`/`new_header`)
+/// execute cleanly on the first attempt without unnecessary repair round-trips.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TableEditOp {
+    #[serde(alias = "update_cell", alias = "edit_cell", alias = "change_cell", alias = "set_value")]
     SetCell {
-        #[serde(default)]
+        #[serde(default, alias = "coord", alias = "address", alias = "ref")]
         cell: Option<String>,
-        #[serde(default)]
+        #[serde(default, alias = "row_index")]
         row: Option<usize>,
-        #[serde(default)]
+        #[serde(default, alias = "column", alias = "column_name", alias = "col_key", alias = "header")]
         col: Option<String>,
+        #[serde(alias = "val", alias = "new_value")]
         value: serde_json::Value,
     },
+    #[serde(alias = "update_formula", alias = "formula")]
     SetFormula {
-        #[serde(default)]
+        #[serde(default, alias = "coord", alias = "address", alias = "ref")]
         cell: Option<String>,
-        #[serde(default)]
+        #[serde(default, alias = "row_index")]
         row: Option<usize>,
-        #[serde(default)]
+        #[serde(default, alias = "column", alias = "column_name", alias = "col_key")]
         col: Option<String>,
+        #[serde(alias = "value", alias = "expr", alias = "expression")]
         formula: String,
     },
+    #[serde(alias = "insert_row", alias = "append_row", alias = "new_row")]
     AddRow {
+        #[serde(alias = "row", alias = "cells", alias = "data")]
         values: Vec<serde_json::Value>,
     },
+    #[serde(alias = "edit_row", alias = "set_row", alias = "modify_row")]
     UpdateRow {
+        #[serde(alias = "row_index", alias = "index")]
         row: usize,
-        #[serde(default)]
+        #[serde(default, alias = "cells", alias = "data")]
         values: Option<Vec<serde_json::Value>>,
-        #[serde(default)]
+        #[serde(default, alias = "columns", alias = "cols", alias = "map")]
         fields: Option<HashMap<String, serde_json::Value>>,
     },
+    #[serde(alias = "remove_row", alias = "drop_row")]
     DeleteRow {
+        #[serde(alias = "row_index", alias = "index")]
         row: usize,
     },
+    #[serde(alias = "insert_column", alias = "append_column", alias = "new_column", alias = "add_col")]
     AddColumn {
+        #[serde(alias = "name", alias = "col", alias = "column", alias = "title", alias = "label")]
         header: String,
-        #[serde(default)]
+        #[serde(default, alias = "default", alias = "value")]
         default_value: Option<serde_json::Value>,
         #[serde(default)]
         values: Option<Vec<serde_json::Value>>,
     },
+    #[serde(
+        alias = "set_column_name",
+        alias = "rename_col",
+        alias = "update_column_name",
+        alias = "set_header",
+        alias = "rename_header",
+        alias = "update_header",
+        alias = "edit_column_name",
+        alias = "change_column_name"
+    )]
     RenameColumn {
+        #[serde(alias = "column", alias = "column_name", alias = "old_header", alias = "old_name", alias = "from", alias = "target", alias = "header")]
         col: String,
+        #[serde(alias = "value", alias = "name", alias = "new_name", alias = "to", alias = "title", alias = "label")]
         new_header: String,
     },
+    #[serde(alias = "create_sheet", alias = "new_sheet", alias = "insert_sheet")]
     AddSheet {
+        #[serde(alias = "sheet", alias = "sheet_name", alias = "title")]
         name: String,
         #[serde(default)]
         headers: Vec<String>,
         #[serde(default)]
         rows: Vec<Vec<serde_json::Value>>,
     },
+    #[serde(alias = "set_sheet", alias = "overwrite_sheet")]
     ReplaceSheet {
         #[serde(default)]
         headers: Option<Vec<String>>,
@@ -2061,6 +2195,9 @@ struct TablePatchPayload {
 }
 
 /// Extracts all ```` ```jinrai-table path="..." [sheet="..."] ```` blocks from an LLM reply.
+/// Also resiliently accepts a ```` ```json ```` block when the target is a writable table file
+/// AND the JSON payload strictly deserializes as a non-empty `TablePatchPayload` (`{"ops": [...]}`),
+/// so local LLMs that emit ```` ```json ```` instead of ```` ```jinrai-table ```` still patch cleanly.
 pub fn extract_table_patches(
     reply: &str,
     default_rel: Option<&str>,
@@ -2073,9 +2210,20 @@ pub fn extract_table_patches(
         .get_or_init(|| Regex::new(r#"sheet\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
 
     let mut out = Vec::new();
+    let mut fallback_json_patches = Vec::new();
     for (info, raw_body) in crate::workspace::scan_fenced_blocks(reply) {
-        let Some(meta) = info.trim().strip_prefix("jinrai-table") else {
+        let info_trimmed = info.trim();
+        let info_low = info_trimmed.to_ascii_lowercase();
+        let is_explicit_table = info_low.starts_with("jinrai-table") || info_low.starts_with("jinrai_table");
+        let is_json_fallback = !is_explicit_table
+            && (info_low == "json" || info_low.starts_with("json "));
+        if !is_explicit_table && !is_json_fallback {
             continue;
+        }
+        let meta = if is_explicit_table {
+            &info_trimmed["jinrai-table".len().min(info_trimmed.len())..]
+        } else {
+            &info_trimmed["json".len().min(info_trimmed.len())..]
         };
         let body = raw_body.trim();
         let rel_path = path_re
@@ -2090,23 +2238,37 @@ pub fn extract_table_patches(
             .captures(meta)
             .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
             .map(|m| m.as_str().trim().to_string());
-        if let Ok(payload) = serde_json::from_str::<TablePatchPayload>(body) {
-            if !payload.ops.is_empty() {
+        if is_explicit_table {
+            if let Ok(payload) = serde_json::from_str::<TablePatchPayload>(body) {
+                if !payload.ops.is_empty() {
+                    out.push(ProposedTablePatch {
+                        rel_path,
+                        sheet: meta_sheet.or(payload.sheet),
+                        ops: payload.ops,
+                    });
+                }
+            } else if let Ok(ops) = serde_json::from_str::<Vec<TableEditOp>>(body)
+                && !ops.is_empty()
+            {
                 out.push(ProposedTablePatch {
                     rel_path,
-                    sheet: meta_sheet.or(payload.sheet),
-                    ops: payload.ops,
+                    sheet: meta_sheet,
+                    ops,
                 });
             }
-        } else if let Ok(ops) = serde_json::from_str::<Vec<TableEditOp>>(body)
-            && !ops.is_empty()
+        } else if TableFileKind::from_path(Path::new(&rel_path)).is_some_and(|k| k.is_writable())
+            && let Ok(payload) = serde_json::from_str::<TablePatchPayload>(body)
+            && !payload.ops.is_empty()
         {
-            out.push(ProposedTablePatch {
+            fallback_json_patches.push(ProposedTablePatch {
                 rel_path,
-                sheet: meta_sheet,
-                ops,
+                sheet: meta_sheet.or(payload.sheet),
+                ops: payload.ops,
             });
         }
+    }
+    if out.is_empty() {
+        out = fallback_json_patches;
     }
     out
 }
@@ -2269,10 +2431,30 @@ pub fn apply_table_patch(
                 value,
             } => {
                 let sheet = &mut updated.sheets[active_idx];
-                let (r_idx, c_idx) = resolve_row_col_target(sheet, cell.as_deref(), *row, col.as_deref())?;
-                ensure_sheet_cell_bounds(sheet, r_idx, c_idx);
-                sheet.rows[r_idx][c_idx] = json_to_cell(value);
-                sheet.recompute_profiles(None, c_idx + 1);
+                // If the sheet has a header row and the caller explicitly addressed Excel row 1
+                // (e.g. `{"op": "set_cell", "cell": "B1", "value": "Revenew"}`), rename that
+                // column header cleanly instead of silently overwriting data row 0 (`B2`)!
+                if sheet.has_header
+                    && let Some(coord) = cell.as_deref()
+                    && let Some((1, c_idx)) = parse_a1_cell(coord)
+                {
+                    let mut headers: Vec<String> =
+                        sheet.columns.iter().map(|c| c.header.clone()).collect();
+                    if headers.len() <= c_idx {
+                        for i in headers.len()..=c_idx {
+                            headers.push(format!("col_{}", i + 1));
+                        }
+                    }
+                    headers[c_idx] = json_to_cell(value).display();
+                    let n = headers.len();
+                    sheet.recompute_profiles(Some(headers), n);
+                } else {
+                    let (r_idx, c_idx) =
+                        resolve_row_col_target(sheet, cell.as_deref(), *row, col.as_deref())?;
+                    ensure_sheet_cell_bounds(sheet, r_idx, c_idx);
+                    sheet.rows[r_idx][c_idx] = json_to_cell(value);
+                    sheet.recompute_profiles(None, c_idx + 1);
+                }
             }
             TableEditOp::SetFormula {
                 cell,
@@ -2367,6 +2549,7 @@ pub fn apply_table_patch(
                 let sheet = &mut updated.sheets[active_idx];
                 let c_idx = sheet
                     .resolve_column_index(col)
+                    .or_else(|| parse_excel_col_letter(col))
                     .ok_or_else(|| anyhow!("unknown column '{col}'"))?;
                 let mut headers: Vec<String> =
                     sheet.columns.iter().map(|c| c.header.clone()).collect();
@@ -4927,5 +5110,63 @@ mod tests {
         let stats = compute_column_stats_for_rows(&wb.sheets[0], 2, &rows).unwrap();
         assert_eq!(stats.sum, Some(2000.0));
         assert_eq!(stats.avg, Some(1000.0));
+    }
+
+    #[test]
+    fn extract_table_patches_accepts_json_fence_fallback_for_writable_tables_and_ignores_unrelated_json() {
+        let json_reply = "Updated B6:\n```json\n{\"sheet\": \"Projections\", \"ops\": [{\"op\": \"set_cell\", \"cell\": \"B6\", \"value\": 69502}]}\n```";
+        let patches = extract_table_patches(json_reply, Some("business_plan_budget.xlsx"));
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].rel_path, "business_plan_budget.xlsx");
+        assert_eq!(patches[0].sheet.as_deref(), Some("Projections"));
+        assert_eq!(patches[0].ops.len(), 1);
+
+        // Unrelated JSON object must NEVER be treated as a table patch
+        let unrelated = "```json\n{\"name\": \"Jinrai\", \"version\": 1}\n```";
+        assert!(extract_table_patches(unrelated, Some("business_plan_budget.xlsx")).is_empty());
+
+        // Non-table target must NEVER treat bare ```json as a table patch
+        assert!(extract_table_patches(json_reply, Some("config.json")).is_empty());
+    }
+
+    #[test]
+    fn table_patch_handles_llm_op_aliases_and_header_cell_b1_rename() {
+        let sheet = TableSheet::from_raw_rows(
+            "Projections".into(),
+            vec![
+                vec![CellValue::Text("Month".into()), CellValue::Text("Revenue".into())],
+                vec![CellValue::Text("2026-01".into()), CellValue::Number(42000.0)],
+            ],
+            true,
+        );
+        let wb = LoadedWorkbook {
+            rel_path: "business_plan_budget.xlsx".into(),
+            kind: TableFileKind::Xlsx,
+            delimited: None,
+            sheets: vec![sheet],
+            total_bytes: 0,
+            parse_ms: 0.0,
+        };
+
+        // 1. Real Qwen3.6 synonym op: `set_column_name` with `column` + `value`
+        let alias_reply = "```jinrai-table path=\"business_plan_budget.xlsx\" sheet=\"Projections\"\n{\"ops\": [{\"op\": \"set_column_name\", \"column\": \"revenue\", \"value\": \"Revenew\"}]}\n```";
+        let patches = extract_table_patches(alias_reply, Some("business_plan_budget.xlsx"));
+        assert_eq!(patches.len(), 1);
+        let (updated, diff) = apply_table_patch(&wb, &patches[0]).unwrap();
+        assert_eq!(updated.sheets[0].columns[1].header, "Revenew");
+        assert_eq!(updated.sheets[0].rows[0][1].display(), "42000");
+        assert!(diff.unified.contains("Revenew"));
+
+        // 2. Excel row-1 header cell (`set_cell` on `B1`) renames header without clobbering B2!
+        let b1_reply = "```jinrai-table path=\"business_plan_budget.xlsx\" sheet=\"Projections\"\n{\"ops\": [{\"op\": \"update_cell\", \"cell\": \"B1\", \"value\": \"Gross Revenue\"}]}\n```";
+        let b1_patches = extract_table_patches(b1_reply, Some("business_plan_budget.xlsx"));
+        assert_eq!(b1_patches.len(), 1);
+        let (updated_b1, _) = apply_table_patch(&wb, &b1_patches[0]).unwrap();
+        assert_eq!(updated_b1.sheets[0].columns[1].header, "Gross Revenue");
+        assert_eq!(
+            updated_b1.sheets[0].rows[0][1].display(),
+            "42000",
+            "set_cell on B1 must rename header, never overwrite data row B2!"
+        );
     }
 }

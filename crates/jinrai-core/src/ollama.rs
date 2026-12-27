@@ -25,6 +25,39 @@ pub struct OllamaModelInfo {
     /// True when the model is hosted remotely/online-only (external cloud provider OR Ollama Cloud `*:cloud`/`*-cloud`/`remote_host`).
     #[serde(default)]
     pub is_cloud: bool,
+    /// Authoritative thinking/reasoning support reported by server metadata (e.g. Ollama `/api/show`
+    /// `capabilities`, OpenRouter `supported_parameters`, or llama-server `/props`), when known.
+    #[serde(default)]
+    pub supports_thinking: Option<bool>,
+}
+
+/// Parses Ollama `POST /api/show` JSON to determine whether a model supports thinking traces.
+/// Prefers the native `capabilities` array (Ollama 0.9+), falling back to inspecting `template`.
+pub fn parse_ollama_show_thinking(val: &serde_json::Value) -> Option<bool> {
+    if let Some(caps) = val.get("capabilities").and_then(|c| c.as_array()) {
+        let has_thinking = caps.iter().any(|item| {
+            item.as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("thinking"))
+        });
+        return Some(has_thinking);
+    }
+    if let Some(tpl) = val.get("template").and_then(|t| t.as_str()) {
+        let trimmed = tpl.trim();
+        if !trimmed.is_empty() {
+            let low = trimmed.to_ascii_lowercase();
+            let has_thinking = trimmed.contains(".Thinking")
+                || low.contains("<think>")
+                || low.contains("<|thought|>")
+                || low.contains("enable_thinking");
+            return Some(has_thinking);
+        }
+    }
+    None
+}
+
+fn is_ollama_unsupported_thinking_error(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST
+        && body.to_ascii_lowercase().contains("does not support thinking")
 }
 
 /// Returns `true` when an Ollama model routes traffic to an online/cloud host rather than running
@@ -225,6 +258,7 @@ impl OllamaClient {
                         .as_ref()
                         .and_then(|d| d.quantization_level.clone()),
                     is_cloud,
+                    supports_thinking: None,
                 }
             })
             .collect();
@@ -277,6 +311,27 @@ impl OllamaClient {
             .collect())
     }
 
+    /// Queries `POST /api/show` (metadata-only, zero VRAM load) to detect whether `model`
+    /// natively supports thinking traces.
+    pub async fn probe_model_thinking(&self, model: &str) -> Result<Option<bool>> {
+        let m = model.trim();
+        if m.is_empty() {
+            return Ok(None);
+        }
+        let url = format!("{}/api/show", self.base_url);
+        let resp = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(4))
+            .json(&serde_json::json!({ "model": m }))
+            .send()
+            .await
+            .with_context(|| format!("failed to query {url} for '{m}'"))?
+            .error_for_status()?;
+        let val: serde_json::Value = resp.json().await.context("invalid /api/show JSON")?;
+        Ok(parse_ollama_show_thinking(&val))
+    }
+
     pub async fn chat_once(
         &self,
         model: &str,
@@ -286,25 +341,46 @@ impl OllamaClient {
     ) -> Result<String> {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
-        let payload = ChatRequest {
-            model,
-            messages,
-            stream: false,
-            think,
-            options: opt_ref,
-        };
-        let resp = self
+        let mut resp = self
             .http
             .post(&url)
             .timeout(Duration::from_secs(120))
-            .json(&payload)
+            .json(&ChatRequest {
+                model,
+                messages,
+                stream: false,
+                think,
+                options: opt_ref,
+            })
             .send()
             .await
             .with_context(|| format!("failed to POST {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("Ollama HTTP {status}: {}", body.trim()));
+            if think.is_some() && is_ollama_unsupported_thinking_error(status, &body) {
+                resp = self
+                    .http
+                    .post(&url)
+                    .timeout(Duration::from_secs(120))
+                    .json(&ChatRequest {
+                        model,
+                        messages,
+                        stream: false,
+                        think: None,
+                        options: opt_ref,
+                    })
+                    .send()
+                    .await
+                    .with_context(|| format!("failed to POST {url}"))?;
+                if !resp.status().is_success() {
+                    let s2 = resp.status();
+                    let b2 = resp.text().await.unwrap_or_default();
+                    return Err(anyhow!("Ollama HTTP {s2}: {}", b2.trim()));
+                }
+            } else {
+                return Err(anyhow!("Ollama HTTP {status}: {}", body.trim()));
+            }
         }
         let chunk: RawStreamChunk = resp.json().await.context("invalid /api/chat JSON")?;
         if let Some(err) = chunk.error {
@@ -324,17 +400,16 @@ impl OllamaClient {
     ) -> Result<()> {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
-        let payload = ChatRequest {
-            model,
-            messages,
-            stream: true,
-            think,
-            options: opt_ref,
-        };
-        let resp = self
+        let mut resp = self
             .http
             .post(&url)
-            .json(&payload)
+            .json(&ChatRequest {
+                model,
+                messages,
+                stream: true,
+                think,
+                options: opt_ref,
+            })
             .send()
             .await
             .with_context(|| format!("failed to POST {url}"))?;
@@ -342,9 +417,32 @@ impl OllamaClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            let msg = format!("Ollama HTTP {status}: {}", body.trim());
-            let _ = tx.send(StreamDelta::Error(msg.clone()));
-            return Err(anyhow!(msg));
+            if think.is_some() && is_ollama_unsupported_thinking_error(status, &body) {
+                resp = self
+                    .http
+                    .post(&url)
+                    .json(&ChatRequest {
+                        model,
+                        messages,
+                        stream: true,
+                        think: None,
+                        options: opt_ref,
+                    })
+                    .send()
+                    .await
+                    .with_context(|| format!("failed to POST {url}"))?;
+                if !resp.status().is_success() {
+                    let s2 = resp.status();
+                    let b2 = resp.text().await.unwrap_or_default();
+                    let msg = format!("Ollama HTTP {s2}: {}", b2.trim());
+                    let _ = tx.send(StreamDelta::Error(msg.clone()));
+                    return Err(anyhow!(msg));
+                }
+            } else {
+                let msg = format!("Ollama HTTP {status}: {}", body.trim());
+                let _ = tx.send(StreamDelta::Error(msg.clone()));
+                return Err(anyhow!(msg));
+            }
         }
 
         let mut stream = resp.bytes_stream();

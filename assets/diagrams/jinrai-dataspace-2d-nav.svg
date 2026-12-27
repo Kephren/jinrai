@@ -119,24 +119,24 @@
     <!-- 5 Action rows -->
     <g transform="translate(16, 54)">
       <rect width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
-      <text x="14" y="23" class="monoEmerald">Alt + Shift + G</text>
-      <text x="172" y="23" class="body">Insert focused node's canonical path at cursor in Prompt without overwriting draft.</text>
+      <text x="14" y="23" class="monoEmerald">Alt+. / Alt+Shift+.</text>
+      <text x="184" y="23" class="body">Drop focused node's canonical path at cursor without overwriting draft.</text>
 
       <rect y="44" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
       <text x="14" y="67" class="monoCyan">/go &lt;address&gt;</text>
-      <text x="172" y="67" class="body">Jump Column 2 straight to any file, sheet, key, tag, page, or slide.</text>
+      <text x="184" y="67" class="body">Jump Document straight to any file, sheet, key, tag, page, or slide.</text>
 
       <rect y="88" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
-      <text x="14" y="111" class="monoAmber">/yank &lt;address&gt;</text>
-      <text x="172" y="111" class="body">Jump AND pluck that node/row/section directly into Prompt Editor (`Ctrl+Enter` commits).</text>
+      <text x="14" y="111" class="monoAmber">Alt+Shift+E / /yank</text>
+      <text x="184" y="111" class="body">Jump AND yank that node/row/section into Prompt (`Ctrl+Enter` commits).</text>
 
       <rect y="132" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
-      <text x="14" y="155" class="monoViolet">Alt + E</text>
-      <text x="172" y="155" class="body">Open Prompt File Editor (Markdown/Code) or Interactive Table Grid (CSV/Excel + formulas).</text>
+      <text x="14" y="155" class="monoViolet">Alt+E • Alt+[/]</text>
+      <text x="184" y="155" class="body">Edit full file/table grid in Prompt • Cycle Workspace docs with `Alt+[/]`.</text>
 
       <rect y="176" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
-      <text x="14" y="199" class="monoEmerald">Ctrl + I</text>
-      <text x="172" y="199" class="body">Ask AI or edit File B while editing File A — unsaved draft stays safe in `DraftStash`!</text>
+      <text x="14" y="199" class="monoEmerald">Alt + I (⌘⌥I)</text>
+      <text x="184" y="199" class="body">Ask AI or edit File B while editing File A — unsaved draft stays in `DraftStash`!</text>
     </g>
   </g>
 
@@ -200,13 +200,13 @@
   <g transform="translate(500, 592)" filter="url(#shadow)">
     <rect width="440" height="156" rx="12" fill="#0f172a" stroke="#475569" stroke-width="1.3"/>
     <rect width="440" height="32" rx="12" fill="url(#violetGrad)"/>
-    <text x="14" y="21" class="h3">PDF &amp; HTML Readers (`.pdf`, `.html`)</text>
+    <text x="14" y="21" class="h3">Word, ODT, PDF &amp; HTML Readers</text>
     <text x="426" y="21" text-anchor="end" class="badge" fill="#94a3b8">READ-ONLY</text>
-    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Prev / Next page (`p.1..N`) or section</text>
-    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Document ↔ Page / Heading section</text>
+    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Prev / Next page (`p.1..N`) or heading</text>
+    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Document ↔ Page / Section + comments</text>
     <rect x="14" y="92" width="412" height="28" rx="6" fill="#1e293b"/>
-    <text x="24" y="110" class="monoViolet">annual_report.pdf::page[3]</text>
-    <text x="14" y="140" class="muted">Image/Text flip (`Ctrl+Shift+M`) + page-budgeted LLM slicing.</text>
+    <text x="24" y="110" class="monoViolet">annual_report.pdf::page[3] • brief.docx::section[goals]</text>
+    <text x="14" y="140" class="muted">Rich/Raw (`Ctrl+Shift+R`), Edit as `.md` copy, `/export docx`.</text>
   </g>
 
   <!-- Card 6: Slide Decks -->

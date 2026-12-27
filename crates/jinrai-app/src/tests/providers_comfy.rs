@@ -297,6 +297,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
         assert!(!app_entity.read(cx).llm.busy);
 
         app_entity.update(cx, |app, cx| {
+            app.comfy.diffusion_enabled = false;
             app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/render 2mp", window, cx));
             app.send_prompt(window, cx);
@@ -407,6 +408,7 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
 
         // 1. Edit Entry #1 (raw-text ComfyUI entry): recognized as ComfyUI, blocked when Diffusion is OFF
         app_entity.update(cx, |app, cx| {
+            app.comfy.diffusion_enabled = false;
             app.start_edit_turn_by_id(&u1.id, window, cx);
         });
         assert!(app_entity.read(cx).status_text.contains("ComfyUI Entry #1"));
@@ -897,7 +899,8 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.render_frame(cx);
         assert!(!app_entity.read(cx).config.providers.global_online);
         assert!(app_entity.read(cx).llm.online_enabled);
-        assert!(window.find("provider-locked-badge").visible());
+        assert!(window.try_find("provider-locked-badge").is_none());
+        assert!(window.find("provider-select-online-icon").visible());
     })
     .unwrap();
 
@@ -3247,6 +3250,39 @@ fn phase27_active_prompt_context_folding_negative_prompt_matrix_yank_and_alt_pre
                 Some("draft prompt number 1 with moody lantern glow")
             );
 
+            // Persistence gate: hallucinated DALL-E JSON unwraps cleanly, while arbitrary raw JSON
+            // NEVER overwrites a valid Active Image Prompt!
+            app_entity.update(cx, |app, cx| {
+                app.set_active_comfy_prompt(
+                    Some(r#"{"action":"dalle.text2im","action_input":"{\"prompt\":\"pixel art chicken soaring\"}"}"#.to_string()),
+                    ActivePromptSource::Llm,
+                    cx,
+                );
+            });
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt.as_deref(),
+                Some("pixel art chicken soaring")
+            );
+            app_entity.update(cx, |app, cx| {
+                app.set_active_comfy_prompt(
+                    Some(r#"{"unrelated":"json"}"#.to_string()),
+                    ActivePromptSource::Llm,
+                    cx,
+                );
+            });
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt.as_deref(),
+                Some("pixel art chicken soaring")
+            );
+            // Restore draft #1 before continuing negative-prompt checks
+            app_entity.update(cx, |app, cx| {
+                app.set_active_comfy_prompt(
+                    Some("draft prompt number 1 with moody lantern glow".to_string()),
+                    ActivePromptSource::Llm,
+                    cx,
+                );
+            });
+
             // 3. Dual-layer Negative Prompt (N3): Workflow baseline + Session override + unsupported banner!
             window.click("model-bar-mode-btn", cx);
             window.render_frame(cx);
@@ -3556,6 +3592,7 @@ fn online_only_models_gray_out_when_offline_show_globe_and_unlock_online(
                     parameter_size: Some("26B".into()),
                     quantization_level: Some("Q4_K_M".into()),
                     is_cloud: false,
+                    supports_thinking: None,
                 },
                 OllamaModelInfo {
                     name: "qwen3-coder:480b-cloud".into(),
@@ -3563,6 +3600,7 @@ fn online_only_models_gray_out_when_offline_show_globe_and_unlock_online(
                     parameter_size: Some("480B".into()),
                     quantization_level: None,
                     is_cloud: true,
+                    supports_thinking: None,
                 },
             ];
             app.llm.selected_model = "gemma4:26b".to_string();
@@ -3609,14 +3647,14 @@ fn online_only_models_gray_out_when_offline_show_globe_and_unlock_online(
         assert!(window.find("model-select-online-icon").visible());
         assert!(window.try_find("provider-locked-badge").is_none());
 
-        // Flip Global Online OFF while cloud model is selected -> trigger shows Globe + grayed label + Online OFF badge!
+        // Flip Global Online OFF while cloud model is selected -> trigger shows Globe + grayed label (no orange Online OFF pill!)
         app_entity.update(cx, |app, cx| {
             app.config.providers.global_online = false;
             cx.notify();
         });
         window.render_frame(cx);
         assert!(window.find("model-select-online-icon").visible());
-        assert!(window.find("provider-locked-badge").visible());
+        assert!(window.try_find("provider-locked-badge").is_none());
     })
     .unwrap();
 
@@ -4814,6 +4852,525 @@ fn phase28b_foldable_timeline_strip_granular_queue_and_fork_branching(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[gpui_kit::test]
+fn phase29b_frictionless_setup_human_auth_key_mismatch_and_preflight(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase29b-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.providers.global_online = false;
+    cfg.providers.llm.push(LlmProviderConfig::preset_openai());
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _ = store
+        .create_session("FreshUser", DEFAULT_OLLAMA_URL, "")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.llm.models.clear();
+            app.llm.selected_model.clear();
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Calm first-run setup card appears when session is empty and no models are connected
+        assert!(window.find("jinrai-empty-setup-card").visible());
+        assert!(window.find("welcome-open-providers-btn").visible());
+
+        // Clicking Configure Providers opens the modal cleanly
+        window.click("welcome-open-providers-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.modal_open);
+
+        // 2. Load OpenAI preset: Protocol & Base URL stay collapsed behind Advanced toggle
+        app_entity.update(cx, |app, cx| {
+            app.load_provider_into_editor("openai", window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("provider-advanced-toggle").visible());
+        assert!(window.try_find("provider-url-input").is_none());
+
+        // Clicking Advanced expands Base URL & Name cleanly
+        window.click("provider-advanced-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.find("provider-url-input").visible());
+
+        // 3. Pasting an Anthropic key into OpenAI surfaces mismatch banner + 1-click Move button
+        app_entity.update(cx, |app, cx| {
+            app.llm.provider_key_input.update(cx, |inp, cx| {
+                inp.set_value("  \"sk-ant-api03-phase29b-test\"  ".to_string(), window, cx);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("provider-key-mismatch-banner").visible());
+        window.click("provider-key-mismatch-switch", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.provider_edit_id, "anthropic");
+        assert_eq!(
+            app_entity.read(cx).llm.secrets.raw_llm_key("anthropic"),
+            "sk-ant-api03-phase29b-test"
+        );
+        assert!(window.try_find("provider-key-mismatch-banner").is_none());
+
+        // 4. Testing Anthropic while Global Online is OFF shows 4-step Preflight Card + inline Unlock button
+        window.click("provider-test-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    for _ in 0..80 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        if cx.read(|cx| app_entity.read(cx).llm.provider_preflight.is_some()) {
+            break;
+        }
+    }
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("provider-preflight-card").visible());
+        assert!(window.find("provider-unlock-and-test-btn").visible());
+        assert!(
+            app_entity
+                .read(cx)
+                .llm
+                .provider_preflight
+                .as_ref()
+                .unwrap()
+                .needs_online_unlock
+        );
+
+        // 5. Deleting a provider via the top-row red Delete button opens a confirmation popup first;
+        // Cancel / Esc keeps the provider & Providers modal open; Confirm permanently removes it!
+        assert!(window.find("provider-delete-btn").visible());
+        let count_before_del = app_entity.read(cx).config.providers.llm.len();
+        window.click("provider-delete-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-del-provider-panel").visible());
+        assert_eq!(
+            app_entity.read(cx).config.providers.llm.len(),
+            count_before_del,
+            "Provider must NOT be deleted before confirmation"
+        );
+        // Esc dismisses ONLY the confirmation popup, leaving Providers modal open and provider intact
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-del-provider-panel").is_none());
+        assert!(app_entity.read(cx).comfy.modal_open);
+        assert_eq!(app_entity.read(cx).config.providers.llm.len(), count_before_del);
+
+        // Open again and click Cancel -> same safety invariant
+        window.click("provider-delete-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-del-provider-panel").visible());
+        window.click("del-provider-cancel", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-del-provider-panel").is_none());
+        assert_eq!(app_entity.read(cx).config.providers.llm.len(), count_before_del);
+
+        // Open a third time and click red Delete confirm -> removes provider cleanly
+        window.click("provider-delete-btn", cx);
+        window.render_frame(cx);
+        window.click("del-provider-confirm", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-del-provider-panel").is_none());
+        assert!(app_entity.read(cx).comfy.modal_open);
+        assert_eq!(
+            app_entity.read(cx).config.providers.llm.len(),
+            count_before_del - 1
+        );
+
+        // 6. Switching to ComfyUI tab exposes 1-click Import JSON & Open Folder controls
+        window.click("providers-tab-comfy", cx);
+        window.render_frame(cx);
+        assert!(window.find("comfy-wf-import-btn").visible());
+        assert!(window.find("comfy-wf-open-folder-btn").visible());
+        assert!(window.find("comfy-out-open-btn").visible());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase30b_providers_reorder_default_local_presets_host_chips_and_discovery(
+    cx: &mut TestAppContext,
+) {
+    cx.background_executor.allow_parking();
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-smart-providers-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let _sess = store
+        .create_session("SmartProviders", "http://127.0.0.1:11434", "")
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity_opt: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity_opt = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity_opt.unwrap();
+
+    let alt_a = if cfg!(target_os = "macos") {
+        "cmd-alt-a"
+    } else {
+        "alt-a"
+    };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Open Providers via Alt+A
+        window.press(alt_a, cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.modal_open);
+        assert!(window.find("provider-discovery-card").visible());
+
+        // Seed deterministic subnet & add two local presets (`llama-server`, `lmstudio`)
+        app_entity.update(cx, |app, cx| {
+            app.stop_provider_discovery(cx);
+            app.llm.local_subnet =
+                LocalSubnetInfo::from_ipv4(std::net::Ipv4Addr::new(192, 168, 77, 12));
+            app.add_provider_preset(LlmProviderConfig::preset_llama_server(), window, cx);
+            app.add_provider_preset(LlmProviderConfig::preset_lmstudio(), window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).config.providers.llm.len(), 3);
+        assert_eq!(app_entity.read(cx).config.providers.llm[2].id, "lmstudio");
+        assert_eq!(
+            app_entity.read(cx).config.providers.llm[1].base_url,
+            "http://127.0.0.1:8080/v1"
+        );
+        assert_eq!(
+            app_entity.read(cx).config.providers.llm[2].base_url,
+            "http://127.0.0.1:1234/v1"
+        );
+
+        // 2. Click real Move Up (`↑`) twice to promote `lmstudio` to #1, then Move Down (`↓`) once
+        window.click("provider-move-up-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).config.providers.llm[1].id, "lmstudio");
+        window.click("provider-move-up-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).config.providers.llm[0].id, "lmstudio");
+        window.click("provider-move-down-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).config.providers.llm[1].id, "lmstudio");
+
+        // 3. Click real Default (`★`) button -> sets default_llm_id to `lmstudio`
+        window.click("provider-default-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).config.providers.default_llm_id,
+            "lmstudio"
+        );
+
+        // 4. Click quick LAN subnet chip & localhost chip -> preserves `:1234/v1`!
+        assert!(window.find("provider-host-lan-btn").visible());
+        window.click("provider-host-lan-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.provider_url_input.read(cx).value().as_str(),
+            "http://192.168.77.:1234/v1"
+        );
+        window.click("provider-host-local-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.provider_url_input.read(cx).value().as_str(),
+            "http://127.0.0.1:1234/v1"
+        );
+
+        // 5. Discovery result row -> 1-click `+ Add` adds discovered LAN server cleanly
+        app_entity.update(cx, |app, cx| {
+            app.llm.discovery_kind = DiscoveryTargetKind::Llm;
+            app.llm.discovery_busy = false;
+            app.llm.discovery_results = vec![DiscoveredServer {
+                kind: DiscoveryTargetKind::Llm,
+                server_kind: "Ollama".to_string(),
+                protocol: LlmProtocol::Ollama,
+                base_url: "http://192.168.77.50:11434".to_string(),
+                host: "192.168.77.50".to_string(),
+                port: 11434,
+                is_localhost: false,
+                model_count: Some(4),
+                sample_model: Some("gemma4:e4b".to_string()),
+                detail: "4 models • gemma4:e4b".to_string(),
+            }];
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("provider-disc-add-0").visible());
+        window.click("provider-disc-add-0", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .config
+                .providers
+                .llm
+                .iter()
+                .any(|p| p.base_url == "http://192.168.77.50:11434" && p.protocol == LlmProtocol::Ollama),
+            "1-click Add on discovered LAN Ollama must create provider profile"
+        );
+
+        // 6. Switch to ComfyUI tab -> add LAN server, reorder (`↑`), pin Default (`★`), check discovery card
+        window.click("providers-tab-comfy", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.stop_provider_discovery(cx);
+            let mut lan = ComfyProviderConfig::preset_local("http://192.168.77.50:8188");
+            lan.id = "comfy-lan".to_string();
+            lan.name = "ComfyUI LAN".to_string();
+            app.add_comfy_preset(lan, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("comfy-discovery-card").visible());
+        assert!(window.find("comfy-host-lan-btn").visible());
+        window.click("comfy-move-up-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).config.providers.comfy[0].id, "comfy-lan");
+        window.click("comfy-default-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).config.providers.default_comfy_id,
+            "comfy-lan"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn thinking_auto_toggles_by_model_capability_and_saves_session_pref(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_thinking_caps_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Main", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+    let s2 = store
+        .create_session("Other", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt,
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.llm.models = vec![
+                OllamaModelInfo {
+                    name: "gemma4:26b".into(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                    is_cloud: false,
+                    supports_thinking: None,
+                },
+                OllamaModelInfo {
+                    name: "llama3.2:latest".into(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                    is_cloud: false,
+                    supports_thinking: None,
+                },
+                OllamaModelInfo {
+                    name: "custom-writer:latest".into(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                    is_cloud: false,
+                    supports_thinking: Some(false),
+                },
+            ];
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Select session s1 explicitly so we test deterministic persistence
+        app_entity.update(cx, |app, cx| app.select_session(s1.id.clone(), window, cx));
+        window.render_frame(cx);
+
+        // 1. Starts on thinking-capable model (`gemma4:26b`) -> Thinking ON
+        assert_eq!(app_entity.read(cx).llm.selected_model, "gemma4:26b");
+        assert!(app_entity.read(cx).llm.thinking_enabled);
+        assert!(app_entity.read(cx).llm.session_thinking_pref);
+
+        // 2. Pick non-thinking model (`llama3.2:latest`) via real Model picker -> auto-turns OFF
+        //    without clobbering saved session preference!
+        window.click("model-select", cx);
+        window.render_frame(cx);
+        window.click("picker-hit-1", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.selected_model, "llama3.2:latest");
+        assert!(
+            !app_entity.read(cx).llm.thinking_enabled,
+            "Selecting non-thinking model must auto-disable Thinking"
+        );
+        assert!(
+            app_entity.read(cx).llm.session_thinking_pref,
+            "Auto-disabling for non-thinking model must NOT overwrite saved session pref"
+        );
+
+        // Negative invariant: pressing Ctrl+Shift+T on non-thinking model cannot force it ON
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-t"
+            } else {
+                "ctrl-shift-t"
+            },
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).llm.thinking_enabled);
+
+        // Also test catalog/probed `supports_thinking: Some(false)` on custom model name
+        window.click("model-select", cx);
+        window.render_frame(cx);
+        window.click("picker-hit-2", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.selected_model, "custom-writer:latest");
+        assert!(!app_entity.read(cx).llm.thinking_enabled);
+
+        // 3. Switch back to `gemma4:26b` -> Thinking automatically turns back ON!
+        window.click("model-select", cx);
+        window.render_frame(cx);
+        window.click("picker-hit-0", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.selected_model, "gemma4:26b");
+        assert!(
+            app_entity.read(cx).llm.thinking_enabled,
+            "Switching back to thinking model must restore saved Thinking ON pref"
+        );
+
+        // 4. User explicitly toggles Thinking OFF on `gemma4:26b` -> saved to SQLite session!
+        window.click("toggle-thinking", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).llm.thinking_enabled);
+        assert!(!app_entity.read(cx).llm.session_thinking_pref);
+
+        // Round-trip via non-thinking model and via another session -> stays OFF for s1!
+        window.click("model-select", cx);
+        window.render_frame(cx);
+        window.click("picker-hit-1", cx);
+        window.render_frame(cx);
+        window.click("model-select", cx);
+        window.render_frame(cx);
+        window.click("picker-hit-0", cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).llm.thinking_enabled,
+            "User-saved Thinking OFF must stay OFF when returning to thinking model"
+        );
+
+        // Switch to s2 (still ON) and back to s1 (persisted OFF in SQLite)
+        app_entity.update(cx, |app, cx| app.select_session(s2.id.clone(), window, cx));
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).llm.thinking_enabled);
+        app_entity.update(cx, |app, cx| app.select_session(s1.id.clone(), window, cx));
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).llm.thinking_enabled,
+            "Reloading session s1 must preserve user-saved Thinking OFF"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 
 

@@ -250,13 +250,25 @@ impl JinraiApp {
                         }
                     })
                     .child({
+                        let auto_count = auto_feature_skills(
+                            self.llm.online_enabled,
+                            self.comfy.diffusion_enabled,
+                            self.workspace.dir.is_some(),
+                        )
+                        .len();
+                        let total_skills = auto_count + self.overlays.manual_skills.len();
+                        let skills_lbl = if total_skills > 0 {
+                            format!("Skills ({total_skills})")
+                        } else {
+                            "Skills".to_string()
+                        };
                         let btn = Button::new("skills-btn")
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Puzzle))
-                            .label("Skills")
+                            .label(skills_lbl)
                             .tooltip(control_tooltip("skills-btn"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_skills_modal(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_skills_modal_in_window(Some(window), cx);
                             }));
                         if self.overlays.skills_modal_open {
                             btn.primary()
@@ -536,8 +548,7 @@ impl JinraiApp {
     /// Right: [Database] Ctx dropdown, [Thermometer] Temp dropdown, [Repeat] Rep dropdown, [RefreshCw]
     pub(crate) fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let active_prov = self.active_llm_provider();
-        let caps = provider_capabilities(&active_prov, &self.llm.selected_model, self.llm.thinking_enabled);
+        let caps = self.active_provider_capabilities();
         let refresh_tip = if self.llm.models.is_empty() {
             if caps.supports_gpu_telemetry {
                 "Refresh models & GPU VRAM (F5)".to_string()
@@ -1065,28 +1076,6 @@ impl JinraiApp {
                             ),
                         ),
                     )
-                    .when(
-                        (!active_prov.is_local()
-                            || self.is_model_online_only(&self.llm.selected_model))
-                            && !self.config.providers.global_online,
-                        |el| {
-                            el.child(
-                                div()
-                                    .id("provider-locked-badge")
-                                    .test_support()
-                                    .flex_shrink_0()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(rgb(0xf59e0b).opacity(0.16))
-                                    .border_1()
-                                    .border_color(rgb(0xf59e0b).opacity(0.6))
-                                    .text_base()
-                                    .text_color(rgb(0xf59e0b))
-                                    .child("Online OFF"),
-                            )
-                        },
-                    )
                     .when(caps.supports_num_ctx, |el| {
                         el.child(
                             div()
@@ -1364,12 +1353,7 @@ impl JinraiApp {
                 )
             })
             .when(
-                provider_capabilities(
-                    &self.active_llm_provider(),
-                    &self.llm.selected_model,
-                    self.llm.thinking_enabled,
-                )
-                .supports_gpu_telemetry,
+                self.active_provider_capabilities().supports_gpu_telemetry,
                 |el| el.child(gpu_pill),
             )
             .when_some(self.llm.last_tok_per_sec, |el, tps| {
@@ -1670,12 +1654,11 @@ impl JinraiApp {
                             .px_2()
                             .py_1()
                             .flex()
-                            .flex_wrap()
-                            .items_center()
+                            .items_start()
                             .justify_between()
-                            .gap_1p5()
+                            .gap_1()
                             .child(self.render_doc_breadcrumb_indicator(cx))
-                            .child(self.render_doc_breadcrumb_actions("doc-breadcrumb-pin-btn", cx)),
+                            .child(self.render_doc_pane_controls(cx)),
                     )
                     .into_any_element()
             } else {
@@ -1821,7 +1804,7 @@ impl JinraiApp {
                     let btn = Button::new("table-pluck-btn")
                         .outline()
                         .xsmall()
-                        .icon(Icon::new(IconName::HandGrab))
+                        .icon(Icon::new(IconName::Hand))
                         .tooltip(yank_tip)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1837,7 +1820,7 @@ impl JinraiApp {
                 let btn = Button::new("structured-pluck-btn")
                     .outline()
                     .xsmall()
-                    .icon(Icon::new(IconName::HandGrab))
+                    .icon(Icon::new(IconName::Hand))
                     .tooltip(format!("Yank highlighted key/value/node into Prompt — validates & splices back ({yank_key} • /yank)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1852,7 +1835,7 @@ impl JinraiApp {
                 let btn = Button::new("md-pluck-btn")
                     .outline()
                     .xsmall()
-                    .icon(Icon::new(IconName::HandGrab))
+                    .icon(Icon::new(IconName::Hand))
                     .tooltip(format!("Yank focused Markdown section into Prompt ({yank_key} • /yank)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1890,102 +1873,710 @@ impl JinraiApp {
     }
 
 
+    /// Pane-level expand/restore (`Alt+F`) and hide (`Alt+D`) controls anchored at the top-right
+    /// of the Document navigation bar, matching the Results and Deck header bars.
+    pub(crate) fn render_doc_pane_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let doc_is_max = self.layout.maximized_pane == Some(MaximizedPane::Document);
+        let expand_k = if cfg!(target_os = "macos") {
+            "⌘⌥F"
+        } else {
+            "Alt+F"
+        };
+        let expand_btn = {
+            let btn = Button::new("doc-expand-btn")
+                .outline()
+                .xsmall()
+                .icon(Icon::new(if doc_is_max {
+                    IconName::Minimize2
+                } else {
+                    IconName::Maximize2
+                }))
+                .tooltip(if doc_is_max {
+                    format!("Restore split layout ({expand_k})")
+                } else {
+                    format!("Expand Document to full workspace ({expand_k})")
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_maximize_pane(MaximizedPane::Document, window, cx);
+                }));
+            if doc_is_max { btn.primary() } else { btn }
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .child(expand_btn)
+            .when(!self.layout.collage_mode && !doc_is_max, |row| {
+                row.child(
+                    Button::new("close-doc")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(IconName::X))
+                        .tooltip("Hide Document (Alt+D)")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_doc_column(cx);
+                        })),
+                )
+            })
+    }
+
+    /// Returns a concise leaf sub-focus chip label (e.g. `B4`, `row[1]`, `col[cost]` for tables;
+    /// `name`, `port`, `method` for JSON/YAML/TOML/XML; `#summary` for Markdown/HTML; `page[3]`
+    /// for PDF; `slide[2]` for Slide Decks) whenever the active selection focuses a leaf/field/node.
+    /// Strictly synchronized with `focused_dataspace_address()` so clicking the leaf chip always
+    /// inserts the exact canonical structural address into the Prompt across EVERY file type.
+    pub(crate) fn doc_breadcrumb_subfocus_label(&self) -> Option<String> {
+        if !self.workspace.pending_approvals.is_empty() || self.workspace.dataspace_depth == 0 {
+            return None;
+        }
+        if let Some(wb) = self.doc.active_table.as_ref()
+            && let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet)
+        {
+            let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
+            if let Some((r, c)) = self.doc.active_table_selected_cell {
+                let row_num = if sheet.has_header { r + 2 } else { r + 1 };
+                return Some(format!("{}{}", excel_col_letter(c), row_num));
+            }
+            if let Some(r) = self.doc.active_table_selected_row {
+                return Some(format!("row[{}]", r + 1));
+            }
+            if (self.workspace.dataspace_depth >= 2 || !include_sheet)
+                && let Some(c) = self.doc.active_table_selected_col
+                && let Some(col) = sheet.columns.get(c)
+            {
+                return Some(format!("col[{}]", col.key));
+            }
+            return None;
+        }
+        if let Some(doc) = self.doc.active_structured.as_ref()
+            && let Some(node) = self
+                .doc
+                .active_structured_node
+                .and_then(|i| doc.nodes.get(i))
+        {
+            let (_, _, leaf) = Self::split_breadcrumb_path_parts(&node.path);
+            if !leaf.is_empty() {
+                return Some(leaf);
+            }
+        }
+        if let Some(pdf) = self.doc.active_pdf.as_ref() {
+            let p = self.doc.active_pdf_page.min(pdf.pages.len().saturating_sub(1)) + 1;
+            return Some(format!("page[{p}]"));
+        }
+        if let Some(html) = self.doc.active_html.as_ref()
+            && let Some(sec) = self
+                .doc
+                .active_html_section
+                .and_then(|i| html.sections.get(i))
+        {
+            return Some(format!("#{}", sec.slug.trim_start_matches('#')));
+        }
+        if let Some(word) = self.doc.active_word.as_ref()
+            && let Some(sec) = self
+                .doc
+                .active_word_section
+                .and_then(|i| word.sections.get(i))
+        {
+            return Some(format!("#{}", sec.slug.trim_start_matches('#')));
+        }
+        if let Some(deck) = self.doc.active_deck.as_ref() {
+            let s = self
+                .doc
+                .active_deck_slide
+                .min(deck.slides.len().saturating_sub(1))
+                + 1;
+            return Some(format!("slide[{s}]"));
+        }
+        if let Some(sec) = self
+            .doc
+            .active_md_section
+            .and_then(|i| self.doc.active_md_sections.get(i))
+        {
+            return Some(format!("#{}", sec.slug.trim_start_matches('#')));
+        }
+        None
+    }
+
+    /// Splits a structured path (`milestones.q1.initial_skus`, `channels[0].name`,
+    /// `/order/shipping/method`, or top-level `title`) into:
+    /// `(collapsed_ancestors_tooltip, immediate_parent_crumb, leaf_segment)`.
+    /// - 3+ segments -> `(Some("milestones"), Some("q1"), "initial_skus")`
+    /// - 2 segments  -> `(None, Some("channels[0]"), "name")`
+    /// - 1 segment   -> `(None, None, "title")`
+    fn split_breadcrumb_path_parts(label: &str) -> (Option<String>, Option<String>, String) {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return (None, None, String::new());
+        }
+        let parts: Vec<&str> = if trimmed.starts_with('/') {
+            trimmed.split('/').filter(|s| !s.is_empty()).collect()
+        } else if trimmed.contains('.') && !trimmed.contains(' ') {
+            trimmed.split('.').filter(|s| !s.is_empty()).collect()
+        } else {
+            vec![trimmed]
+        };
+        match parts.len() {
+            0 => (None, None, String::new()),
+            1 => (None, None, parts[0].to_string()),
+            2 => (None, Some(parts[0].to_string()), parts[1].to_string()),
+            n => {
+                let leaf = parts[n - 1].to_string();
+                let parent = parts[n - 2].to_string();
+                let ancestors = parts[..n - 2].join(" → ");
+                (Some(ancestors), Some(parent), leaf)
+            }
+        }
+    }
+
+    /// Compact, borderless, content-fitted inline picker crumb for the Document navigation bar.
+    /// Hovering reveals a subtle tinted pill; clicking opens the exact same searchable floating
+    /// picker anchored below the crumb.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_breadcrumb_picker_crumb(
+        &self,
+        kind: PickerKind,
+        trigger_id: &'static str,
+        display_label: SharedString,
+        placeholder: &'static str,
+        tooltip_text: SharedString,
+        max_w_px: f32,
+        emphasize: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let is_empty = display_label.trim().is_empty();
+        let is_open = self.overlays.active_picker == Some(kind);
+        let bounds_cell = self
+            .overlays
+            .picker_trigger_bounds
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
+
+        div()
+            .id(trigger_id)
+            .test_support()
+            .flex_shrink(1.0)
+            .min_w(px(36.))
+            .max_w(px(max_w_px))
+            .h(px(24.))
+            .px_1p5()
+            .rounded_sm()
+            .bg(if is_open {
+                theme.primary.opacity(0.14)
+            } else {
+                gpui_kit::gpui::transparent_black()
+            })
+            .hover(|s| {
+                if is_open {
+                    s
+                } else {
+                    s.bg(theme.list_hover)
+                }
+            })
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone()).build(window, cx)
+            })
+            .on_prepaint(move |bounds, _window, _cx| {
+                bounds_cell.set(bounds);
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_picker(kind, window, cx);
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_shrink(1.0)
+                    .text_base()
+                    .when(emphasize, |d| d.font_medium())
+                    .truncate()
+                    .text_color(if is_empty {
+                        theme.muted_foreground
+                    } else if is_open {
+                        theme.primary
+                    } else if emphasize {
+                        theme.foreground
+                    } else {
+                        theme.foreground.opacity(0.88)
+                    })
+                    .child(if is_empty {
+                        SharedString::from(placeholder)
+                    } else {
+                        display_label
+                    }),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .w(px(12.))
+                    .h(px(12.))
+                    .flex_shrink_0()
+                    .text_color(if is_open {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground.opacity(0.75)
+                    }),
+            )
+    }
+
+    /// Compact, single-line Interactive `::` Structural Navigation Breadcrumb (Row 1):
+    /// `[⌖]` (insert canonical `@file::node` into Prompt) + borderless content-fitted crumbs
+    /// (`budget.xlsx ▾ :: Q1 Budget ▾ . col[revenue]`), auto-collapsing deep intermediate
+    /// ancestors into a clickable `… ▾` crumb so the bar never balloons horizontally.
     pub(crate) fn render_doc_breadcrumb_indicator(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let primary = theme.primary;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let mono_font = theme.mono_font_family.clone();
+        let has_ws = self.workspace.dir.is_some();
 
-        let (addr, tip) = self.doc_breadcrumb_address();
+        let (_addr, tip) = self.doc_breadcrumb_address();
+        let tip_icon = tip.clone();
+        let tip_chip = tip.clone();
 
-        let addr_el = if let Some((file_part, node_part)) = addr.split_once("::") {
+        let show_sheet_crumb = self
+            .doc
+            .active_table
+            .as_ref()
+            .is_some_and(|wb| !wb.kind.is_delimited() || wb.sheets.len() > 1);
+        let show_structured_crumb = !show_sheet_crumb
+            && self.workspace.pending_approvals.is_empty()
+            && self
+                .doc
+                .active_structured
+                .as_ref()
+                .is_some_and(|d| !d.nodes.is_empty());
+        let show_pdf_crumb = !show_sheet_crumb
+            && !show_structured_crumb
+            && self.workspace.pending_approvals.is_empty()
+            && self.doc.active_pdf.is_some();
+        let show_html_crumb = !show_sheet_crumb
+            && !show_structured_crumb
+            && !show_pdf_crumb
+            && self.workspace.pending_approvals.is_empty()
+            && self
+                .doc
+                .active_html
+                .as_ref()
+                .is_some_and(|h| !h.sections.is_empty());
+        let show_word_crumb = !show_sheet_crumb
+            && !show_structured_crumb
+            && !show_pdf_crumb
+            && !show_html_crumb
+            && self.workspace.pending_approvals.is_empty()
+            && self
+                .doc
+                .active_word
+                .as_ref()
+                .is_some_and(|w| !w.sections.is_empty());
+        let show_deck_crumb = !show_sheet_crumb
+            && !show_structured_crumb
+            && !show_pdf_crumb
+            && !show_html_crumb
+            && !show_word_crumb
+            && self.workspace.pending_approvals.is_empty()
+            && self.doc.active_deck.is_some();
+        let show_md_crumb = !show_sheet_crumb
+            && !show_structured_crumb
+            && !show_pdf_crumb
+            && !show_html_crumb
+            && !show_word_crumb
+            && !show_deck_crumb
+            && self.workspace.pending_approvals.is_empty()
+            && !self.doc.active_md_sections.is_empty();
+
+        let has_second_crumb = show_sheet_crumb
+            || show_structured_crumb
+            || show_pdf_crumb
+            || show_html_crumb
+            || show_word_crumb
+            || show_deck_crumb
+            || show_md_crumb;
+        let subfocus = self.doc_breadcrumb_subfocus_label();
+        let has_leaf = subfocus.is_some();
+
+        let sep = || {
             div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .font_family(mono_font)
+                .flex_shrink_0()
+                .font_family(mono_font.clone())
                 .text_base()
-                .child(
-                    div()
-                        .flex_shrink(1.0)
-                        .min_w(px(36.))
-                        .max_w(px(140.))
-                        .text_color(muted_fg)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(file_part.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(primary.opacity(0.85))
-                        .font_semibold()
-                        .child("::"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(48.))
-                        .text_color(fg)
-                        .font_medium()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(node_part.to_string()),
-                )
-                .into_any_element()
+                .font_semibold()
+                .text_color(primary.opacity(0.80))
+                .child("::")
+        };
+
+        // Document crumb: show compact basename (`budget.xlsx`) with full relative path in tooltip,
+        // and tighten max width automatically when deeper levels are active (depth-weighted flex).
+        let file_crumb = if has_ws && !self.workspace.files.is_empty() {
+            let full_rel = self.picker_display_label(PickerKind::WorkspaceDoc);
+            let basename = full_rel
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(full_rel.as_ref())
+                .to_string();
+            let doc_tip = if full_rel.contains('/') {
+                SharedString::from(format!("{full_rel} — {}", PickerKind::WorkspaceDoc.tooltip()))
+            } else {
+                SharedString::from(PickerKind::WorkspaceDoc.tooltip())
+            };
+            let doc_max_w = 240.0;
+            self.render_breadcrumb_picker_crumb(
+                PickerKind::WorkspaceDoc,
+                "ws-doc-select",
+                SharedString::from(basename),
+                "Select document…",
+                doc_tip,
+                doc_max_w,
+                !has_second_crumb && !has_leaf,
+                cx,
+            )
+            .into_any_element()
         } else {
+            let empty_title = self.doc.title.clone();
+            let tip_title = tip;
             div()
-                .flex_1()
-                .min_w_0()
-                .font_family(mono_font)
+                .id("jinrai-doc-empty-title")
+                .flex_shrink(1.0)
+                .min_w(px(64.))
+                .px_1()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover.opacity(0.45)))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip_title.clone()).build(window, cx)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        if this.workspace.active_doc.is_none()
+                            && this.doc.title.as_ref() == "No document open"
+                        {
+                            this.toggle_workspace_panel(cx);
+                        } else {
+                            this.insert_focused_dataspace_path(true, window, cx);
+                        }
+                    }),
+                )
                 .text_base()
-                .font_medium()
+                .font_semibold()
                 .text_color(fg)
-                .whitespace_nowrap()
                 .truncate()
-                .child(addr)
+                .child(empty_title)
                 .into_any_element()
+        };
+
+        let second_max_w = 220.0;
+
+        // Split active structured node into `(collapsed_ancestors, immediate_parent_crumb, leaf_chip)`
+        // so the clickable leaf pill sits at the tail of the breadcrumb consistently across ALL formats!
+        let structured_label = if show_structured_crumb {
+            self.doc
+                .active_structured
+                .as_ref()
+                .and_then(|d| self.doc.active_structured_node.and_then(|i| d.nodes.get(i)))
+                .map(|n| SharedString::from(n.path.clone()))
+                .unwrap_or_else(|| self.picker_display_label(PickerKind::StructuredPath))
+        } else {
+            SharedString::default()
+        };
+        let structured_parts = if show_structured_crumb {
+            Some(Self::split_breadcrumb_path_parts(structured_label.as_ref()))
+        } else {
+            None
         };
 
         div()
             .id("jinrai-doc-breadcrumb-trigger")
             .test_support()
             .flex_1()
-            .min_w(px(140.))
-            .px_1()
-            .py_0p5()
+            .min_w(px(120.))
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_1p5()
-            .overflow_hidden()
-            .cursor_pointer()
-            .rounded_sm()
-            .hover(|s| s.bg(theme.list_hover.opacity(0.45)))
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.workspace.active_doc.is_none()
-                    && this.doc.title.as_ref() == "No document open"
-                {
-                    this.toggle_workspace_panel(cx);
-                } else {
-                    this.insert_focused_dataspace_path(true, window, cx);
-                }
-            }))
+            .gap_x_0p5()
+            .gap_y_0p5()
             .child(
-                div()
-                    .id("jinrai-doc-breadcrumb-icon")
-                    .test_support()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .child(Icon::new(IconName::Waypoints).xsmall().text_color(primary)),
+                Button::new("jinrai-doc-breadcrumb-icon")
+                    .outline()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Waypoints))
+                    .tooltip(tip_icon)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.workspace.active_doc.is_none()
+                            && this.doc.title.as_ref() == "No document open"
+                        {
+                            this.toggle_workspace_panel(cx);
+                        } else {
+                            this.insert_focused_dataspace_path(true, window, cx);
+                        }
+                    })),
             )
-            .child(addr_el)
+            .child(file_crumb)
+            .when(show_sheet_crumb, |row| {
+                let lbl = self.picker_display_label(PickerKind::TableSheet);
+                let tip_s = SharedString::from(format!(
+                    "{lbl} — {}",
+                    PickerKind::TableSheet.tooltip()
+                ));
+                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
+                    PickerKind::TableSheet,
+                    "table-sheet-select",
+                    lbl,
+                    "Sheet…",
+                    tip_s,
+                    second_max_w,
+                    !has_leaf,
+                    cx,
+                ))
+            })
+            .when(show_structured_crumb, |row| {
+                let (collapsed_ancestors, parent_crumb) = match structured_parts.clone() {
+                    Some((anc, parent, _leaf)) if has_leaf => (
+                        anc,
+                        SharedString::from(parent.unwrap_or_else(|| "root".to_string())),
+                    ),
+                    _ => (None, structured_label.clone()),
+                };
+                let tip_full = SharedString::from(format!(
+                    "{structured_label} — {}",
+                    PickerKind::StructuredPath.tooltip()
+                ));
+                row.when_some(collapsed_ancestors, |r, anc| {
+                    let anc_tip = SharedString::from(format!(
+                        "Collapsed path: {anc} — Click to jump to any parent node"
+                    ));
+                    r.child(sep()).child(
+                        div()
+                            .id("jinrai-doc-crumb-ellipsis")
+                            .test_support()
+                            .flex_shrink_0()
+                            .h(px(24.))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.list_hover))
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(anc_tip.clone())
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_picker(PickerKind::StructuredPath, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(muted_fg)
+                                    .child("…"),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .w(px(11.))
+                                    .h(px(11.))
+                                    .text_color(muted_fg.opacity(0.75)),
+                            ),
+                    )
+                })
+                .child(sep())
+                .child(self.render_breadcrumb_picker_crumb(
+                    PickerKind::StructuredPath,
+                    "structured-path-select",
+                    parent_crumb,
+                    "Node…",
+                    tip_full,
+                    second_max_w,
+                    !has_leaf,
+                    cx,
+                ))
+            })
+            .when(show_pdf_crumb, |row| {
+                let lbl = if has_leaf {
+                    SharedString::from("Pages")
+                } else {
+                    self.picker_display_label(PickerKind::PdfPage)
+                };
+                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
+                    PickerKind::PdfPage,
+                    "pdf-page-select",
+                    lbl,
+                    "Page…",
+                    SharedString::from(PickerKind::PdfPage.tooltip()),
+                    120.0,
+                    !has_leaf,
+                    cx,
+                ))
+            })
+            .when(show_html_crumb, |row| {
+                let full_lbl = self.picker_display_label(PickerKind::HtmlSection);
+                let lbl = if has_leaf {
+                    SharedString::from("Sections")
+                } else {
+                    full_lbl.clone()
+                };
+                let tip_h = SharedString::from(format!(
+                    "{full_lbl} — {}",
+                    PickerKind::HtmlSection.tooltip()
+                ));
+                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
+                    PickerKind::HtmlSection,
+                    "html-section-select",
+                    lbl,
+                    "Section…",
+                    tip_h,
+                    second_max_w,
+                    !has_leaf,
+                    cx,
+                ))
+            })
+            .when(show_word_crumb, |row| {
+                let full_lbl = self.picker_display_label(PickerKind::WordSection);
+                let lbl = if has_leaf {
+                    SharedString::from("Sections")
+                } else {
+                    full_lbl.clone()
+                };
+                let tip_w = SharedString::from(format!(
+                    "{full_lbl} — {}",
+                    PickerKind::WordSection.tooltip()
+                ));
+                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
+                    PickerKind::WordSection,
+                    "word-section-select",
+                    lbl,
+                    "Section…",
+                    tip_w,
+                    second_max_w,
+                    !has_leaf,
+                    cx,
+                ))
+            })
+            .when(show_deck_crumb, |row| {
+                let lbl = if has_leaf {
+                    SharedString::from("Slides")
+                } else {
+                    self.picker_display_label(PickerKind::DeckSlide)
+                };
+                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
+                    PickerKind::DeckSlide,
+                    "deck-slide-select",
+                    lbl,
+                    "Slide…",
+                    SharedString::from(PickerKind::DeckSlide.tooltip()),
+                    136.0,
+                    !has_leaf,
+                    cx,
+                ))
+            })
+            .when(show_md_crumb, |row| {
+                let full_lbl = self.picker_display_label(PickerKind::MarkdownSection);
+                let lbl = if has_leaf {
+                    let parent_title = self
+                        .doc
+                        .active_md_section
+                        .and_then(|idx| {
+                            let cur = self.doc.active_md_sections.get(idx)?;
+                            self.doc.active_md_sections[..idx]
+                                .iter()
+                                .rev()
+                                .find(|s| s.level < cur.level)
+                                .map(|s| s.title.clone())
+                        })
+                        .unwrap_or_else(|| "Sections".to_string());
+                    SharedString::from(parent_title)
+                } else {
+                    full_lbl.clone()
+                };
+                let tip_m = SharedString::from(format!(
+                    "{full_lbl} — {}",
+                    PickerKind::MarkdownSection.tooltip()
+                ));
+                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
+                    PickerKind::MarkdownSection,
+                    "md-section-select",
+                    lbl,
+                    "Section…",
+                    tip_m,
+                    second_max_w,
+                    !has_leaf,
+                    cx,
+                ))
+            })
+            .when_some(subfocus, |row, sf| {
+                let chip_sep = if has_second_crumb { "." } else { "::" };
+                row.child(
+                    div()
+                        .max_w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(mono_font.clone())
+                                .text_base()
+                                .font_semibold()
+                                .text_color(primary.opacity(0.80))
+                                .child(chip_sep),
+                        )
+                        .child(
+                            div()
+                                .id("jinrai-doc-subfocus-chip")
+                                .test_support()
+                                .max_w_full()
+                                .min_w_0()
+                                .h(px(24.))
+                                .px_1p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(primary.opacity(0.35))
+                                .bg(primary.opacity(0.12))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(primary.opacity(0.22)))
+                                .flex()
+                                .items_center()
+                                .font_family(mono_font.clone())
+                                .text_base()
+                                .font_medium()
+                                .text_color(primary)
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip_chip.clone())
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    // Always promote depth to match the clicked leaf so the exact
+                                    // structural leaf address (e.g. `col[revenue]`, `row[1]`, `cell[B4]`,
+                                    // `channels[0].name`, `section[summary]`, `page[3]`) is inserted into
+                                    // the Prompt, never truncated to its parent.
+                                    if this.doc.active_table_selected_cell.is_some() {
+                                        this.workspace.dataspace_depth =
+                                            this.workspace.dataspace_depth.max(3);
+                                    } else if this.doc.active_table_selected_row.is_some()
+                                        || this.doc.active_table_selected_col.is_some()
+                                    {
+                                        this.workspace.dataspace_depth =
+                                            this.workspace.dataspace_depth.max(2);
+                                    } else if this.workspace.dataspace_depth == 0 {
+                                        this.workspace.dataspace_depth = 1;
+                                    }
+                                    this.insert_focused_dataspace_path(true, window, cx);
+                                }))
+                                .child(sf),
+                        ),
+                )
+            })
     }
 
 
@@ -2052,7 +2643,16 @@ impl JinraiApp {
             }
         };
 
-        let mut list = div().flex().flex_col().gap_1().p_2().flex_1().min_h_0();
+        let mut list = div()
+            .id("jinrai-sidebar-sessions-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.layout.sidebar_scroll)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .pr_3();
         for sess in &self.sessions {
             let sid = sess.id.clone();
             let is_active = sid == active_id;
@@ -2146,7 +2746,15 @@ impl JinraiApp {
                             .child(sort_recent_btn),
                     ),
             )
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.layout.sidebar_scroll)),
+            )
             .child(
                 div()
                     .p_2()

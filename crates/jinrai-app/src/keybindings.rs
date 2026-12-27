@@ -171,7 +171,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Ctrl + P", "Open Workspace file switcher"),
                 ("Alt + Shift + P", "Pick Zen Reference document (side-by-side read-only)"),
                 ("Alt + E", "Edit active Workspace file or Prompt Table Editor"),
-                ("Alt + Shift + E", "Yank focused slice (section, table row/col/cell, or key)"),
+                ("Alt + Shift + E", "Yank focused slice (or double-click cell/row/col/node/section in Document)"),
                 ("Alt + ← / →", "Dataspace Breadth: prev / next sibling node"),
                 ("Alt + ↑ / ↓", "Dataspace Depth: ascend parent / descend child"),
                 ("Alt + . / Alt + Shift + .", "Insert focused node / full file::node address"),
@@ -275,8 +275,9 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
     &[(
         "Quick Dictionary & Synonyms  (Alt + L)",
         &[
-            ("Alt + L", "Open / close Dictionary & Synonyms on word under cursor"),
-            ("Type", "Always searches directly in the Lexicon box"),
+            ("Alt + L", "Open / close Dictionary, Synonyms & Reverse Lookup on word under cursor"),
+            ("Type / ?:", "Search a word directly, or type a description ('sound a frog makes') for <5 ms offline Reverse Lookup"),
+            ("AI Reverse", "Ask active model for fuzzy reverse matches cross-verified against lexicon.db (AI ✓)"),
             ("Enter", "Look up typed word, or insert selected synonym"),
             ("↑ / ↓", "Move selection through synonyms"),
             ("Ctrl + J / K", "Next / previous synonym (home-row navigation)"),

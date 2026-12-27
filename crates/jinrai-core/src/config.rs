@@ -153,6 +153,8 @@ pub struct EditorConfig {
     pub cursor_blink: bool,
     /// Opt-in live grammar checking (quiet by default so creative drafting stays calm).
     pub grammar: bool,
+    /// Opt-in inline safe auto-correct on space/punctuation (undoable with Backspace).
+    pub autocorrect: bool,
     /// Active grammar profile: `"light"`, `"standard"`, or `"strict"`.
     pub grammar_mode: String,
     /// English dialect: `"american"`, `"british"`, `"canadian"`, or `"australian"`.
@@ -168,6 +170,7 @@ impl Default for EditorConfig {
             spellcheck: true,
             cursor_blink: false,
             grammar: false,
+            autocorrect: false,
             grammar_mode: "standard".to_string(),
             grammar_dialect: "american".to_string(),
             grammar_ignored_rules: Vec::new(),
@@ -225,15 +228,26 @@ pub struct ComfyUiConfig {
     pub workflow_profiles: std::collections::BTreeMap<String, ComfyWorkflowProfile>,
 }
 
+/// Returns the OS-native default folder for saving ComfyUI renders
+/// (`<Pictures>/jinrai` on Linux/macOS/Windows, falling back to `~/Pictures/jinrai`).
+pub fn default_comfy_output_dir() -> String {
+    if let Some(ud) = directories::UserDirs::new()
+        && let Some(pics) = ud.picture_dir()
+    {
+        return pics.join("jinrai").to_string_lossy().to_string();
+    }
+    "~/Pictures/jinrai".to_string()
+}
+
 impl Default for ComfyUiConfig {
     fn default() -> Self {
         Self {
-            default_enabled: false,
+            default_enabled: true,
             url: "http://127.0.0.1:8188".to_string(),
             auth_mode: ComfyAuthMode::None,
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
-            output_dir: "~/Pictures/jinrai".to_string(),
+            output_dir: default_comfy_output_dir(),
             thumb_px: 320,
             batch_count: 1,
             max_mp: 3.0,
@@ -582,7 +596,7 @@ mod tests {
         let cfg = JinraiConfig::load_or_create(&path).unwrap();
         assert_eq!(cfg.ollama.default_url, DEFAULT_OLLAMA_URL);
         assert!(!cfg.ollama.default_online);
-        assert!(!cfg.comfyui.default_enabled);
+        assert!(cfg.comfyui.default_enabled);
         assert!(path.is_file());
 
         // Partial user edit preserves defaults for unspecified fields

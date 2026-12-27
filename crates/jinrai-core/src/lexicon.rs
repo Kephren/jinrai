@@ -13,6 +13,10 @@ use serde_json::Value;
 
 use crate::ollama::ChatMessage;
 
+/// Optional pre-built compressed Core SQLite pack hosted on GitHub Releases (fast-path).
+/// Falls back automatically to live upstream WordNet + Moby downloads when unavailable.
+pub const JINRAI_LEXICON_CORE_GZ_URL: &str =
+    "https://github.com/Kephren/jinrai/releases/download/lexicon-v1/jinrai-lexicon-core.db.gz";
 pub const OEWN_XML_GZ_URL: &str = "https://en-word.net/static/english-wordnet-2026.xml.gz";
 pub const OEWN_FALLBACK_XML_GZ_URL: &str = "https://en-word.net/static/english-wordnet-2025.xml.gz";
 pub const MOBY_THESAURUS_URL: &str = "https://raw.githubusercontent.com/words/moby/master/words.txt";
@@ -650,6 +654,44 @@ pub struct LexiconSense {
     pub synonyms: Vec<LexiconSynonym>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReverseLookupHit {
+    pub word: String,
+    pub pos: String,
+    pub gloss: String,
+    pub ipa: Option<String>,
+    /// `"local"` for offline SQLite FTS5 match, `"ai-verified"` when an LLM candidate
+    /// exists in `lexicon.db`, or `"ai"` for an unverified LLM candidate.
+    pub source: String,
+    pub ai_note: Option<String>,
+}
+
+/// Returns `true` when `raw_query` looks like a tip-of-the-tongue reverse dictionary phrase
+/// (explicit `?:` / `reverse:` prefix, or 2+ words that should search definitions rather than
+/// requiring an exact headword match).
+pub fn is_reverse_lookup_query(raw_query: &str) -> bool {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("?:") || low.starts_with("reverse:") || low.starts_with("rev:") {
+        return true;
+    }
+    trimmed.split_whitespace().count() >= 2
+}
+
+/// Strips optional `?:` / `reverse:` / `rev:` prefix from a reverse-dictionary query.
+pub fn strip_reverse_query_prefix(raw_query: &str) -> &str {
+    let trimmed = raw_query.trim();
+    for pref in ["?:", "reverse:", "REVERSE:", "Reverse:", "rev:", "REV:", "Rev:"] {
+        if let Some(rest) = trimmed.strip_prefix(pref) {
+            return rest.trim();
+        }
+    }
+    trimmed
+}
+
 #[derive(Debug, Clone)]
 pub struct LexiconEntry {
     pub query: String,
@@ -790,10 +832,55 @@ impl LexiconStore {
             CREATE INDEX IF NOT EXISTS idx_senses_word ON senses(word_lower);
             CREATE INDEX IF NOT EXISTS idx_senses_synset ON senses(synset_id) WHERE synset_id != '';
             CREATE INDEX IF NOT EXISTS idx_relations_word ON relations(word_lower, rel);
+            CREATE VIRTUAL TABLE IF NOT EXISTS senses_fts USING fts5(
+                word,
+                gloss,
+                example,
+                content='senses',
+                content_rowid='id',
+                tokenize='porter unicode61'
+            );
+            INSERT INTO senses_fts(senses_fts) VALUES('rebuild');
             ANALYZE;
             "#,
         )?;
         Ok(())
+    }
+
+    /// Ensures the Porter-stemmed `senses_fts` virtual table exists for instant offline Reverse
+    /// Lookup (`<5 ms`). If an existing `lexicon.db` predates `senses_fts`, opens a one-time
+    /// write connection to build it in place (~1 s, cached forever on disk).
+    pub fn ensure_reverse_index(&self) -> bool {
+        let has_fts: bool = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'senses_fts' LIMIT 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_ok();
+        if has_fts {
+            return true;
+        }
+        let Ok(rw) = Connection::open(&self.db_path) else {
+            return false;
+        };
+        let build_res = rw.execute_batch(
+            r#"
+            PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            CREATE VIRTUAL TABLE IF NOT EXISTS senses_fts USING fts5(
+                word,
+                gloss,
+                example,
+                content='senses',
+                content_rowid='id',
+                tokenize='porter unicode61'
+            );
+            INSERT INTO senses_fts(senses_fts) VALUES('rebuild');
+            "#,
+        );
+        build_res.is_ok()
     }
 
     pub fn import_oewn_reader<R: Read>(&mut self, reader: R) -> Result<usize> {
@@ -1141,6 +1228,514 @@ impl LexiconStore {
             tucked_colloquial,
             antonyms,
         }
+    }
+
+    /// Tier 1 Offline Reverse Dictionary (`<5 ms`, 0 tokens): finds exact words from a
+    /// natural-language description (e.g. `"the sound a frog makes"` → `croak`, `ribbit`;
+    /// `"fear of heights"` → `acrophobia`) using Porter-stemmed `senses_fts` + 1-hop concept
+    /// expansion + concept-coverage & headword conciseness ranking.
+    pub fn reverse_lookup(
+        &self,
+        raw_query: &str,
+        register: LexiconRegister,
+        limit: usize,
+    ) -> Vec<ReverseLookupHit> {
+        let clean_q = strip_reverse_query_prefix(raw_query);
+        if clean_q.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let concepts = extract_reverse_concepts(clean_q);
+        if concepts.is_empty() {
+            return Vec::new();
+        }
+
+        // Build expanded FTS5 OR-groups per concept (e.g. `sound` -> `(sound OR cry OR call OR utterance OR voice OR noise)`)
+        let groups: Vec<Vec<String>> = concepts
+            .iter()
+            .map(|c| expand_reverse_concept(c))
+            .collect();
+
+        let use_fts = self.ensure_reverse_index();
+        let mut raw_rows: Vec<(String, String, String, String, String, String, String, f64)> =
+            Vec::new();
+
+        if use_fts {
+            // Pass 1: Strict AND across all concept groups (highest precision)
+            let strict_expr = groups
+                .iter()
+                .map(|g| {
+                    let joined = g
+                        .iter()
+                        .map(|t| format!("\"{}\"", t.replace('"', "")))
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    format!("({joined})")
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            raw_rows.extend(self.run_reverse_fts_query(&strict_expr, 120));
+
+            // Pass 2: If strict AND returned sparse hits and there are >= 2 concepts, relax to OR
+            // over the most distinctive concepts and let concept-coverage ranking pick the winners.
+            if raw_rows.len() < limit && groups.len() >= 2 {
+                let relaxed_expr = groups
+                    .iter()
+                    .flat_map(|g| g.iter().take(4))
+                    .map(|t| format!("\"{}\"", t.replace('"', "")))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                raw_rows.extend(self.run_reverse_fts_query(&relaxed_expr, 140));
+            }
+        } else {
+            // Read-only filesystem fallback without `senses_fts`: scan with SQL LIKE on primary concept
+            if let Some(first) = concepts.last().or_else(|| concepts.first()) {
+                let pat = format!("%{first}%");
+                if let Ok(mut stmt) = self.conn.prepare_cached(
+                    "SELECT word, word_lower, pos, gloss, ipa, register_tags, source
+                     FROM senses
+                     WHERE lower(gloss) LIKE ?1
+                     LIMIT 140",
+                ) && let Ok(rows) = stmt.query_map(params![pat], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        0.0_f64,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        raw_rows.push(row);
+                    }
+                }
+            }
+        }
+
+        let query_word_set: HashSet<String> = clean_q
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|w| w.to_ascii_lowercase())
+            .filter(|w| w.len() >= 2)
+            .collect();
+
+        // Score & deduplicate by `word_lower`
+        let mut best_by_word: HashMap<String, (f64, ReverseLookupHit)> = HashMap::new();
+        for (word, word_lower, pos, gloss, ipa, reg_tags, source, bm25_rank) in raw_rows {
+            if word_lower.is_empty() || query_word_set.contains(&word_lower) {
+                continue;
+            }
+            let gloss_low = gloss.to_ascii_lowercase();
+            let mut groups_matched = 0usize;
+            for g in &groups {
+                if g.iter().any(|term| gloss_contains_stem(&gloss_low, term)) {
+                    groups_matched += 1;
+                }
+            }
+            if groups_matched == 0 && groups.len() > 1 {
+                continue;
+            }
+
+            let word_count = word.split_whitespace().count();
+            let single_word_bonus = if word_count == 1 && !word.contains('-') {
+                18.0
+            } else if word_count == 1 {
+                12.0
+            } else if word_count == 2 {
+                3.0
+            } else {
+                -10.0
+            };
+            let length_bonus = if word_count == 1 && word.len() <= 14 {
+                4.0
+            } else {
+                0.0
+            };
+            let coverage_score = (groups_matched as f64) * 35.0
+                + if groups_matched == groups.len() {
+                    25.0
+                } else {
+                    0.0
+                };
+            let parsed_tags = parse_tags(&reg_tags);
+            let reg_bonus = if has_any_tag(&parsed_tags, COLLOQUIAL_TAGS)
+                && register == LexiconRegister::Prose
+            {
+                -12.0
+            } else {
+                (score_register(&parsed_tags, register) as f64) * 2.0
+            };
+            let source_bonus = if source == "oewn" { 3.0 } else { 0.0 };
+            // FTS5 `bm25()` returns negative numbers (closer to -inf = better match)
+            let bm25_bonus = (-bm25_rank).clamp(-10.0, 25.0);
+            let total_score =
+                coverage_score + single_word_bonus + length_bonus + reg_bonus + source_bonus + bm25_bonus;
+
+            let hit = ReverseLookupHit {
+                word,
+                pos,
+                gloss: gloss.trim().to_string(),
+                ipa: (!ipa.trim().is_empty()).then_some(ipa),
+                source: "local".to_string(),
+                ai_note: None,
+            };
+            match best_by_word.get_mut(&word_lower) {
+                Some((prev_score, prev_hit)) => {
+                    if total_score > *prev_score {
+                        *prev_score = total_score;
+                        *prev_hit = hit;
+                    }
+                }
+                None => {
+                    best_by_word.insert(word_lower, (total_score, hit));
+                }
+            }
+        }
+
+        let mut ranked: Vec<(f64, ReverseLookupHit)> = best_by_word.into_values().collect();
+        ranked.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.word.len().cmp(&b.1.word.len()))
+                .then_with(|| a.1.word.cmp(&b.1.word))
+        });
+        ranked.into_iter().take(limit).map(|(_, h)| h).collect()
+    }
+
+    fn run_reverse_fts_query(
+        &self,
+        fts_expr: &str,
+        limit: usize,
+    ) -> Vec<(String, String, String, String, String, String, String, f64)> {
+        let mut out = Vec::new();
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT s.word, s.word_lower, s.pos, s.gloss, s.ipa, s.register_tags, s.source,
+                    bm25(senses_fts, 0.4, 3.0, 1.0) AS rank_score
+             FROM senses_fts
+             JOIN senses s ON s.id = senses_fts.rowid
+             WHERE senses_fts MATCH ?1
+             ORDER BY rank_score
+             LIMIT ?2",
+        ) else {
+            return out;
+        };
+        if let Ok(rows) = stmt.query_map(params![fts_expr, limit as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, f64>(7)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    /// Cross-checks AI Reverse candidates `(word, note)` against `lexicon.db`, enriching every
+    /// real dictionary headword with its verified `pos`, `gloss`, and `ipa` (`source = "ai-verified"`),
+    /// while keeping modern coinages or phrases cleanly marked `source = "ai"`.
+    pub fn verify_ai_reverse_candidates(
+        &self,
+        ai_pairs: &[(String, String)],
+        register: LexiconRegister,
+    ) -> Vec<ReverseLookupHit> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for (raw_word, note) in ai_pairs {
+            let w = raw_word.trim();
+            if w.is_empty() || !seen.insert(w.to_ascii_lowercase()) {
+                continue;
+            }
+            let entry = self.lookup(w, register, None);
+            if let Some(first_sense) = entry.senses.first() {
+                out.push(ReverseLookupHit {
+                    word: entry.word.clone(),
+                    pos: first_sense.pos.clone(),
+                    gloss: first_sense.gloss.clone(),
+                    ipa: entry.ipa.clone(),
+                    source: "ai-verified".to_string(),
+                    ai_note: (!note.trim().is_empty()).then(|| note.trim().to_string()),
+                });
+            } else {
+                out.push(ReverseLookupHit {
+                    word: w.to_string(),
+                    pos: String::new(),
+                    gloss: note.trim().to_string(),
+                    ipa: None,
+                    source: "ai".to_string(),
+                    ai_note: None,
+                });
+            }
+        }
+        out
+    }
+
+    /// Case-aware, guarded spellcheck authority backed by `lexicon.db` (`<0.02 ms` indexed).
+    ///
+    /// Resolves split-brain false positives where system Hunspell (e.g., `en_US-large.dic`)
+    /// lacks legitimate English words that Lexicon itself serves (such as `ribbit`, `petrichor`,
+    /// `sonder`), while strictly refusing to bless typos via proper-noun/acronym coincidences
+    /// (e.g. `Teh` surname / `TEH` acronym never validates lowercase `teh`) or Wiktionary
+    /// misspelling / eye-dialect / obsolete-spelling entries.
+    pub fn is_valid_spelled_word(&self, word: &str) -> bool {
+        let trimmed = word.trim();
+        if trimmed.chars().count() < 2
+            || trimmed.chars().any(char::is_whitespace)
+            || !trimmed
+                .chars()
+                .all(|c| c.is_alphabetic() || c == '\'' || c == '’' || c == '-')
+        {
+            return false;
+        }
+        let normalized_buf;
+        let w = if trimmed.contains('’') {
+            normalized_buf = trimmed.replace('’', "'");
+            normalized_buf.as_str()
+        } else {
+            trimmed
+        };
+        let low = w.to_lowercase();
+        let is_all_lower = w == low;
+
+        // Possessive `'s`: validate the base noun lemma
+        if let Some(stem) = low.strip_suffix("'s")
+            && stem.chars().count() >= 2
+        {
+            let stem_orig = &w[..w.len().saturating_sub(2)];
+            return self.has_clean_spelled_lemma(stem_orig, stem, is_all_lower, Some(&["noun"]));
+        }
+
+        // 1. Direct exact/lowercase lemma hit
+        if self.has_clean_spelled_lemma(w, &low, is_all_lower, None) {
+            return true;
+        }
+
+        // 2. Regular English inflection fallback gated by matching POS
+        //    (e.g., `ribbits` / `ribbited` / `ribbiting` -> `ribbit`, `petrichors` -> `petrichor`).
+        if low.chars().count() >= 4 {
+            // Plural / 3rd-person singular `-s` / `-es` / `-ies`
+            if let Some(stem) = low.strip_suffix("ies")
+                && stem.chars().count() >= 2
+            {
+                let cand = format!("{stem}y");
+                if self.has_clean_spelled_lemma(&cand, &cand, true, Some(&["noun", "verb"])) {
+                    return true;
+                }
+            }
+            if let Some(stem) = low.strip_suffix("es")
+                && stem.chars().count() >= 3
+                && self.has_clean_spelled_lemma(stem, stem, true, Some(&["noun", "verb"]))
+            {
+                return true;
+            }
+            if let Some(stem) = low.strip_suffix('s')
+                && !stem.ends_with('s')
+                && stem.chars().count() >= 3
+                && self.has_clean_spelled_lemma(stem, stem, true, Some(&["noun", "verb"]))
+            {
+                return true;
+            }
+
+            // Regular verb past / participle `-ed` (`ribbited`, `ribbitted`, `croaked`, `tried`, `liked`)
+            if let Some(stem) = low.strip_suffix("ied")
+                && stem.chars().count() >= 2
+            {
+                let cand = format!("{stem}y");
+                if self.has_clean_spelled_lemma(&cand, &cand, true, Some(&["verb"])) {
+                    return true;
+                }
+            }
+            if let Some(stem) = low.strip_suffix("ed")
+                && stem.chars().count() >= 3
+            {
+                if self.has_clean_spelled_lemma(stem, stem, true, Some(&["verb"])) {
+                    return true;
+                }
+                let with_e = format!("{stem}e");
+                if self.has_clean_spelled_lemma(&with_e, &with_e, true, Some(&["verb"])) {
+                    return true;
+                }
+                // Doubled final consonant (`ribbitted` -> `ribbit`)
+                let mut cs = stem.chars().rev();
+                if let (Some(c1), Some(c2)) = (cs.next(), cs.next())
+                    && c1 == c2
+                {
+                    let undoubled = &stem[..stem.len() - c1.len_utf8()];
+                    if undoubled.chars().count() >= 3
+                        && self.has_clean_spelled_lemma(
+                            undoubled,
+                            undoubled,
+                            true,
+                            Some(&["verb"]),
+                        )
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // Regular verb progressive `-ing` (`ribbiting`, `ribbitting`, `liking`)
+            if let Some(stem) = low.strip_suffix("ing")
+                && stem.chars().count() >= 3
+            {
+                if self.has_clean_spelled_lemma(stem, stem, true, Some(&["verb"])) {
+                    return true;
+                }
+                let with_e = format!("{stem}e");
+                if self.has_clean_spelled_lemma(&with_e, &with_e, true, Some(&["verb"])) {
+                    return true;
+                }
+                let mut cs = stem.chars().rev();
+                if let (Some(c1), Some(c2)) = (cs.next(), cs.next())
+                    && c1 == c2
+                {
+                    let undoubled = &stem[..stem.len() - c1.len_utf8()];
+                    if undoubled.chars().count() >= 3
+                        && self.has_clean_spelled_lemma(
+                            undoubled,
+                            undoubled,
+                            true,
+                            Some(&["verb"]),
+                        )
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // Regular adverb `-ly` / comparative `-er` / superlative `-est` from valid adjective
+            if let Some(stem) = low.strip_suffix("ly")
+                && stem.chars().count() >= 3
+                && self.has_clean_spelled_lemma(stem, stem, true, Some(&["adj"]))
+            {
+                return true;
+            }
+            if let Some(stem) = low.strip_suffix("er")
+                && stem.chars().count() >= 3
+                && self.has_clean_spelled_lemma(stem, stem, true, Some(&["adj", "verb"]))
+            {
+                return true;
+            }
+            if let Some(stem) = low.strip_suffix("est")
+                && stem.chars().count() >= 3
+                && self.has_clean_spelled_lemma(stem, stem, true, Some(&["adj"]))
+            {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn has_clean_spelled_lemma(
+        &self,
+        typed_word: &str,
+        word_lower: &str,
+        require_lowercase_lemma: bool,
+        required_pos: Option<&[&str]>,
+    ) -> bool {
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT word, pos, register_tags, gloss FROM senses WHERE word_lower = ?1 LIMIT 24",
+        ) else {
+            return false;
+        };
+        let Ok(rows) = stmt.query_map(params![word_lower], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        }) else {
+            return false;
+        };
+
+        for row in rows.flatten() {
+            let (row_word, pos, reg_tags, gloss) = row;
+            if let Some(allowed) = required_pos
+                && !allowed.iter().any(|p| p.eq_ignore_ascii_case(pos.trim()))
+            {
+                continue;
+            }
+            // Case discipline:
+            // - Lowercase typed words ONLY match genuine lowercase dictionary lemmas
+            //   (so `Teh` surname / `TEH` acronym never blesses lowercase `teh`).
+            // - Capitalized typed words match either a lowercase lemma (sentence-initial `Ribbit`)
+            //   or an exact-case non-surname/non-place proper entry (e.g., `Kafkaesque`).
+            let case_ok = if require_lowercase_lemma {
+                row_word == word_lower
+            } else {
+                row_word == word_lower || row_word == typed_word
+            };
+            if !case_ok {
+                continue;
+            }
+
+            let tags = parse_tags(&reg_tags);
+            if tags.iter().any(|t| {
+                matches!(
+                    t.as_str(),
+                    "misspelling"
+                        | "eye-dialect"
+                        | "obsolete"
+                        | "archaic"
+                        | "dated"
+                        | "nonstandard"
+                )
+            }) {
+                continue;
+            }
+
+            let gl = gloss.trim().to_ascii_lowercase();
+            let bad_gloss = gl.starts_with("misspelling of")
+                || gl.starts_with("common misspelling of")
+                || gl.starts_with("deliberate misspelling of")
+                || gl.starts_with("eye dialect")
+                || gl.starts_with("obsolete spelling of")
+                || gl.starts_with("archaic spelling of")
+                || gl.starts_with("nonstandard spelling of")
+                || gl.starts_with("dated spelling of")
+                || gl.starts_with("uncommon spelling of")
+                || gl.starts_with("informal spelling of")
+                || gl.starts_with("proscribed")
+                || gl.starts_with("acronym of")
+                || gl.starts_with("initialism of")
+                || gl.starts_with("abbreviation of");
+            if bad_gloss {
+                continue;
+            }
+
+            // When matching a capitalized-only entry (not a lowercase common lemma),
+            // never accept generic surname / place-name stubs so sentence-start typos
+            // like "Teh cat" or "Hella world" stay flagged!
+            if row_word != word_lower {
+                let is_generic_name_stub = gl.starts_with("a surname")
+                    || gl.starts_with("surname")
+                    || gl.starts_with("a male given name")
+                    || gl.starts_with("a female given name")
+                    || gl.starts_with("a given name")
+                    || gl.starts_with("any of various place names")
+                    || gl.starts_with("a village")
+                    || gl.starts_with("a town")
+                    || gl.starts_with("a city")
+                    || gl.starts_with("a river")
+                    || gl.starts_with("a municipality");
+                if is_generic_name_stub {
+                    continue;
+                }
+            }
+
+            return true;
+        }
+        false
     }
 
     /// Looks up the concise primary gloss for a word from `senses` (indexed `<0.02 ms`),
@@ -1818,7 +2413,7 @@ pub fn word_span_at_cursor(text: &str, cursor_byte: usize) -> Option<(usize, usi
     while cur > 0 && !text.is_char_boundary(cur) {
         cur -= 1;
     }
-    let is_word_char = |c: char| c.is_alphabetic() || c == '\'' || c == '-';
+    let is_word_char = |c: char| c.is_alphabetic() || c == '\'' || c == '’' || c == '-';
 
     // Check char at cursor first; if non-word (e.g. cursor at end of word), step back 1 char
     let at_word = text[cur..]
@@ -1853,22 +2448,18 @@ pub fn word_span_at_cursor(text: &str, cursor_byte: usize) -> Option<(usize, usi
         }
     }
 
-    // Trim outer apostrophes/hyphens (e.g. `'hello'` -> `hello`)
+    // Trim outer apostrophes/hyphens (e.g. `'hello'` or `’hello’` -> `hello`)
     while start < end
-        && matches!(
-            text[start..end].chars().next(),
-            Some('\'' | '-')
-        )
+        && let Some(first) = text[start..end].chars().next()
+        && matches!(first, '\'' | '’' | '-')
     {
-        start += 1;
+        start += first.len_utf8();
     }
     while start < end
-        && matches!(
-            text[start..end].chars().next_back(),
-            Some('\'' | '-')
-        )
+        && let Some(last) = text[start..end].chars().next_back()
+        && matches!(last, '\'' | '’' | '-')
     {
-        end -= 1;
+        end -= last.len_utf8();
     }
     if start >= end {
         return None;
@@ -1988,6 +2579,179 @@ pub fn lookup_workspace_glossary(workspace_dir: &Path, word: &str) -> Option<Str
         }
     }
     None
+}
+
+/// Builds a tight (~120-token) Tier 2 AI Reverse Dictionary prompt for tip-of-the-tongue
+/// descriptions (e.g. `"the sound a frog makes"` or `"nostalgia for a place never visited"`).
+pub fn build_ai_reverse_prompt(
+    description: &str,
+    register: LexiconRegister,
+    existing_hits: &[String],
+) -> Vec<ChatMessage> {
+    let clean = strip_reverse_query_prefix(description);
+    let system = "You are a master lexicographer and reverse dictionary. Given a tip-of-the-tongue description, output 6 to 8 exact English words (or established phrases) that match best. Put the single most natural everyday word first, then evocative, literary, or precise alternatives. Output strictly one item per line in the exact format `word — concise 4-8 word definition/nuance`. No preamble, no numbering, no markdown.";
+    let mut user = format!(
+        "Register: {} ({})\nDescription: {}\n",
+        register.label(),
+        register.description(),
+        clean
+    );
+    if !existing_hits.is_empty() {
+        let list = existing_hits.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        user.push_str(&format!(
+            "Offline dictionary already suggested: {list} (include the best ones plus any stronger matches it missed).\n"
+        ));
+    }
+    user.push_str("Best matching words:");
+    vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: system.to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: user,
+        },
+    ]
+}
+
+/// Parses Tier 2 AI Reverse Dictionary `word — note` lines (stripping reasoning blocks, bullets,
+/// numbering, and quotes).
+pub fn parse_ai_reverse_response(raw: &str) -> Vec<(String, String)> {
+    let cleaned_all = crate::output_normalizer::normalize_assistant_output(raw, "").content;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for line in cleaned_all.lines() {
+        let cleaned = line
+            .trim()
+            .trim_start_matches(|c: char| {
+                c.is_ascii_digit() || matches!(c, '.' | ')' | '-' | '*' | '•')
+            })
+            .trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let (raw_w, note) = if let Some((w, n)) = cleaned.split_once('—') {
+            (w, n)
+        } else if let Some((w, n)) = cleaned.split_once(" - ") {
+            (w, n)
+        } else if let Some((w, n)) = cleaned.split_once(" – ") {
+            (w, n)
+        } else if let Some((w, n)) = cleaned.split_once(':') {
+            (w, n)
+        } else {
+            continue;
+        };
+        let word = raw_w
+            .trim()
+            .trim_matches(|c: char| matches!(c, '`' | '*' | '"' | '\'' | '(' | ')'))
+            .trim()
+            .to_string();
+        if word.is_empty()
+            || word.len() > 48
+            || word.split_whitespace().count() > 4
+            || !word.chars().any(char::is_alphabetic)
+        {
+            continue;
+        }
+        let key = word.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push((word, note.trim().to_string()));
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn extract_reverse_concepts(query: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "a", "an", "the", "what", "word", "words", "for", "that", "which", "who", "whom",
+        "whose", "someone", "something", "somebody", "person", "people", "thing", "things",
+        "makes", "make", "made", "making", "does", "do", "doing", "is", "are", "was", "were",
+        "be", "been", "being", "of", "in", "on", "at", "to", "from", "with", "by", "about",
+        "into", "onto", "when", "where", "you", "your", "they", "their", "it", "its", "like",
+        "very", "used", "called", "means", "meaning", "describe", "describes", "describing",
+        "feeling", "having", "has", "have", "had", "or", "and", "but", "as", "not", "no",
+        "one", "two", "another", "other", "between", "after", "before", "during", "over",
+        "under", "through", "without", "out", "up", "down",
+    ];
+    let stop_set: HashSet<&'static str> = STOP.iter().copied().collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in query.split(|c: char| !(c.is_alphanumeric() || c == '-')) {
+        let low = raw.trim_matches('-').to_ascii_lowercase();
+        if low.len() < 2 || stop_set.contains(low.as_str()) {
+            continue;
+        }
+        if seen.insert(low.clone()) {
+            out.push(low);
+        }
+    }
+    if out.is_empty() {
+        for raw in query.split(|c: char| !c.is_alphanumeric()) {
+            let low = raw.to_ascii_lowercase();
+            if low.len() >= 2 && seen.insert(low.clone()) {
+                out.push(low);
+            }
+        }
+    }
+    out
+}
+
+fn expand_reverse_concept(term: &str) -> Vec<String> {
+    let mut out = vec![term.to_string()];
+    let extras: &[&str] = match term {
+        "sound" | "sounds" | "noise" => &["sound", "cry", "call", "utterance", "voice", "noise"],
+        "smell" | "smells" | "scent" | "odor" | "odour" => {
+            &["smell", "odor", "odour", "scent", "aroma", "fragrance"]
+        }
+        "fear" | "afraid" | "scared" | "phobia" => &["fear", "phobia", "dread", "terror", "morbid"],
+        "love" | "loves" | "lover" | "loving" => &["love", "lover", "fond", "enthusiast", "passion"],
+        "eat" | "eats" | "eating" => &["eat", "eating", "feed", "feeding", "consume", "devour"],
+        "sleep" | "sleeping" => &["sleep", "sleeping", "slumber", "drowsy"],
+        "walk" | "walking" => &["walk", "walking", "stroll", "stride", "gait"],
+        "talk" | "talking" | "speak" | "speaking" => {
+            &["talk", "speak", "speech", "utterance", "chatter"]
+        }
+        "small" | "tiny" | "little" => &["small", "tiny", "little", "miniature", "diminutive"],
+        "big" | "huge" | "large" => &["large", "big", "huge", "enormous", "giant"],
+        "fast" | "quick" | "rapid" => &["fast", "quick", "rapid", "swift"],
+        "slow" => &["slow", "sluggish", "gradual"],
+        "sad" | "sadness" => &["sad", "sorrow", "grief", "melancholy", "mourn"],
+        "happy" | "happiness" => &["happy", "joy", "glad", "cheer", "delight"],
+        "angry" | "anger" => &["angry", "anger", "rage", "wrath", "fury"],
+        "bright" | "light" => &["bright", "light", "glow", "shine", "luminous"],
+        "dark" | "darkness" => &["dark", "darkness", "shadow", "gloom", "dim"],
+        "rain" | "raining" => &["rain", "rainfall", "shower", "downpour"],
+        "earth" | "ground" | "soil" | "dirt" => &["earth", "soil", "ground", "land"],
+        "heights" | "height" | "high" => &["height", "heights", "high", "altitude"],
+        "books" | "book" => &["book", "books", "reading", "library"],
+        "spiders" | "spider" => &["spider", "spiders", "arachnid"],
+        "old" | "ancient" => &["old", "ancient", "aged", "archaic", "antique"],
+        "kill" | "killing" => &["kill", "killing", "murder", "slaughter"],
+        "group" | "collection" => &["group", "collection", "cluster", "flock", "herd"],
+        _ => &[],
+    };
+    for &e in extras {
+        if !out.iter().any(|x| x == e) {
+            out.push(e.to_string());
+        }
+    }
+    out
+}
+
+fn gloss_contains_stem(gloss_lower: &str, term: &str) -> bool {
+    let stem = term
+        .strip_suffix("ing")
+        .or_else(|| term.strip_suffix("ed"))
+        .or_else(|| term.strip_suffix("es"))
+        .or_else(|| term.strip_suffix('s'))
+        .filter(|s| s.len() >= 3)
+        .unwrap_or(term);
+    gloss_lower.contains(stem)
 }
 
 /// Builds a tiny (~150-token) prompt for Ollama to rank verified local candidates by scene tone.
@@ -2776,6 +3540,144 @@ where
     install_lexicon_with_options(db_path, pack, &opts, cancel, on_progress).await
 }
 
+/// Formats a raw lexicon download/TLS/parse error into calm, user-facing prose for the GUI.
+pub fn sanitize_lexicon_error_for_ui(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("cancelled") {
+        "Download cancelled.".to_string()
+    } else if is_tls_cert_error(raw) {
+        "Could not verify the HTTPS certificate (common behind a VPN or corporate proxy). Click 'Retry (Skip TLS)' to download anyway.".to_string()
+    } else if low.contains("dns error") || low.contains("failed to lookup") || low.contains("connection refused") {
+        "Could not reach the dictionary server. Check your internet connection and click Retry.".to_string()
+    } else if low.contains("timed out") {
+        "Dictionary download timed out. Click Retry to try again.".to_string()
+    } else {
+        format!("Dictionary download failed: {}", raw.lines().next().unwrap_or(raw).trim())
+    }
+}
+
+fn replace_db_file_atomically(tmp_path: &Path, db_path: &Path) -> Result<()> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(tmp_path, db_path) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            // On Windows, `rename` fails with AlreadyExists when replacing an existing file.
+            if db_path.exists() {
+                let _ = std::fs::remove_file(db_path);
+                std::fs::rename(tmp_path, db_path).with_context(|| {
+                    format!(
+                        "failed to move lexicon db into {} (initial error: {first_err})",
+                        db_path.display()
+                    )
+                })
+            } else {
+                Err(first_err).with_context(|| {
+                    format!("failed to move lexicon db into {}", db_path.display())
+                })
+            }
+        }
+    }
+}
+
+/// Attempts the fast pre-built `.db.gz` Core Lexicon mirror (single verified SQLite download),
+/// returning `Ok(Some(status))` on success or `Ok(None)` so caller seamlessly falls back to upstream.
+async fn try_install_prebuilt_core_lexicon<F>(
+    http: &reqwest::Client,
+    db_path: &Path,
+    tmp_path: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Option<LexiconStatus>
+where
+    F: FnMut(LexiconProgress),
+{
+    let mirror_url = std::env::var("JINRAI_LEXICON_MIRROR_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| JINRAI_LEXICON_CORE_GZ_URL.to_string());
+
+    on_progress(LexiconProgress {
+        stage: "Fast Pack".to_string(),
+        detail: "Checking pre-built offline dictionary pack…".to_string(),
+        fraction: Some(0.05),
+    });
+
+    let resp = http
+        .get(&mirror_url)
+        .timeout(Duration::from_secs(25))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let total = resp.content_length();
+    let mut stream = resp.bytes_stream();
+    let mut gz_bytes: Vec<u8> = Vec::with_capacity(total.unwrap_or(8 * 1024 * 1024) as usize);
+    let mut last_tick = std::time::Instant::now();
+    while let Some(chunk_res) = stream.next().await {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let chunk = chunk_res.ok()?;
+        gz_bytes.extend_from_slice(&chunk);
+        if last_tick.elapsed() >= Duration::from_millis(120) {
+            last_tick = std::time::Instant::now();
+            let mb = gz_bytes.len() as f64 / (1024.0 * 1024.0);
+            let frac = total.map(|t| (gz_bytes.len() as f64 / t.max(1) as f64).clamp(0.0, 1.0) as f32);
+            on_progress(LexiconProgress {
+                stage: "Fast Pack".to_string(),
+                detail: format!("Downloading pre-built dictionary ({mb:.1} MB)…"),
+                fraction: frac,
+            });
+        }
+    }
+
+    let tmp_unpack = tmp_path.to_path_buf();
+    let unpacked_ok = tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut decoder = GzDecoder::new(&gz_bytes[..]);
+        let mut out_file = std::fs::File::create(&tmp_unpack)?;
+        std::io::copy(&mut decoder, &mut out_file)?;
+        // Verify SQLite header magic bytes before accepting
+        let mut magic = [0u8; 16];
+        let mut f = std::fs::File::open(&tmp_unpack)?;
+        f.read_exact(&mut magic)?;
+        if &magic != b"SQLite format 3\0" {
+            return Err(anyhow!("downloaded lexicon pack is not a valid SQLite database"));
+        }
+        Ok(())
+    })
+    .await
+    .ok()?
+    .is_ok();
+
+    if !unpacked_ok {
+        let _ = std::fs::remove_file(tmp_path);
+        return None;
+    }
+
+    if let Ok(store) = LexiconStore::open_readonly(tmp_path) {
+        // Ensure pre-built Core packs ship with Porter-stemmed `senses_fts` ready immediately
+        // so Reverse Lookup is `<5 ms` on the very first query with zero lazy-rebuild pause.
+        let _ = store.ensure_reverse_index();
+        let st = store.status();
+        drop(store);
+        if st.installed && st.sense_count >= 10_000 {
+            if replace_db_file_atomically(tmp_path, db_path).is_ok() {
+                return Some(LexiconStatus {
+                    db_path: db_path.to_path_buf(),
+                    ..st
+                });
+            }
+        }
+    }
+    let _ = std::fs::remove_file(tmp_path);
+    None
+}
+
 pub async fn install_lexicon_with_options<F>(
     db_path: &Path,
     pack: LexiconPack,
@@ -2787,10 +3689,24 @@ where
     F: FnMut(LexiconProgress),
 {
     let tmp_path = db_path.with_extension("db.tmp");
+    let http = build_lexicon_http_client(opts)?;
+
+    // Fast-path: try pre-built compressed Core SQLite pack first (falls back cleanly to live upstream)
+    if pack == LexiconPack::Core
+        && let Some(status) = try_install_prebuilt_core_lexicon(
+            &http,
+            db_path,
+            &tmp_path,
+            cancel,
+            &mut on_progress,
+        )
+        .await
+    {
+        return Ok(status);
+    }
+
     let store = LexiconStore::create_fresh(&tmp_path)?;
     drop(store);
-
-    let http = build_lexicon_http_client(opts)?;
 
     // 1. Open English WordNet (.xml.gz)
     on_progress(LexiconProgress {
@@ -2919,11 +3835,7 @@ where
     .await
     .map_err(|e| anyhow!("index build panicked: {e}"))??;
 
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::rename(&tmp_path, db_path)
-        .with_context(|| format!("failed to move lexicon db into {}", db_path.display()))?;
+    replace_db_file_atomically(&tmp_path, db_path)?;
 
     let status = LexiconStore::status_at(db_path);
     on_progress(LexiconProgress {
@@ -3340,5 +4252,157 @@ mod tests {
             ca_bundle_path: Some(PathBuf::from("/nonexistent/jinrai-missing-ca.pem")),
         })
         .is_err());
+
+        let tls_ui = sanitize_lexicon_error_for_ui("invalid peer certificate: UnknownIssuer");
+        assert!(tls_ui.contains("Retry (Skip TLS)"));
+        assert!(!tls_ui.contains("JINRAI_CA_BUNDLE"));
+        let dns_ui = sanitize_lexicon_error_for_ui("dns error: failed to lookup address");
+        assert!(dns_ui.contains("internet connection"));
+    }
+
+    #[test]
+    fn reverse_lookup_fts5_concept_expansion_lazy_migration_and_ai_verification() {
+        assert!(is_reverse_lookup_query("the sound a frog makes"));
+        assert!(is_reverse_lookup_query("?: frog"));
+        assert!(is_reverse_lookup_query("reverse: fear of heights"));
+        assert!(!is_reverse_lookup_query("croak"));
+        assert!(!is_reverse_lookup_query("   "));
+        assert_eq!(strip_reverse_query_prefix("?: sound a frog makes"), "sound a frog makes");
+        assert_eq!(strip_reverse_query_prefix("reverse: fear of heights"), "fear of heights");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "jinrai_rev_lex_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("lexicon.db");
+
+        {
+            let mut store = LexiconStore::create_fresh(&db_path).unwrap();
+            let wn_xml = r#"<LexicalResource>
+<Lexicon id="oewn">
+<LexicalEntry id="e1">
+  <Lemma writtenForm="croak" partOfSpeech="n"/>
+  <Sense id="s1" synset="syn1"/>
+</LexicalEntry>
+<LexicalEntry id="e2">
+  <Lemma writtenForm="ribbit" partOfSpeech="n"/>
+  <Sense id="s2" synset="syn2"/>
+</LexicalEntry>
+<LexicalEntry id="e3">
+  <Lemma writtenForm="acrophobia" partOfSpeech="n"/>
+  <Sense id="s3" synset="syn3"/>
+</LexicalEntry>
+<LexicalEntry id="e4">
+  <Lemma writtenForm="petrichor" partOfSpeech="n"/>
+  <Sense id="s4" synset="syn4"/>
+</LexicalEntry>
+<LexicalEntry id="e5">
+  <Lemma writtenForm="ice cream" partOfSpeech="n"/>
+  <Sense id="s5" synset="syn5"/>
+</LexicalEntry>
+<Synset id="syn1" partOfSpeech="n">
+  <Definition>a harsh hoarse utterance made by a frog or a crow</Definition>
+</Synset>
+<Synset id="syn2" partOfSpeech="n">
+  <Definition>the characteristic sound made by a frog</Definition>
+</Synset>
+<Synset id="syn3" partOfSpeech="n">
+  <Definition>a morbid fear of great heights</Definition>
+</Synset>
+<Synset id="syn4" partOfSpeech="n">
+  <Definition>the earthy scent produced when rain falls on dry soil</Definition>
+</Synset>
+<Synset id="syn5" partOfSpeech="n">
+  <Definition>frozen dessert containing cream and sugar and flavoring</Definition>
+</Synset>
+</Lexicon>
+</LexicalResource>"#;
+            let imported = store.import_oewn_reader(wn_xml.as_bytes()).unwrap();
+            assert_eq!(imported, 5);
+            store.create_indexes().unwrap();
+            store.set_meta("pack", "core").unwrap();
+        }
+
+        // 1. Standard FTS5 + 1-hop concept expansion (`sound` -> `utterance`, `smell` -> `scent`)
+        {
+            let ro = LexiconStore::open_readonly(&db_path).unwrap();
+            let frog_hits = ro.reverse_lookup("the sound a frog makes", LexiconRegister::Prose, 8);
+            let words: Vec<&str> = frog_hits.iter().map(|h| h.word.as_str()).collect();
+            assert!(
+                words.contains(&"croak") && words.contains(&"ribbit"),
+                "expected croak & ribbit for frog sound, got {words:?}"
+            );
+            assert!(frog_hits.iter().all(|h| h.source == "local"));
+
+            let fear_hits = ro.reverse_lookup("fear of heights", LexiconRegister::Prose, 8);
+            assert_eq!(fear_hits.first().map(|h| h.word.as_str()), Some("acrophobia"));
+
+            let rain_hits = ro.reverse_lookup("smell of rain on dry soil", LexiconRegister::Prose, 8);
+            assert_eq!(rain_hits.first().map(|h| h.word.as_str()), Some("petrichor"));
+        }
+
+        // 2. Lazy migration on pre-existing lexicon.db without `senses_fts`
+        {
+            let rw = Connection::open(&db_path).unwrap();
+            rw.execute("DROP TABLE senses_fts", []).unwrap();
+        }
+        {
+            let ro = LexiconStore::open_readonly(&db_path).unwrap();
+            let hits = ro.reverse_lookup("the sound a frog makes", LexiconRegister::Prose, 8);
+            assert!(
+                hits.iter().any(|h| h.word == "croak"),
+                "expected lazy senses_fts rebuild to return croak, got {hits:?}"
+            );
+            // Verify `senses_fts` was persisted on disk
+            let has_fts: i64 = ro
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='senses_fts'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(has_fts, 1);
+        }
+
+        // 3. Tier 2 AI Reverse parser + lexicon.db verification
+        let raw_ai = "<think>Thinking about frog calls...</think>\n1. croak — harsh low frog call\n- anemoia: nostalgia for a time you never knew\n3. ribbit - classic frog sound\n";
+        let parsed = parse_ai_reverse_response(raw_ai);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].0, "croak");
+        assert_eq!(parsed[1].0, "anemoia");
+        assert_eq!(parsed[2].0, "ribbit");
+
+        let ro = LexiconStore::open_readonly(&db_path).unwrap();
+        let verified = ro.verify_ai_reverse_candidates(&parsed, LexiconRegister::Prose);
+        assert_eq!(verified.len(), 3);
+        assert_eq!(verified[0].word, "croak");
+        assert_eq!(verified[0].source, "ai-verified");
+        assert!(verified[0].gloss.contains("frog"));
+        assert_eq!(verified[1].word, "anemoia");
+        assert_eq!(verified[1].source, "ai");
+        assert!(verified[1].gloss.contains("nostalgia"));
+        assert_eq!(verified[2].word, "ribbit");
+        assert_eq!(verified[2].source, "ai-verified");
+
+        // 4. macOS smart-quote apostrophe handling in `word_span_at_cursor` + cross-platform atomic replace
+        let smart = "The frog’s ribbit echoed";
+        let (_, _, w) = word_span_at_cursor(smart, 6).unwrap();
+        assert_eq!(w, "frog’s");
+        let quoted = "’ribbit’";
+        let (_, _, wq) = word_span_at_cursor(quoted, 4).unwrap();
+        assert_eq!(wq, "ribbit");
+
+        let tmp_next = tmp.join("lexicon.db.tmp");
+        std::fs::copy(&db_path, &tmp_next).unwrap();
+        replace_db_file_atomically(&tmp_next, &db_path).unwrap();
+        assert!(db_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

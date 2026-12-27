@@ -83,11 +83,11 @@
 
     <line x1="16" y1="120" x2="296" y2="120" stroke="#334155"/>
     <text x="16" y="144" class="body">• Sends compact outline + ONLY</text>
-    <text x="16" y="162" class="body">  the targeted subtree, rows, or page.</text>
-    <text x="16" y="186" class="body">• Never dumps 200-page PDFs or</text>
-    <text x="16" y="204" class="body">  giant spreadsheets into VRAM.</text>
-    <text x="16" y="228" class="body">• Strict Question Guard: questions</text>
-    <text x="16" y="246" class="body">  never auto-arm file writes.</text>
+    <text x="16" y="162" class="body">  pinned (`/pin`) or targeted slices.</text>
+    <text x="16" y="186" class="body">• Never dumps 200-page PDFs, DOCX,</text>
+    <text x="16" y="204" class="body">  or giant spreadsheets into VRAM.</text>
+    <text x="16" y="228" class="body">• Strict Question Guard + StreamGuard</text>
+    <text x="16" y="246" class="body">  (stops runaway loops &amp; 16k spirals).</text>
     <text x="16" y="266" class="muted">Live Intent Pill lets you override before Enter.</text>
   </g>
 
@@ -190,11 +190,11 @@
     <text x="16" y="128" class="monoEmerald">Alt+Y Approve • Alt+Shift+Y All • Alt+N Reject</text>
 
     <line x1="16" y1="146" x2="452" y2="146" stroke="#334155"/>
-    <text x="16" y="168" class="h3">Atomic Write + Rolling Backups</text>
-    <text x="16" y="190" class="body">• Saves timestamped copy under `.jinrai-backups/`</text>
-    <text x="16" y="208" class="body">  before EVERY write (in both Approval &amp; YOLO modes).</text>
+    <text x="16" y="168" class="h3">Atomic Write + Time-Travel History (`/history`)</text>
+    <text x="16" y="190" class="body">• Saves provenance snapshot under `.jinrai-backups/`</text>
+    <text x="16" y="208" class="body">  before EVERY write (30/file; diff + Pre-Restore undo).</text>
     <text x="16" y="230" class="body">• Auto-focuses edited node &amp; restores stashed draft if</text>
-    <text x="16" y="248" class="body">  triggered from `Ctrl+I` while editing another file.</text>
+    <text x="16" y="248" class="body">  triggered from `Alt+I` or Zen word-level redline.</text>
   </g>
 
   <!-- OUTCOME 2: Local/LAN 1-Shot Silent Auto-Repair (Middle) -->
@@ -240,6 +240,6 @@
   <g transform="translate(36, 758)">
     <rect width="1368" height="74" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
     <text x="20" y="28" class="h3">Why This Matters in Daily Work</text>
-    <text x="20" y="52" class="body">Edit `.md`, `.csv`, `.xlsx`, `.json`, `.yaml`, `.toml`, and `.xml` across Ollama, Gemini, Claude, or GPT with consistent diffs, preserved Excel formulas, and zero half-written corrupted files.</text>
+    <text x="20" y="52" class="body">Edit `.md`, `.csv`, `.xlsx`, `.json`, `.yaml`, `.toml`, and `.xml` safely across Ollama, Gemini, Claude, or GPT—and read/export `.docx`, `.odt`, `.pdf`, and `.html` offline with Time-Travel History.</text>
   </g>
 </svg>

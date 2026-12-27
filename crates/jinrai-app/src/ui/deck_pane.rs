@@ -1701,7 +1701,7 @@ impl JinraiApp {
                                     Button::new("deck-inspect-pull")
                                         .outline()
                                         .xsmall()
-                                        .icon(Icon::new(IconName::HandGrab))
+                                        .icon(Icon::new(IconName::Hand))
                                         .tooltip("Yank this render's ComfyUI prompt into Prompt (y)")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
@@ -1744,14 +1744,21 @@ impl JinraiApp {
             )
             .child(
                 div()
-                    .id("jinrai-deck-inspect-body")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("jinrai-deck-inspect-body")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.deck.view_scroll)
+                            .p_3()
+                            .pr_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
                     .child({
                         let inspect_img_el = if let Some(src) = preview_src {
                             if inspect_sw > 20.0 && inspect_sh > 20.0 {
@@ -1982,6 +1989,8 @@ impl JinraiApp {
                                 .child(prompt_text),
                         )
                     }),
+                    )
+                    .child(Scrollbar::vertical(&self.deck.view_scroll)),
             )
     }
 
@@ -2088,7 +2097,7 @@ impl JinraiApp {
                                         )))
                                         .outline()
                                         .xsmall()
-                                        .icon(Icon::new(IconName::HandGrab))
+                                        .icon(Icon::new(IconName::Hand))
                                         .tooltip(format!("Yank slot {slot_lbl} prompt into Prompt"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&it_pull, window, cx);
@@ -2212,14 +2221,21 @@ impl JinraiApp {
             )
             .child(
                 div()
-                    .id("jinrai-deck-compare-body")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("jinrai-deck-compare-body")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.deck.view_scroll)
+                            .p_2()
+                            .pr_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
                     .child(
                         div()
                             .w_full()
@@ -2313,6 +2329,8 @@ impl JinraiApp {
                         }
                         diff_box
                     }),
+                    )
+                    .child(Scrollbar::vertical(&self.deck.view_scroll)),
             )
     }
 
@@ -2492,16 +2510,22 @@ impl JinraiApp {
         };
 
         div()
-            .id("jinrai-deck-matrix")
-            .test_support()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_3()
+            .child(
+                div()
+                    .id("jinrai-deck-matrix")
+                    .test_support()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.deck.view_scroll)
+                    .p_3()
+                    .pr_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
             .child(
                 div()
                     .w_full()
@@ -2619,7 +2643,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .disabled(fallback_src.is_none())
-                                            .icon(Icon::new(IconName::HandGrab))
+                                            .icon(Icon::new(IconName::Hand))
                                             .tooltip(if let Some((_, src)) = fallback_src.as_ref() {
                                                 format!("Yank {src} into Matrix prompt editor")
                                             } else {
@@ -2798,7 +2822,9 @@ impl JinraiApp {
                             .child(strip),
                     )
                 },
+            ),
             )
+            .child(Scrollbar::vertical(&self.deck.view_scroll))
     }
 
     /// Floating multi-select checklist overlay anchored beneath the Deck → Matrix dropdown trigger
@@ -3917,7 +3943,7 @@ impl JinraiApp {
                             Button::new("deck-spark-pull")
                                 .outline()
                                 .xsmall()
-                                .icon(Icon::new(IconName::HandGrab))
+                                .icon(Icon::new(IconName::Hand))
                                 .tooltip(pull_all_tip)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.pull_lexicon_spark_selection(window, cx);
@@ -4029,7 +4055,7 @@ impl JinraiApp {
                                     )))
                                     .outline()
                                     .xsmall()
-                                    .icon(Icon::new(IconName::HandGrab))
+                                    .icon(Icon::new(IconName::Hand))
                                     .tooltip("Yank just this card into Prompt")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.pull_text_into_prompt(

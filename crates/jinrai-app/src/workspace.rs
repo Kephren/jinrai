@@ -67,11 +67,16 @@ impl JinraiApp {
             self.workspace.target_words =
                 read_style_guide(&root).and_then(|sg| parse_style_guide_target_words(&sg));
             self.workspace.manuscript_stats = Some(stats);
+            self.prompt.workspace_style_baseline = Some(build_workspace_style_baseline(
+                &root,
+                self.workspace.active_doc.as_deref(),
+            ));
         } else {
             self.workspace.manuscript_stats = None;
             self.workspace.manuscript_baseline_words = None;
             self.workspace.manuscript_style_register = None;
             self.workspace.target_words = None;
+            self.prompt.workspace_style_baseline = None;
         }
     }
 
@@ -278,6 +283,46 @@ impl JinraiApp {
             }
         }
         cx.notify();
+    }
+
+    /// Ensures the active session has an attached workspace directory, lazily creating and
+    /// attaching `<OS Documents>/jinrai/<session-slug>/` on first file/save/scaffold/board action
+    /// so sessions never hit `"Attach a Workspace folder first"` while unused chats leave zero clutter.
+    pub(crate) fn ensure_session_workspace_dir(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        if let Some(existing) = self.workspace.dir.clone() {
+            return Some(existing);
+        }
+        let target = default_session_workspace_dir(&self.active_session_name());
+        if let Err(err) = std::fs::create_dir_all(&target) {
+            self.status_text = SharedString::from(format!(
+                "Could not create default session workspace: {err}"
+            ));
+            cx.notify();
+            return None;
+        }
+        let canon = std::fs::canonicalize(&target).unwrap_or(target);
+        let canon_str = canon.to_string_lossy().to_string();
+        self.workspace.dir = Some(canon.clone());
+        if let Some(win) = window {
+            self.workspace.dir_input.update(cx, |inp, cx| {
+                inp.set_value(canon_str.clone(), win, cx);
+            });
+        }
+        let _ = self.store.update_session_workspace(
+            &self.active_session_id,
+            Some(&canon_str),
+            self.layout.doc_col_open,
+            self.workspace.active_doc.as_deref(),
+        );
+        self.refresh_workspace_files();
+        self.refresh_pinned_context_cache();
+        self.trigger_workspace_index_sync(cx);
+        self.refresh_predictive_sources();
+        Some(canon)
     }
 
     pub(crate) fn create_default_session_workspace(
@@ -1027,10 +1072,10 @@ impl JinraiApp {
                 cx.notify();
                 return;
             }
-            let snippet = doc.raw[node.entry_start..node.byte_end]
+            let raw_snippet = doc.raw[node.entry_start..node.byte_end]
                 .strip_suffix('\n')
-                .unwrap_or(&doc.raw[node.entry_start..node.byte_end])
-                .to_string();
+                .unwrap_or(&doc.raw[node.entry_start..node.byte_end]);
+            let snippet = maybe_pretty_format_yanked_snippet(raw_snippet, doc.format);
 
             if self.workspace.editing_file.is_none() {
                 self.workspace.edit_saved_draft = self.prompt.input.read(cx).value().to_string();
@@ -1085,21 +1130,31 @@ impl JinraiApp {
                     return;
                 }
             }
+            let sheet_i = self
+                .doc
+                .active_table_sheet
+                .min(wb.sheets.len().saturating_sub(1));
             let target = if let Some(tgt) = target_opt {
-                parse_table_snippet_target(&wb, self.doc.active_table_sheet, tgt)
+                parse_table_snippet_target(&wb, sheet_i, tgt)
+            } else if let Some((r_idx, c_idx)) = self.doc.active_table_selected_cell {
+                Some(TableSnippetTarget::Cell {
+                    sheet_idx: sheet_i,
+                    row_idx: Some(r_idx),
+                    col_idx: c_idx,
+                })
             } else if let Some(r_idx) = self.doc.active_table_selected_row {
                 Some(TableSnippetTarget::Row {
-                    sheet_idx: self.doc.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    sheet_idx: sheet_i,
                     row_idx: r_idx,
                 })
             } else if let Some(c_idx) = self.doc.active_table_selected_col {
                 Some(TableSnippetTarget::Column {
-                    sheet_idx: self.doc.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    sheet_idx: sheet_i,
                     col_idx: c_idx,
                 })
             } else {
                 Some(TableSnippetTarget::Row {
-                    sheet_idx: self.doc.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    sheet_idx: sheet_i,
                     row_idx: 0,
                 })
             };
@@ -1253,6 +1308,7 @@ impl JinraiApp {
             return;
         };
         let new_content = self.prompt.input.read(cx).value().to_string();
+        self.workspace.edit_commit_error = None;
         if let Some(active_snip) = self.workspace.editing_snippet.clone() {
             match active_snip {
                 ActiveSnippetEdit::Structured(target_path) => {
@@ -1285,8 +1341,10 @@ impl JinraiApp {
                     let spliced_full = match apply_structured_splice(&base_doc, &splice) {
                         Ok((full_text, _)) => full_text,
                         Err(err) => {
+                            let msg = format!("{err}");
+                            self.workspace.edit_commit_error = Some(msg.clone());
                             self.status_text = SharedString::from(format!(
-                                "Snippet splice blocked: {err} — fix syntax or press Ctrl+L to discard"
+                                "Snippet splice blocked: {msg} — use Ask AI to Fix, Open Full File, or Revert above"
                             ));
                             cx.notify();
                             return;
@@ -1332,14 +1390,12 @@ impl JinraiApp {
                                 self.workspace.editing_snippet = None;
                                 self.workspace.edit_original_content.clear();
                                 let next_prompt = if discuss {
-                                    format!("Let's discuss {next_target_path} in {norm_rel}: ")
+                                    format!("{norm_rel}::{next_target_path} ")
                                 } else {
                                     std::mem::take(&mut self.workspace.edit_saved_draft)
                                 };
                                 self.workspace.edit_saved_draft.clear();
-                                self.prompt.input.update(cx, |ed, cx| {
-                                    ed.set_value(next_prompt, window, cx);
-                                });
+                                self.set_prompt_text_at_end(next_prompt, true, window, cx);
                                 self.status_text = SharedString::from(format!(
                                     "Spliced {norm_rel} :: {next_target_path} (+{} / -{})",
                                     diff.added, diff.removed
@@ -1384,7 +1440,9 @@ impl JinraiApp {
                     ) {
                         Ok(res) => res,
                         Err(err) => {
-                            self.status_text = SharedString::from(format!("Section splice failed: {err}"));
+                            let msg = format!("{err}");
+                            self.workspace.edit_commit_error = Some(msg.clone());
+                            self.status_text = SharedString::from(format!("Section splice failed: {msg}"));
                             cx.notify();
                             return;
                         }
@@ -1414,14 +1472,12 @@ impl JinraiApp {
                                 self.workspace.editing_snippet = None;
                                 self.workspace.edit_original_content.clear();
                                 let next_prompt = if discuss {
-                                    format!("Let's discuss {next_slug} in {written_rel}: ")
+                                    format!("{written_rel}::section[{next_slug}] ")
                                 } else {
                                     std::mem::take(&mut self.workspace.edit_saved_draft)
                                 };
                                 self.workspace.edit_saved_draft.clear();
-                                self.prompt.input.update(cx, |ed, cx| {
-                                    ed.set_value(next_prompt, window, cx);
-                                });
+                                self.set_prompt_text_at_end(next_prompt, true, window, cx);
                                 self.status_text = SharedString::from(format!(
                                     "Spliced {written_rel} :: {next_slug} (+{} / -{})",
                                     diff.added, diff.removed
@@ -1459,8 +1515,10 @@ impl JinraiApp {
                         match apply_table_snippet(&base_wb, &target, &new_content) {
                             Ok(res) => res,
                             Err(err) => {
+                                let msg = format!("{err}");
+                                self.workspace.edit_commit_error = Some(msg.clone());
                                 self.status_text = SharedString::from(format!(
-                                    "Table snippet blocked: {err} — fix syntax or press Ctrl+L to discard"
+                                    "Table snippet blocked: {msg} — use Ask AI to Fix, Open Full File, or Revert above"
                                 ));
                                 cx.notify();
                                 return;
@@ -1495,14 +1553,24 @@ impl JinraiApp {
                                 self.workspace.editing_snippet = None;
                                 self.workspace.edit_original_content.clear();
                                 let next_prompt = if discuss {
-                                    format!("Let's discuss {label} in {written_rel}: ")
+                                    if self.doc.active_table_selected_cell.is_some() {
+                                        self.workspace.dataspace_depth =
+                                            self.workspace.dataspace_depth.max(3);
+                                    } else if self.doc.active_table_selected_row.is_some()
+                                        || self.doc.active_table_selected_col.is_some()
+                                    {
+                                        self.workspace.dataspace_depth =
+                                            self.workspace.dataspace_depth.max(2);
+                                    }
+                                    let addr = self
+                                        .focused_dataspace_address(true)
+                                        .unwrap_or_else(|| written_rel.clone());
+                                    format!("{addr} ")
                                 } else {
                                     std::mem::take(&mut self.workspace.edit_saved_draft)
                                 };
                                 self.workspace.edit_saved_draft.clear();
-                                self.prompt.input.update(cx, |ed, cx| {
-                                    ed.set_value(next_prompt, window, cx);
-                                });
+                                self.set_prompt_text_at_end(next_prompt, true, window, cx);
                                 self.status_text = SharedString::from(format!(
                                     "Committed {written_rel} :: {label} (+{} / -{})",
                                     diff.added, diff.removed
@@ -1547,14 +1615,12 @@ impl JinraiApp {
                     self.workspace.editing_file = None;
                     self.workspace.edit_original_content.clear();
                     let next_prompt = if discuss {
-                        format!("Let's discuss {norm_rel}: ")
+                        format!("{norm_rel} ")
                     } else {
                         std::mem::take(&mut self.workspace.edit_saved_draft)
                     };
                     self.workspace.edit_saved_draft.clear();
-                    self.prompt.input.update(cx, |ed, cx| {
-                        ed.set_value(next_prompt, window, cx);
-                    });
+                    self.set_prompt_text_at_end(next_prompt, true, window, cx);
                     self.status_text = SharedString::from(format!(
                         "Committed {norm_rel} (+{} / -{})",
                         diff.added, diff.removed
@@ -1574,6 +1640,79 @@ impl JinraiApp {
         cx.notify();
     }
 
+
+    pub(crate) fn revert_ws_snippet_edit_in_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let orig = self.workspace.edit_original_content.clone();
+        self.workspace.edit_commit_error = None;
+        self.prompt.input.update(cx, |ed, cx| {
+            ed.set_value(orig, window, cx);
+            ed.focus(window, cx);
+        });
+        self.status_text = SharedString::from("Reverted snippet to original content");
+        cx.notify();
+    }
+
+    pub(crate) fn promote_ws_snippet_edit_to_full_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rel) = self.workspace.editing_file.clone() else {
+            return;
+        };
+        self.workspace.editing_file = None;
+        self.workspace.editing_snippet = None;
+        self.workspace.edit_original_content.clear();
+        self.workspace.edit_commit_error = None;
+        self.start_edit_ws_file_in_prompt(Some(rel), window, cx);
+    }
+
+    pub(crate) fn ask_ai_to_fix_ws_snippet_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rel) = self.workspace.editing_file.clone() else {
+            return;
+        };
+        let target_lbl = self
+            .workspace
+            .editing_snippet
+            .as_ref()
+            .map(|s| s.display_label(self.doc.active_table.as_ref()))
+            .unwrap_or_default();
+        let draft = self.prompt.input.read(cx).value().to_string();
+        let err_detail = self
+            .workspace
+            .edit_commit_error
+            .clone()
+            .unwrap_or_else(|| "syntax/format error".to_string());
+        self.workspace.editing_file = None;
+        self.workspace.editing_snippet = None;
+        self.workspace.edit_original_content.clear();
+        self.workspace.edit_commit_error = None;
+        self.workspace.edit_saved_draft.clear();
+
+        let addr = if target_lbl.is_empty() {
+            rel.clone()
+        } else {
+            format!("{rel}::{target_lbl}")
+        };
+        let prompt = format!(
+            "{addr} apply my intended edit below and fix the syntax error ({err_detail}):\n```\n{}\n```",
+            draft.trim_end()
+        );
+        self.prompt.input.update(cx, |ed, cx| {
+            ed.set_value(prompt, window, cx);
+            ed.focus(window, cx);
+        });
+        self.on_prompt_changed(cx);
+        self.send_prompt(window, cx);
+    }
 
     pub(crate) fn cancel_edit_ws_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rel) = self.workspace.editing_file.take() else {
@@ -1601,6 +1740,7 @@ impl JinraiApp {
             _ => None,
         };
         self.workspace.edit_original_content.clear();
+        self.workspace.edit_commit_error = None;
         let restored = std::mem::take(&mut self.workspace.edit_saved_draft);
         self.prompt.input.update(cx, |ed, cx| {
             ed.set_value(restored, window, cx);
@@ -1644,7 +1784,10 @@ impl JinraiApp {
 
 
     pub(crate) fn current_overlay_state(&self) -> OverlayState {
-        if self.overlays.pending_delete_session.is_some() || self.overlays.pending_delete_turn.is_some() {
+        if self.overlays.pending_delete_session.is_some()
+            || self.overlays.pending_delete_turn.is_some()
+            || self.overlays.pending_delete_provider.is_some()
+        {
             OverlayState::ConfirmDelete
         } else if self.overlays.global_online_confirm_open {
             OverlayState::SettingsModal
@@ -1910,6 +2053,133 @@ impl JinraiApp {
     pub(crate) fn clear_pending_ws_approvals(&mut self) {
         self.workspace.pending_approvals.clear();
         self.workspace.pending_idx = 0;
+        self.workspace.approval_prev_doc = None;
+    }
+
+    pub(crate) fn propose_prompt_draft_diff(
+        &mut self,
+        selection: Option<std::ops::Range<usize>>,
+        original_full: String,
+        revised_text: String,
+        notes: Option<String>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> WsWriteOutcome {
+        let label = if selection.is_some() {
+            "Prompt selection"
+        } else {
+            "Prompt draft"
+        };
+        let old_slice: &str = if let Some(ref r) = selection {
+            let mut s = r.start.min(original_full.len());
+            while s > 0 && !original_full.is_char_boundary(s) {
+                s -= 1;
+            }
+            let mut e = r.end.min(original_full.len()).max(s);
+            while e > s && !original_full.is_char_boundary(e) {
+                e -= 1;
+            }
+            &original_full[s..e]
+        } else {
+            original_full.as_str()
+        };
+        let diff = unified_diff(old_slice, &revised_text, label);
+        if old_slice == revised_text || (diff.added == 0 && diff.removed == 0) {
+            self.status_text = SharedString::from(format!(
+                "{label} already clean (no changes needed)"
+            ));
+            cx.notify();
+            return WsWriteOutcome::NoChanges {
+                rel_path: label.to_string(),
+            };
+        }
+
+        if self.workspace.pending_approvals.is_empty() {
+            self.workspace.approval_prev_doc = Some((
+                self.doc.title.clone(),
+                self.doc.content.clone(),
+                self.layout.doc_col_open,
+            ));
+        }
+
+        let clean_notes = notes
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        let added = diff.added;
+        let removed = diff.removed;
+        let item = PendingWsApproval {
+            target: ApprovalTarget::PromptDraft {
+                selection,
+                original_full,
+            },
+            rel_path: label.to_string(),
+            new_content: revised_text,
+            diff,
+            notes: clean_notes,
+            workbook_write: None,
+            focus_target: None,
+            focus_line: None,
+        };
+
+        if let Some(existing) = self
+            .workspace
+            .pending_approvals
+            .iter()
+            .position(|p| p.is_prompt_draft())
+        {
+            self.workspace.pending_approvals[existing] = item;
+            self.workspace.pending_idx = existing;
+        } else {
+            let idx = self.workspace.pending_approvals.len();
+            self.workspace.pending_approvals.push(item);
+            self.workspace.pending_idx = idx;
+        }
+
+        self.sync_pending_approval_diff_view(window, cx);
+        self.status_text = SharedString::from(format!(
+            "Review suggested revision to {label} (+{added} / -{removed}) — Alt+Y Approve • Alt+N Reject"
+        ));
+        cx.notify();
+        WsWriteOutcome::QueuedForApproval {
+            count: 1,
+            primary_rel: label.to_string(),
+            added,
+            removed,
+        }
+    }
+
+    fn restore_doc_after_prompt_approval(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = self.workspace.approval_prev_doc.take();
+        let prev_open = prev.as_ref().map(|(_, _, open)| *open);
+        if let Some(active) = self.workspace.active_doc.clone() {
+            if self
+                .doc
+                .active_table_editor
+                .as_ref()
+                .is_some_and(|te| te.rel_path == active)
+            {
+                self.doc.title = SharedString::from(active);
+            } else if self.workspace.editing_file.as_deref() == Some(active.as_str()) {
+                let cur_txt = self.prompt.input.read(cx).value().to_string();
+                self.doc.title = SharedString::from(active);
+                self.doc.content = SharedString::from(cur_txt);
+                self.sync_doc_views(window, cx);
+            } else {
+                self.open_workspace_doc(&active, window, cx);
+            }
+        } else if let Some((prev_title, prev_content, _)) = prev {
+            self.doc.title = prev_title;
+            self.doc.content = prev_content;
+            self.sync_doc_views(window, cx);
+        }
+        // Apply after `open_workspace_doc` (which unconditionally opens `doc_col_open = true`).
+        if let Some(open) = prev_open {
+            self.layout.doc_col_open = open;
+        }
     }
 
 
@@ -1933,23 +2203,37 @@ impl JinraiApp {
         } else {
             String::new()
         };
-        let diff_md = format!(
-            "### Proposed edit{queue_tag} to `{}` (+{} / -{})\n\n```diff\n{}\n```\n",
-            pending.rel_path,
-            pending.diff.added,
-            pending.diff.removed,
-            if pending.diff.unified.trim().is_empty() {
-                "(no line changes)".to_string()
-            } else {
-                pending.diff.unified.clone()
-            }
-        );
+        let unified_body = if pending.diff.unified.trim().is_empty() {
+            "(no line changes)".to_string()
+        } else {
+            pending.diff.unified.clone()
+        };
+        let diff_md = if pending.is_prompt_draft() {
+            let notes_section = pending
+                .notes
+                .as_deref()
+                .map(|n| format!("{n}\n\n"))
+                .unwrap_or_default();
+            format!(
+                "### Proposed revision{queue_tag} to **{}** (+{} / -{})\n\n{notes_section}```diff\n{unified_body}\n```\n",
+                pending.rel_path, pending.diff.added, pending.diff.removed
+            )
+        } else {
+            format!(
+                "### Proposed edit{queue_tag} to `{}` (+{} / -{})\n\n```diff\n{unified_body}\n```\n",
+                pending.rel_path, pending.diff.added, pending.diff.removed
+            )
+        };
         self.layout.doc_col_open = true;
         if self.layout.zen_mode {
             self.layout.zen_preview_open = true;
         }
         self.workspace.panel_open = false;
-        self.doc.title = SharedString::from(format!("Diff{queue_tag}: {}", pending.rel_path));
+        self.doc.title = SharedString::from(if pending.is_prompt_draft() {
+            format!("Review{queue_tag}: {}", pending.rel_path)
+        } else {
+            format!("Diff{queue_tag}: {}", pending.rel_path)
+        });
         self.doc.content = SharedString::from(diff_md);
         self.sync_doc_views(window, cx);
     }
@@ -2045,9 +2329,11 @@ impl JinraiApp {
             match apply_table_patch(&base_wb, &patch) {
                 Ok((updated_wb, diff)) => {
                     prepared.push(PendingWsApproval {
+                        target: ApprovalTarget::WorkspaceFile,
                         rel_path: norm_rel,
                         new_content: String::new(),
                         diff,
+                        notes: None,
                         workbook_write: Some(updated_wb),
                         focus_target: None,
                         focus_line: None,
@@ -2063,6 +2349,8 @@ impl JinraiApp {
                             kind: ValidatorRepairKind::TablePatch,
                             error_msg: err_str.clone(),
                             failed_block: format_table_patch_json(&patch),
+                            user_prompt: None,
+                            live_context: None,
                         });
                     }
                     last_err = Some(err_str);
@@ -2174,6 +2462,7 @@ impl JinraiApp {
             focus_line: Option<usize>,
         }
         let mut working_docs: Vec<WorkingSpliceDoc> = Vec::new();
+        let mut md_text_writes: Vec<(ProposedFileWrite, Option<String>, Option<usize>)> = Vec::new();
         let mut last_err: Option<String> = None;
         let mut first_repair: Option<PendingValidatorRepair> = None;
 
@@ -2186,6 +2475,41 @@ impl JinraiApp {
                 }
             };
             let Some(fmt) = StructuredFormat::from_path(&target) else {
+                // Also support surgical `jinrai-splice` on Markdown & plain text files
+                // (`target="section[summary]"` or `lines="5-12"`) instead of failing!
+                if !is_binary_workspace_path(&target)
+                    && let Ok(orig_raw) = std::fs::read_to_string(&target)
+                {
+                    let base_raw = md_text_writes
+                        .iter()
+                        .find(|(p, _, _)| p.rel_path == norm_rel)
+                        .map(|(p, _, _)| p.new_content.clone())
+                        .unwrap_or(orig_raw);
+                    match apply_text_or_markdown_splice(&base_raw, &norm_rel, &splice) {
+                        Ok((updated_text, focus_line)) => {
+                            if let Some(existing) =
+                                md_text_writes.iter_mut().find(|(p, _, _)| p.rel_path == norm_rel)
+                            {
+                                existing.0.new_content = updated_text;
+                                existing.1 = splice.target.clone();
+                                existing.2 = focus_line;
+                            } else {
+                                md_text_writes.push((
+                                    ProposedFileWrite {
+                                        rel_path: norm_rel,
+                                        new_content: updated_text,
+                                    },
+                                    splice.target.clone(),
+                                    focus_line,
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            last_err = Some(err.to_string());
+                        }
+                    }
+                    continue;
+                }
                 last_err = Some(format!("unsupported structured file: {norm_rel}"));
                 continue;
             };
@@ -2244,6 +2568,8 @@ impl JinraiApp {
                             kind: ValidatorRepairKind::StructuredSplice,
                             error_msg: err_str.clone(),
                             failed_block: splice.replacement.clone(),
+                            user_prompt: None,
+                            live_context: None,
                         });
                     }
                     last_err = Some(err_str);
@@ -2251,7 +2577,7 @@ impl JinraiApp {
             }
         }
 
-        if working_docs.is_empty() {
+        if working_docs.is_empty() && md_text_writes.is_empty() {
             if let Some(err) = last_err {
                 self.status_text = SharedString::from(format!("Structured splice rejected: {err}"));
                 cx.notify();
@@ -2261,7 +2587,7 @@ impl JinraiApp {
 
         // Guard against no-op splices (e.g. repeated request when value is already on disk):
         // never queue an empty (+0/-0) diff — jump straight to the node & confirm it's already up to date!
-        let mut changed: Vec<(ProposedFileWrite, Option<String>, Option<usize>)> = Vec::new();
+        let mut changed: Vec<(ProposedFileWrite, Option<String>, Option<usize>)> = md_text_writes;
         let mut first_noop: Option<(String, Option<String>, Option<usize>)> = None;
         for w in working_docs {
             if w.doc.raw == w.orig_raw {
@@ -2363,8 +2689,16 @@ impl JinraiApp {
         let mut blocked_err: Option<String> = None;
         let mut skipped_noop: Option<String> = None;
         for (proposal, focus_target, focus_line) in proposals {
-            if is_readonly_doc_path(std::path::Path::new(&proposal.rel_path)) {
+            let p_path = std::path::Path::new(&proposal.rel_path);
+            if is_readonly_doc_path(p_path) {
                 blocked_err = Some(format!("{} is read-only", proposal.rel_path));
+                continue;
+            }
+            if is_binary_workspace_path(p_path) {
+                blocked_err = Some(format!(
+                    "{} is a binary file and cannot be overwritten via plain-text jinrai-file (use jinrai-table for .xlsx)",
+                    proposal.rel_path
+                ));
                 continue;
             }
             match resolve_workspace_path(&root, &proposal.rel_path, false) {
@@ -2391,9 +2725,11 @@ impl JinraiApp {
                         continue;
                     }
                     prepared.push(PendingWsApproval {
+                        target: ApprovalTarget::WorkspaceFile,
                         rel_path: norm_rel,
                         new_content: proposal.new_content,
                         diff,
+                        notes: None,
                         workbook_write: None,
                         focus_target,
                         focus_line,
@@ -2599,7 +2935,14 @@ impl JinraiApp {
                     req.rel_path,
                     self.workspace.pending_approvals.len()
                 ));
+            } else if req.is_prompt_draft() {
+                self.restore_doc_after_prompt_approval(window, cx);
+                self.status_text = SharedString::from(format!(
+                    "Rejected suggested revision to {}",
+                    req.rel_path
+                ));
             } else {
+                self.workspace.approval_prev_doc = None;
                 if let Some(ret_rel) = self.workspace.approval_return_doc.take() {
                     self.snap_doc_col_back_to_editor(&ret_rel, window, cx);
                     self.status_text = SharedString::from(format!(
@@ -2621,6 +2964,61 @@ impl JinraiApp {
                     }
                     self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
                 }
+            }
+            cx.notify();
+            return;
+        }
+
+        if let ApprovalTarget::PromptDraft {
+            selection,
+            original_full: _,
+        } = &req.target
+        {
+            let cur_val = self.prompt.input.read(cx).value().to_string();
+            let (next_prompt, cursor_pos) = if let Some(range) = selection {
+                let mut start = range.start.min(cur_val.len());
+                while start > 0 && !cur_val.is_char_boundary(start) {
+                    start -= 1;
+                }
+                let mut end = range.end.min(cur_val.len()).max(start);
+                while end > start && !cur_val.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let mut next = String::with_capacity(cur_val.len() + req.new_content.len());
+                next.push_str(&cur_val[..start]);
+                next.push_str(&req.new_content);
+                let pos = next.len();
+                next.push_str(&cur_val[end..]);
+                (next, pos)
+            } else {
+                let next = req.new_content.clone();
+                let pos = next.len();
+                (next, pos)
+            };
+            if let Some(win) = window.as_deref_mut() {
+                self.prompt.input.update(cx, |ed, cx| {
+                    ed.set_value(next_prompt.clone(), win, cx);
+                    let pos = cursor_pos.min(next_prompt.len());
+                    ed.set_selections(vec![(pos..pos, false)], cx);
+                    ed.focus(win, cx);
+                });
+            }
+            self.on_prompt_changed(cx);
+            if !self.workspace.pending_approvals.is_empty() {
+                self.sync_pending_approval_diff_view(window, cx);
+                self.status_text = SharedString::from(format!(
+                    "Applied revision to {} (+{} / -{}) — {} remaining",
+                    req.rel_path,
+                    req.diff.added,
+                    req.diff.removed,
+                    self.workspace.pending_approvals.len()
+                ));
+            } else {
+                self.restore_doc_after_prompt_approval(window, cx);
+                self.status_text = SharedString::from(format!(
+                    "Applied revision to {} (+{} / -{})",
+                    req.rel_path, req.diff.added, req.diff.removed
+                ));
             }
             cx.notify();
             return;
@@ -2748,18 +3146,54 @@ impl JinraiApp {
         if self.workspace.pending_approvals.is_empty() {
             return;
         }
-        let Some(root) = self.workspace.dir.clone() else {
-            return;
-        };
         let queued: Vec<PendingWsApproval> = std::mem::take(&mut self.workspace.pending_approvals);
         self.workspace.pending_idx = 0;
+        let root_opt = self.workspace.dir.clone();
 
         let mut saved: Vec<(String, String, Option<String>, Option<usize>)> = Vec::new();
+        let mut applied_prompts: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         for req in queued {
+            if let ApprovalTarget::PromptDraft { selection, .. } = &req.target {
+                let cur_val = self.prompt.input.read(cx).value().to_string();
+                let (next_prompt, cursor_pos) = if let Some(range) = selection {
+                    let mut start = range.start.min(cur_val.len());
+                    while start > 0 && !cur_val.is_char_boundary(start) {
+                        start -= 1;
+                    }
+                    let mut end = range.end.min(cur_val.len()).max(start);
+                    while end > start && !cur_val.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    let mut next = String::with_capacity(cur_val.len() + req.new_content.len());
+                    next.push_str(&cur_val[..start]);
+                    next.push_str(&req.new_content);
+                    let pos = next.len();
+                    next.push_str(&cur_val[end..]);
+                    (next, pos)
+                } else {
+                    let next = req.new_content.clone();
+                    let pos = next.len();
+                    (next, pos)
+                };
+                if let Some(win) = window.as_deref_mut() {
+                    self.prompt.input.update(cx, |ed, cx| {
+                        ed.set_value(next_prompt.clone(), win, cx);
+                        let pos = cursor_pos.min(next_prompt.len());
+                        ed.set_selections(vec![(pos..pos, false)], cx);
+                    });
+                }
+                self.on_prompt_changed(cx);
+                applied_prompts.push(req.rel_path);
+                continue;
+            }
+            let Some(ref root) = root_opt else {
+                errors.push(format!("{}: no workspace attached", req.rel_path));
+                continue;
+            };
             let res: Result<String, anyhow::Error> = if let Some(wb) = req.workbook_write.as_ref() {
                 write_workbook_file_with_source(
-                    &root,
+                    root,
                     &req.rel_path,
                     wb,
                     true,
@@ -2768,7 +3202,7 @@ impl JinraiApp {
                 .map(|(r, _)| r)
             } else {
                 write_workspace_file_with_source(
-                    &root,
+                    root,
                     &req.rel_path,
                     &req.new_content,
                     true,
@@ -2793,6 +3227,26 @@ impl JinraiApp {
                 }
             }
         }
+
+        if saved.is_empty() && !applied_prompts.is_empty() {
+            self.restore_doc_after_prompt_approval(window, cx);
+            if errors.is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "Applied revision to {}",
+                    applied_prompts.join(", ")
+                ));
+            } else {
+                self.status_text = SharedString::from(format!(
+                    "Applied {}; {} failed ({})",
+                    applied_prompts.join(", "),
+                    errors.len(),
+                    errors.join("; ")
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        self.workspace.approval_prev_doc = None;
 
         if let Some(ret_rel) = self.workspace.approval_return_doc.take()
             && self.active_editing_doc_rel().as_deref() == Some(ret_rel.as_str())
@@ -3611,23 +4065,53 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        let Some(rel) = self.workspace.active_doc.clone() else {
+            self.status_text =
+                SharedString::from("Open a workspace file first to undo its last edit");
+            cx.notify();
+            return;
+        };
+        let _ = self.undo_doc_edit_for_rel(&rel, false, window, cx);
+    }
+
+    /// Restores `rel` to its most recent `.jinrai-backups/` snapshot (saving a `Pre-Restore`
+    /// backup first so even a rollback is reversible). When `post_to_results` is `true`, appends
+    /// a zero-token local confirmation turn into Results (used by natural-language rollback).
+    pub(crate) fn undo_doc_edit_for_rel(
+        &mut self,
+        rel: &str,
+        post_to_results: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(root) = self.workspace.dir.clone() else {
             self.status_text = SharedString::from("Attach a Workspace (Alt+W) first");
             cx.notify();
-            return;
+            return false;
         };
-        let Some(rel) = self.workspace.active_doc.clone() else {
-            self.status_text = SharedString::from("Open a workspace file first to undo its last edit");
+        let entries = list_file_backups(&root, rel).unwrap_or_default();
+        let Some(latest) = entries
+            .iter()
+            .find(|e| is_valid_backup_snapshot(&e.path, rel))
+        else {
+            let msg = format!(
+                "No valid backup snapshots found for `{rel}` in `.jinrai-backups/` — nothing to roll back."
+            );
+            self.status_text = SharedString::from(msg.clone());
+            if post_to_results {
+                let sid = self.active_session_id.clone();
+                if let Ok(turn) =
+                    self.store
+                        .append_turn(&sid, "assistant", &msg, "", "Jinrai (Local Backup)")
+                {
+                    self.turns.push(turn);
+                    self.sync_results_views(None, cx);
+                }
+            }
             cx.notify();
-            return;
+            return false;
         };
-        let entries = list_file_backups(&root, &rel).unwrap_or_default();
-        let Some(latest) = entries.first() else {
-            self.status_text = SharedString::from(format!("No backup snapshots found for {rel}"));
-            cx.notify();
-            return;
-        };
-        match restore_file_from_backup(&root, &rel, &latest.path) {
+        match restore_file_from_backup(&root, rel, &latest.path) {
             Ok(outcome) => {
                 self.mark_workspace_self_write(&outcome.rel_path);
                 self.doc.history_open = false;
@@ -3636,19 +4120,83 @@ impl JinraiApp {
                 self.refresh_workspace_files();
                 self.refresh_pinned_context_cache();
                 self.trigger_workspace_index_sync(cx);
-                self.status_text = SharedString::from(format!(
+                let status = format!(
                     "Undid last edit to {} (restored {} • {})",
                     outcome.rel_path,
                     latest.timestamp_display,
                     latest.source.label()
-                ));
+                );
+                self.status_text = SharedString::from(status);
+                if post_to_results {
+                    let reply = format!(
+                        "Rolled back `{}` to snapshot **{}** ({}) — previous state saved to `.jinrai-backups/` (`Pre-Restore`, 0 LLM tokens). Run `/history` to pick any older snapshot.",
+                        outcome.rel_path,
+                        latest.timestamp_display,
+                        latest.source.label()
+                    );
+                    let sid = self.active_session_id.clone();
+                    if let Ok(turn) = self.store.append_turn(
+                        &sid,
+                        "assistant",
+                        &reply,
+                        "",
+                        "Jinrai (Local Backup)",
+                    ) {
+                        self.turns.push(turn);
+                        self.sync_results_views(None, cx);
+                    }
+                }
                 cx.notify();
+                true
             }
             Err(err) => {
-                self.status_text = SharedString::from(format!("Undo edit failed: {err}"));
+                let msg = format!("Undo edit failed for `{rel}`: {err}");
+                self.status_text = SharedString::from(msg.clone());
+                if post_to_results {
+                    let sid = self.active_session_id.clone();
+                    if let Ok(turn) =
+                        self.store
+                            .append_turn(&sid, "assistant", &msg, "", "Jinrai (Local Backup)")
+                    {
+                        self.turns.push(turn);
+                        self.sync_results_views(None, cx);
+                    }
+                }
                 cx.notify();
+                false
             }
         }
+    }
+
+    /// Asks the active LLM to repair a syntax error in the currently open text/structured file
+    /// (JSON/YAML/TOML/XML/CSV), injecting exact parser line/column diagnostics into context.
+    pub(crate) fn ask_ai_to_fix_active_doc_syntax(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rel) = self.workspace.active_doc.clone() else {
+            return;
+        };
+        if is_binary_workspace_path(std::path::Path::new(&rel)) {
+            self.status_text = SharedString::from(format!(
+                "`{rel}` is a binary file — use Restore Last Backup instead of AI syntax repair"
+            ));
+            cx.notify();
+            return;
+        }
+        let prompt = if let Some(doc) = self.doc.active_structured.as_ref()
+            && let StructuredValidation::Invalid { line, col, message } = &doc.validation
+        {
+            format!("Fix the syntax error in {rel} at L{line}:{col} ({message}).")
+        } else if let Some(err) = self.doc.active_table_error.as_ref() {
+            format!("Fix the formatting/syntax error in {rel} ({err}).")
+        } else {
+            format!("Fix any syntax error in {rel}.")
+        };
+        self.prompt.intent_override = IntentOverride::Edit;
+        self.set_prompt_text_at_end(prompt, false, window, cx);
+        self.send_prompt(window, cx);
     }
 
 }

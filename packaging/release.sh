@@ -126,7 +126,7 @@ fi
 TARGET_PHASE="$CUR_MIN"
 if [[ -n "$EXPLICIT_PHASE" ]]; then
   TARGET_PHASE="$EXPLICIT_PHASE"
-elif [[ -n "$PLAN_PHASE" && "$PLAN_PHASE" -gt "$CUR_MIN" ]]; then
+elif [[ "$CUR_MAJ" -eq 0 && -n "$PLAN_PHASE" && "$PLAN_PHASE" -gt "$CUR_MIN" ]]; then
   TARGET_PHASE="$PLAN_PHASE"
 fi
 

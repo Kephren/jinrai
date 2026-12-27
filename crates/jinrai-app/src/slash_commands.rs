@@ -264,11 +264,15 @@ impl JinraiApp {
                             return None;
                         }
                         "/new" => {
-                            if let Some(root) = self.workspace.dir.clone() {
+                            if let Some(root) = self.ensure_session_workspace_dir(Some(window), cx) {
                                 match create_empty_workspace_files(&root, &arg) {
                                     Ok(created) => {
                                         self.refresh_workspace_files();
                                         if let Some(first) = created.first() {
+                                            if !self.layout.doc_col_open && !self.layout.collage_mode {
+                                                self.layout.doc_col_open = true;
+                                                self.persist_session_layout();
+                                            }
                                             self.open_workspace_doc(first, Some(window), cx);
                                         }
                                         self.refresh_predictive_sources();
@@ -290,26 +294,19 @@ impl JinraiApp {
                                             SharedString::from(format!("Create file failed: {err}"));
                                     }
                                 }
-                            } else {
-                                self.status_text =
-                                    SharedString::from("Attach a Workspace folder first (Alt+W)");
                             }
                             cx.notify();
                             return None;
                         }
                         "/scaffold" => {
-                            let Some(root) = self.workspace.dir.clone() else {
-                                self.status_text = SharedString::from(
-                                    "Attach a Workspace folder (Alt+W) first, then run `/scaffold story|business|novel`",
-                                );
-                                cx.notify();
-                                return None;
-                            };
                             let Some(kind) = ProjectScaffoldKind::parse(&arg) else {
                                 self.status_text = SharedString::from(
                                     "Usage: /scaffold story | business | novel",
                                 );
                                 cx.notify();
+                                return None;
+                            };
+                            let Some(root) = self.ensure_session_workspace_dir(Some(window), cx) else {
                                 return None;
                             };
                             let sid = self.active_session_id.clone();
@@ -435,10 +432,7 @@ impl JinraiApp {
                             }
                         }
                         "/save" => {
-                            if self.workspace.dir.is_none() {
-                                self.status_text =
-                                    SharedString::from("Attach a Workspace folder first (Alt+W)");
-                                cx.notify();
+                            if self.ensure_session_workspace_dir(Some(window), cx).is_none() {
                                 return None;
                             }
                             let target = if !arg.is_empty() {
@@ -780,6 +774,10 @@ impl JinraiApp {
                             return None;
                         }
                         "/radar" => {
+                            if arg.eq_ignore_ascii_case("reset") {
+                                self.reset_writing_analytics(cx);
+                                return None;
+                            }
                             let (label, target_text) = if let (Some(root), Some(rel)) =
                                 (self.workspace.dir.as_ref(), self.workspace.active_doc.as_deref())
                             {
@@ -801,7 +799,10 @@ impl JinraiApp {
                             if let Ok(u) = self.store.append_turn(&sid, "user", "/radar", "", "") {
                                 self.turns.push(u);
                             }
-                            let md = report.format_markdown(&label);
+                            let mut md = report.format_markdown(&label);
+                            if let Ok(snap) = self.store.load_writing_voice_snapshot() {
+                                md.push_str(&format_voice_analytics_markdown(&snap));
+                            }
                             if let Ok(a) =
                                 self.store.append_turn(&sid, "assistant", &md, "", "Prose Radar")
                             {
@@ -1017,6 +1018,14 @@ impl JinraiApp {
                                 }
                                 GrammarCommand::ResetIgnored => {
                                     self.reset_ignored_grammar_rules(cx);
+                                    return None;
+                                }
+                                GrammarCommand::SetAutocorrect(on) => {
+                                    self.set_autocorrect(on, cx);
+                                    return None;
+                                }
+                                GrammarCommand::ResetAnalytics => {
+                                    self.reset_writing_analytics(cx);
                                     return None;
                                 }
                                 GrammarCommand::AiProofread(focus) => {

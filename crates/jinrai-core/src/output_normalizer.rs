@@ -447,11 +447,186 @@ fn normalize_markdown_structure(input: &str) -> String {
 }
 
 /// Cleans an extracted ComfyUI image prompt card into a crisp, ready-to-render caption:
+/// Extracts an image prompt (and optional negative prompt) from a hallucinated JSON tool-call
+/// envelope or raw JSON prompt object emitted by an LLM (e.g., ChatGPT-style
+/// `{"action": "dalle.text2im", "action_input": "{ \"prompt\": \"...\" }"}`,
+/// OpenAI/Qwen `{"name": ..., "arguments": {"prompt": "..."}}`, or `{"prompt": "..."}`).
+///
+/// Unwraps optional outer ```` ```json ```` fences and recursively parses nested stringified JSON
+/// up to 4 levels deep. Returns `None` for ordinary prose or JSON objects without an image prompt.
+pub fn extract_json_image_prompt(raw: &str) -> Option<(String, Option<String>)> {
+    let candidate = unwrap_optional_json_fence(raw);
+    if !candidate.starts_with('{') && !candidate.starts_with('[') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(candidate).ok()?;
+    extract_prompt_from_json_value(&val, 0)
+}
+
+/// Returns `true` when `raw` looks like a raw JSON object/array or JSON tool-call envelope
+/// (including truncated streaming JSON) that must NEVER be forwarded raw to ComfyUI or stored
+/// as an Active Image Prompt.
+pub fn looks_like_raw_json_blob(raw: &str) -> bool {
+    let candidate = unwrap_optional_json_fence(raw);
+    if candidate.is_empty() {
+        return false;
+    }
+    if (candidate.starts_with('{') && candidate.ends_with('}'))
+        || (candidate.starts_with('[') && candidate.ends_with(']'))
+    {
+        if serde_json::from_str::<serde_json::Value>(candidate).is_ok() {
+            return true;
+        }
+    }
+    if candidate.starts_with('{') {
+        let low = candidate.to_ascii_lowercase();
+        if low.contains("\"action\"")
+            || low.contains("\"action_input\"")
+            || low.contains("\"tool_calls\"")
+            || low.contains("\"arguments\"")
+            || low.contains("\"dalle")
+            || low.contains("\"prompt\"")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn unwrap_optional_json_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if lines.len() >= 2
+        && let Some((_, fc, flen, info)) = parse_opening_fence(lines[0])
+    {
+        let info_low = info.trim().to_ascii_lowercase();
+        if info_low.is_empty() || info_low == "json" || info_low == "jsonc" || info_low == "prompt"
+        {
+            let start = lines[0].len() + 1;
+            if start <= trimmed.len() {
+                let after_open = &trimmed[start..];
+                if let Some(last_nl) = after_open.rfind('\n') {
+                    let last_line = &after_open[last_nl + 1..];
+                    if is_closing_fence(last_line, fc, flen) {
+                        return after_open[..last_nl].trim();
+                    }
+                }
+                return after_open.trim();
+            }
+        }
+    }
+    trimmed
+}
+
+fn extract_prompt_from_json_value(
+    val: &serde_json::Value,
+    depth: usize,
+) -> Option<(String, Option<String>)> {
+    if depth > 4 {
+        return None;
+    }
+    match val {
+        serde_json::Value::Array(items) => {
+            for item in items.iter().rev() {
+                if let Some(found) = extract_prompt_from_json_value(item, depth + 1) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        serde_json::Value::Object(map) => {
+            // 1. Unwrap nested tool-call container fields (including stringified JSON in `action_input`/`arguments`)
+            for key in [
+                "action_input",
+                "arguments",
+                "input",
+                "parameters",
+                "params",
+                "payload",
+                "function",
+                "tool_calls",
+                "calls",
+            ] {
+                if let Some(child) = map.get(key) {
+                    match child {
+                        serde_json::Value::String(s) => {
+                            let st = s.trim();
+                            if (st.starts_with('{') || st.starts_with('['))
+                                && let Ok(nested) = serde_json::from_str::<serde_json::Value>(st)
+                                && let Some(found) =
+                                    extract_prompt_from_json_value(&nested, depth + 1)
+                            {
+                                return Some(found);
+                            }
+                        }
+                        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                            if let Some(found) = extract_prompt_from_json_value(child, depth + 1) {
+                                return Some(found);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // 2. Direct prompt fields inside the object
+            for pkey in ["prompt", "image_prompt", "positive_prompt", "positive", "caption"] {
+                if let Some(serde_json::Value::String(raw_p)) = map.get(pkey) {
+                    let cleaned = clean_extracted_prompt_card_inner(raw_p, false);
+                    if !cleaned.is_empty() && !looks_like_raw_json_blob(&cleaned) {
+                        let neg = ["negative_prompt", "negative", "neg_prompt"]
+                            .into_iter()
+                            .find_map(|nk| map.get(nk).and_then(|v| v.as_str()))
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        return Some((cleaned, neg));
+                    }
+                }
+            }
+
+            // 3. Plain-string `action_input` when `action` names an image generation tool (e.g. `dalle.text2im`)
+            let action_is_image = ["action", "tool", "name"]
+                .into_iter()
+                .filter_map(|k| map.get(k).and_then(|v| v.as_str()))
+                .any(|a| {
+                    let al = a.to_ascii_lowercase();
+                    al.contains("dalle")
+                        || al.contains("text2im")
+                        || al.contains("image")
+                        || al.contains("comfy")
+                        || al.contains("draw")
+                });
+            if action_is_image
+                && let Some(serde_json::Value::String(raw_p)) = map.get("action_input")
+            {
+                let cleaned = clean_extracted_prompt_card_inner(raw_p, false);
+                if !cleaned.is_empty() && !looks_like_raw_json_blob(&cleaned) {
+                    return Some((cleaned, None));
+                }
+            }
+
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Cleans an extracted ```` ```prompt ```` card body into pure natural-language caption text:
+/// - Unwraps hallucinated JSON tool-call envelopes (`{"action": "dalle.text2im", ...}`).
 /// - Strips conversational preambles (`Here is your prompt:`, `Prompt:`, `Caption:`).
 /// - Flattens accidental bulleted or `Subject:/Style:/Lighting:` structured lists into a
 ///   single natural-language paragraph.
 /// - Strips outer balanced straight or smart quotes (`"..."`, `“...”`, `'...'`).
 pub fn clean_extracted_prompt_card(raw: &str) -> String {
+    clean_extracted_prompt_card_inner(raw, true)
+}
+
+fn clean_extracted_prompt_card_inner(raw: &str, allow_json_unwrap: bool) -> String {
+    if allow_json_unwrap
+        && let Some((unwrapped, _)) = extract_json_image_prompt(raw)
+    {
+        return unwrapped;
+    }
     static PREAMBLE_RE: OnceLock<Regex> = OnceLock::new();
     static BULLET_RE: OnceLock<Regex> = OnceLock::new();
     static FIELD_RE: OnceLock<Regex> = OnceLock::new();
@@ -635,6 +810,11 @@ pub fn build_validator_repair_prompt(
     } else {
         "```"
     };
+    let attr_key = if block_kind == "jinrai-table" {
+        "sheet"
+    } else {
+        "target"
+    };
     format!(
         "Your previous `{block_kind}` block for `{rel_path}`{target_clause} failed local validation:\n\
          Error: {error_msg}\n\n\
@@ -642,11 +822,11 @@ pub fn build_validator_repair_prompt(
          {fence}\n\
          {}\n\
          {fence}\n\n\
-         Emit ONLY the single corrected `{block_kind}` fenced block (with valid syntax and matching `path=\"{rel_path}\"`{}). No extra commentary.",
+         Emit ONLY the single corrected `{block_kind}` fenced block (with valid syntax and matching `path=\"{rel_path}\"{}`). No extra commentary.",
         failed_block.trim_end(),
         target
             .filter(|t| !t.trim().is_empty())
-            .map(|t| format!(" target=\"{t}\""))
+            .map(|t| format!(" {attr_key}=\"{t}\""))
             .unwrap_or_default()
     )
 }
@@ -787,5 +967,46 @@ mod tests {
         assert!(msg.contains("server.timeout"));
         assert!(msg.contains("L14:9 expected `,` or `}`"));
         assert!(msg.contains("{\"timeout\": 30,}"));
+    }
+
+    #[test]
+    fn unwraps_hallucinated_dalle_and_tool_call_json_and_flags_raw_json() {
+        let dalle_raw = r#"{
+  "action": "dalle.text2im",
+  "action_input": "{ \"prompt\": \"A 16-bit pixel art chicken soaring over a twilight cityscape.\" }"
+}"#;
+        let (p, neg) = extract_json_image_prompt(dalle_raw).expect("unwrap dalle.text2im");
+        assert_eq!(
+            p,
+            "A 16-bit pixel art chicken soaring over a twilight cityscape."
+        );
+        assert_eq!(neg, None);
+
+        // Also unwrapped when wrapped in ```json or inside a ```prompt card
+        let fenced_json = format!("```json\n{dalle_raw}\n```");
+        assert_eq!(
+            extract_json_image_prompt(&fenced_json).map(|(p, _)| p),
+            Some("A 16-bit pixel art chicken soaring over a twilight cityscape.".to_string())
+        );
+        assert_eq!(
+            clean_extracted_prompt_card(dalle_raw),
+            "A 16-bit pixel art chicken soaring over a twilight cityscape."
+        );
+
+        // OpenAI/Qwen tool-call arguments with negative_prompt
+        let openai_tool = r#"{"name": "generate_image", "arguments": {"prompt": "Lantern-lit rainy alley", "negative_prompt": "blurry, watermark"}}"#;
+        let (p2, neg2) = extract_json_image_prompt(openai_tool).expect("unwrap tool arguments");
+        assert_eq!(p2, "Lantern-lit rainy alley");
+        assert_eq!(neg2.as_deref(), Some("blurry, watermark"));
+
+        // Un-unwrappable raw JSON and truncated streaming JSON are detected & never returned
+        assert_eq!(extract_json_image_prompt(r#"{"foo": "bar"}"#), None);
+        assert!(looks_like_raw_json_blob(r#"{"foo": "bar"}"#));
+        assert!(looks_like_raw_json_blob(
+            r#"{"action": "dalle.text2im", "action_input": "{ \"prompt\": \"truncated"#
+        ));
+        assert!(!looks_like_raw_json_blob(
+            "A sunlit brass astrolabe on worn oak."
+        ));
     }
 }

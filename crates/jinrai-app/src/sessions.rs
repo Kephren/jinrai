@@ -165,6 +165,7 @@ impl JinraiApp {
         self.config.editor.spellcheck = self.prompt.spell_enabled;
         self.config.editor.vim_mode = self.prompt.vim_enabled;
         self.config.editor.grammar = self.prompt.grammar_enabled;
+        self.config.editor.autocorrect = self.prompt.autocorrect_enabled;
         self.config.editor.grammar_mode = self.prompt.grammar_mode.as_str().to_string();
         self.config.editor.grammar_dialect = self.prompt.grammar_dialect.as_str().to_string();
         self.config.editor.grammar_ignored_rules = self.prompt.grammar_ignored_rules.clone();
@@ -220,7 +221,7 @@ impl JinraiApp {
     pub(crate) fn persist_session_toggles(&mut self) {
         let _ = self.store.update_session_toggles(
             &self.active_session_id,
-            self.llm.thinking_enabled,
+            self.llm.session_thinking_pref,
             self.llm.online_enabled,
             self.results.images_enabled,
             self.comfy.diffusion_enabled,
@@ -230,7 +231,7 @@ impl JinraiApp {
             .iter_mut()
             .find(|s| s.id == self.active_session_id)
         {
-            s.thinking = self.llm.thinking_enabled;
+            s.thinking = self.llm.session_thinking_pref;
             s.online = self.llm.online_enabled;
             s.images = self.results.images_enabled;
             s.comfy_enabled = self.comfy.diffusion_enabled;
@@ -804,6 +805,33 @@ impl JinraiApp {
                 self.results.render_prompt_expanded.insert(turn_id.to_string());
             }
             self.sync_results_views(Some(window), cx);
+            cx.notify();
+            return;
+        }
+        if let Some(block_key) = url.strip_prefix("jinrai://toggle-edit-block/") {
+            if !self.results.edit_blocks_expanded.remove(block_key) {
+                self.results.edit_blocks_expanded.insert(block_key.to_string());
+            }
+            if block_key.starts_with("drawer-") {
+                let raw = self.ai_drawer.reply_raw.clone();
+                if self.layout.zen_mode
+                    && (!self.ai_drawer.history.is_empty()
+                        || self.ai_drawer.pending_prompt.is_some())
+                {
+                    self.rebuild_ai_drawer_markdown(None, cx);
+                } else {
+                    let formatted = format_turn_data_blocks_for_display(
+                        "drawer-live",
+                        &raw,
+                        &self.results.edit_blocks_expanded,
+                    );
+                    self.ai_drawer.md_state.update(cx, |st, cx| {
+                        st.set_text(&formatted, cx);
+                    });
+                }
+            } else {
+                self.sync_results_views(Some(window), cx);
+            }
             cx.notify();
             return;
         }
@@ -1982,7 +2010,21 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_thinking(&mut self, cx: &mut Context<Self>) {
-        self.llm.thinking_enabled = !self.llm.thinking_enabled;
+        if !self.active_provider_capabilities().supports_thinking {
+            self.llm.thinking_enabled = false;
+            self.status_text = SharedString::from(format!(
+                "{} does not support thinking traces",
+                if self.llm.selected_model.trim().is_empty() {
+                    "Selected model"
+                } else {
+                    self.llm.selected_model.as_str()
+                }
+            ));
+            cx.notify();
+            return;
+        }
+        self.llm.session_thinking_pref = !self.llm.session_thinking_pref;
+        self.llm.thinking_enabled = self.llm.session_thinking_pref;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.llm.thinking_enabled {
             "Thinking ON — saved"
@@ -2197,10 +2239,12 @@ impl JinraiApp {
         let meta_limit = if want_chat || want_ws { 5 } else { 20 };
         let guide_limit = if want_ws || want_chat || want_meta { 3 } else { 15 };
 
+        let newest_first = self.results.global_search_sort_newest;
+
         if want_ws && let Some(root) = self.workspace.dir.as_deref() {
             self.results.global_search_ws_hits = self
                 .store
-                .search_workspace(root, &q, ws_limit)
+                .search_workspace_sorted(root, &q, ws_limit, newest_first)
                 .unwrap_or_default();
         } else {
             self.results.global_search_ws_hits.clear();
@@ -2216,18 +2260,17 @@ impl JinraiApp {
         }
 
         let mut hits = if want_chat {
-            self.store.search_global(&q, chat_limit).unwrap_or_default()
+            self.store
+                .search_global_sorted(&q, chat_limit, newest_first)
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
 
         if want_meta {
             let ql = q.to_lowercase();
-            let mut meta_added = 0usize;
+            let mut meta_hits: Vec<SearchHit> = Vec::new();
             for s in &self.sessions {
-                if meta_added >= meta_limit {
-                    break;
-                }
                 let meta = format!(
                     "{} {} {} {}",
                     s.name,
@@ -2237,6 +2280,7 @@ impl JinraiApp {
                 );
                 if meta.to_lowercase().contains(&ql)
                     && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
+                    && !meta_hits.iter().any(|h| h.session_id == s.id)
                 {
                     let mut parts = vec![
                         format!("Model: {}", s.model),
@@ -2247,17 +2291,22 @@ impl JinraiApp {
                     {
                         parts.push(format!("Workspace: {ws}"));
                     }
-                    hits.push(SearchHit {
+                    meta_hits.push(SearchHit {
                         session_id: s.id.clone(),
                         session_name: s.name.clone(),
                         turn_id: format!("meta-{}", s.id),
                         role: "settings".to_string(),
                         model: s.model.clone(),
                         snippet: parts.join("  •  "),
+                        created_at: s.updated_at.clone(),
                     });
-                    meta_added += 1;
                 }
             }
+            if newest_first {
+                meta_hits.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            }
+            meta_hits.truncate(meta_limit);
+            hits.extend(meta_hits);
         }
         self.results.global_search_hits = hits;
 
@@ -2396,7 +2445,7 @@ impl JinraiApp {
             "providers" => self.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx),
             "comfy" => self.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx),
             "workspace" => self.toggle_workspace_panel(cx),
-            "skills" => self.toggle_skills_modal(cx),
+            "skills" => self.toggle_skills_modal_in_window(Some(window), cx),
             "font" => self.toggle_font_modal(cx),
             "history" => self.open_doc_history(Some(window), cx),
             "chart" => {
@@ -2536,6 +2585,13 @@ impl JinraiApp {
             self.overlays.global_online_confirm_open = false;
             self.status_text = SharedString::from("Stayed Local-Only (Global Online remains OFF)");
             self.focus_after_overlay(window, cx);
+            changed = true;
+        } else if self.overlays.pending_delete_provider.take().is_some() {
+            if self.comfy.modal_open {
+                self.root_focus_handle.focus(window, cx);
+            } else {
+                self.focus_after_overlay(window, cx);
+            }
             changed = true;
         } else if self.overlays.pending_delete_session.take().is_some() {
             self.focus_after_overlay(window, cx);
@@ -2778,6 +2834,7 @@ impl JinraiApp {
             || self.overlays.global_online_confirm_open
             || self.overlays.pending_delete_turn.is_some()
             || self.overlays.pending_delete_session.is_some()
+            || self.overlays.pending_delete_provider.is_some()
             || self.comfy.modal_open
             || self.workspace.panel_open
     }
@@ -2905,7 +2962,11 @@ impl JinraiApp {
     }
 
 
-    pub(crate) fn toggle_skills_modal(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_skills_modal_in_window(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.overlays.skills_modal_open = !self.overlays.skills_modal_open;
         if self.overlays.skills_modal_open {
             self.workspace.panel_open = false;
@@ -2913,7 +2974,32 @@ impl JinraiApp {
             self.overlays.font_modal_open = false;
             self.overlays.help_modal = None;
             self.overlays.discovered_skills = discover_user_skills();
+            if let Some(win) = window {
+                self.overlays.skills_filter_input.update(cx, |inp, cx| {
+                    inp.set_value("", win, cx);
+                    inp.focus(win, cx);
+                });
+            }
+        } else if let Some(win) = window {
+            self.focus_after_overlay(win, cx);
         }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_manual_skills(&mut self, cx: &mut Context<Self>) {
+        if self.overlays.manual_skills.is_empty() {
+            return;
+        }
+        self.overlays.manual_skills.clear();
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.manual_skills.clear();
+            let _ = self.store.update_session_skills(&s.id, &[]);
+        }
+        self.status_text = SharedString::from("Cleared manual session skills");
         cx.notify();
     }
 
@@ -2964,6 +3050,10 @@ impl JinraiApp {
         } else if self.overlays.help_modal.is_some() {
             self.overlays
                 .help_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.overlays.skills_modal_open {
+            self.overlays
+                .skills_filter_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
         } else if self.ai_drawer.open && !self.layout.zen_mode {
             self.ai_drawer
@@ -3118,7 +3208,9 @@ impl JinraiApp {
                     inp.set_value(sess.api_base.clone(), window, cx);
                 });
             }
-            self.llm.thinking_enabled = sess.thinking;
+            self.llm.session_thinking_pref = sess.thinking;
+            self.sync_thinking_to_active_model();
+            self.probe_active_model_thinking_async(cx);
             self.llm.online_enabled = sess.online;
             self.results.images_enabled = sess.images;
             self.comfy.diffusion_enabled = sess.comfy_enabled;
@@ -3129,7 +3221,20 @@ impl JinraiApp {
                 .or_else(|| {
                     resolve_comfy_workflow(&self.comfy.workflows, "").map(|w| w.stem)
                 });
-            self.comfy.active_prompt = sess.active_comfy_prompt.clone();
+            let healed_active = sess
+                .active_comfy_prompt
+                .as_deref()
+                .and_then(sanitize_active_comfy_prompt);
+            if healed_active != sess.active_comfy_prompt {
+                let _ = self.store.update_session_active_comfy_prompt(
+                    &sess.id,
+                    healed_active.as_deref(),
+                    healed_active
+                        .as_ref()
+                        .and_then(|_| sess.active_comfy_prompt_source.as_deref()),
+                );
+            }
+            self.comfy.active_prompt = healed_active;
             self.comfy.active_prompt_source =
                 ActivePromptSource::parse(sess.active_comfy_prompt_source.as_deref());
             self.comfy.active_negative = sess.active_comfy_negative.clone();
@@ -3175,6 +3280,7 @@ impl JinraiApp {
             self.results.thinking_overrides.clear();
             self.results.error_details_expanded.clear();
             self.results.render_prompt_expanded.clear();
+            self.results.edit_blocks_expanded.clear();
             self.results.pending_validator_repairs.clear();
             self.llm.last_tok_per_sec = None;
             self.llm.last_prompt_tokens = None;
@@ -3237,7 +3343,9 @@ impl JinraiApp {
                     .insert(self.llm.active_provider_id.clone(), self.llm.selected_model.clone());
             }
             self.turns.clear();
-            self.llm.thinking_enabled = rec.thinking;
+            self.llm.session_thinking_pref = rec.thinking;
+            self.sync_thinking_to_active_model();
+            self.probe_active_model_thinking_async(cx);
             self.llm.online_enabled = rec.online;
             self.results.images_enabled = rec.images;
             self.comfy.diffusion_enabled = rec.comfy_enabled;
@@ -3262,6 +3370,7 @@ impl JinraiApp {
             self.results.thinking_overrides.clear();
             self.results.error_details_expanded.clear();
             self.results.render_prompt_expanded.clear();
+            self.results.edit_blocks_expanded.clear();
             self.results.pending_validator_repairs.clear();
             self.llm.last_tok_per_sec = None;
             self.llm.last_prompt_tokens = None;
@@ -3400,7 +3509,7 @@ impl JinraiApp {
         self.workspace.pinned_context = next.pinned_context.clone();
         self.workspace.disk_conflict_file = None;
         self.refresh_pinned_context_cache();
-        self.llm.thinking_enabled = next.thinking;
+        self.llm.session_thinking_pref = next.thinking;
         self.llm.online_enabled = next.online;
         self.results.images_enabled = next.images;
         self.comfy.diffusion_enabled = next.comfy_enabled;
@@ -3408,6 +3517,7 @@ impl JinraiApp {
             self.llm.selected_model = next.model.clone();
         }
         self.apply_model_profile_for_active_model();
+        self.probe_active_model_thinking_async(cx);
         self.apply_session_layout(&next);
         if self.layout.collage_mode {
             self.refresh_deck_items_async(cx);
@@ -3571,6 +3681,14 @@ impl JinraiApp {
                 if is_streaming_here {
                     md.push_str("`[prompt]` · *reprocessing in place…*\n\n");
                 } else {
+                    let ts_seg = {
+                        let ts = format_local_iso_minute(&t.created_at);
+                        if ts.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · *{ts}*")
+                        }
+                    };
                     let direct_comfy_arg = parse_slash_command(t.content.trim())
                         .filter(|(spec, arg)| spec.cmd == "/comfy" && !arg.trim().is_empty())
                         .map(|(_, arg)| arg);
@@ -3586,12 +3704,12 @@ impl JinraiApp {
                             format!("[● Set Active](jinrai://set-active-prompt/{})", t.id)
                         };
                         md.push_str(&format!(
-                            "`[prompt]` · {active_badge} · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
+                            "`[prompt]`{ts_seg} · {active_badge} · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
                             t.id, t.id
                         ));
                     } else {
                         md.push_str(&format!(
-                            "`[prompt]` · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
+                            "`[prompt]`{ts_seg} · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
                             t.id, t.id
                         ));
                     }
@@ -3691,11 +3809,21 @@ impl JinraiApp {
                     actions.push(format!("[✕ Dismiss](jinrai://dismiss-err/{uid})"));
                 }
 
+                let standalone_err_ts = if prev_user_id.is_none() {
+                    let ts = format_local_iso_minute(&t.created_at);
+                    if ts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · *{ts}*")
+                    }
+                } else {
+                    String::new()
+                };
                 if actions.is_empty() {
-                    md.push_str(&format!("`[{mlabel}]` · *unavailable*\n\n"));
+                    md.push_str(&format!("`[{mlabel}]`{standalone_err_ts} · *unavailable*\n\n"));
                 } else {
                     md.push_str(&format!(
-                        "`[{mlabel}]` · *unavailable* · {}\n\n",
+                        "`[{mlabel}]`{standalone_err_ts} · *unavailable* · {}\n\n",
                         actions.join(" · ")
                     ));
                 }
@@ -3815,10 +3943,23 @@ impl JinraiApp {
                         actions.push("*(excluded from LLM context)*".to_string());
                     }
                 }
-                if actions.is_empty() {
-                    md.push_str(&format!("`[{mlabel}]`\n\n"));
+                let standalone_ts = if is_standalone_turn {
+                    let ts = format_local_iso_minute(&t.created_at);
+                    if ts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · *{ts}*")
+                    }
                 } else {
-                    md.push_str(&format!("`[{mlabel}]` · {}\n\n", actions.join(" · ")));
+                    String::new()
+                };
+                if actions.is_empty() {
+                    md.push_str(&format!("`[{mlabel}]`{standalone_ts}\n\n"));
+                } else {
+                    md.push_str(&format!(
+                        "`[{mlabel}]`{standalone_ts} · {}\n\n",
+                        actions.join(" · ")
+                    ));
                 }
                 if !t.thinking.trim().is_empty() {
                     let words = t.thinking.split_whitespace().count();
@@ -3872,7 +4013,12 @@ impl JinraiApp {
                         ));
                     }
                 } else {
-                    md.push_str(&normalize_image_caption_breaks(&t.content));
+                    let body = normalize_image_caption_breaks(&t.content);
+                    md.push_str(&format_turn_data_blocks_for_display(
+                        &t.id,
+                        &body,
+                        &self.results.edit_blocks_expanded,
+                    ));
                     if mood_frames.len() >= 2 {
                         md.push_str(&format!(
                             "\n\n> [ⓘ {} frames — Actions ▾](jinrai://turn-actions/{})\n",
@@ -4217,14 +4363,10 @@ impl JinraiApp {
         &mut self,
         title: &str,
         text: &str,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.workspace.dir.clone() else {
-            self.status_text = SharedString::from(
-                "Attach a Workspace folder first (Alt+W) to save items to moodboard.md",
-            );
-            cx.notify();
+        let Some(root) = self.ensure_session_workspace_dir(window.as_deref_mut(), cx) else {
             return;
         };
         match append_moodboard_snippet(&root, title, text) {
@@ -4246,14 +4388,10 @@ impl JinraiApp {
     pub(crate) fn handle_board_slash_command(
         &mut self,
         raw_arg: &str,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.workspace.dir.clone() else {
-            self.status_text = SharedString::from(
-                "Attach a Workspace folder first (Alt+W) to use /board (moodboard.md)",
-            );
-            cx.notify();
+        let Some(root) = self.ensure_session_workspace_dir(window.as_deref_mut(), cx) else {
             return;
         };
         match parse_board_args(raw_arg) {

@@ -36,18 +36,6 @@ enum PastMilestoneKind {
     },
 }
 
-fn short_hhmm(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(t_idx) = trimmed.find('T').or_else(|| trimmed.find(' ')) {
-        let rest = &trimmed[t_idx + 1..];
-        let hhmm: String = rest.chars().take(5).collect();
-        if !hhmm.is_empty() {
-            return hhmm;
-        }
-    }
-    trimmed.chars().take(8).collect()
-}
-
 fn compact_preview(s: &str, max_chars: usize) -> String {
     let one_line: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = one_line.chars().collect();
@@ -331,11 +319,17 @@ impl JinraiApp {
 
     fn collect_past_milestones(&self) -> Vec<PastMilestoneKind> {
         let mut out = Vec::new();
+        let include_date = timeline_needs_date(
+            self.turns
+                .iter()
+                .filter(|t| t.role != "error")
+                .map(|t| t.created_at.as_str()),
+        );
         for t in &self.turns {
             if t.role == "error" {
                 continue;
             }
-            let ts = short_hhmm(&t.created_at);
+            let ts = format_local_timeline_stamp(&t.created_at, include_date);
             if t.role == "user" {
                 let text = t.content.trim().to_string();
                 if !text.is_empty() {

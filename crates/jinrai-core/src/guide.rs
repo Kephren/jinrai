@@ -83,8 +83,8 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
         ui_location: "Top Header (left)",
         shortcut: "Alt+A / Alt+G",
         command: "",
-        tooltip: "Unified LLM Providers (Ollama, OpenAI, Anthropic, Gemini) & ComfyUI settings (Alt+A / Alt+G)",
-        aliases: "ollama openai claude anthropic gemini api key oauth comfyui server",
+        tooltip: "Unified LLM Providers (Ollama, llama-server, LM Studio, vLLM, OpenAI, Anthropic, Gemini) & ComfyUI settings with reorder, Default pin & Local/LAN discovery (Alt+A / Alt+G)",
+        aliases: "ollama llama-server lmstudio vllm jan localai koboldcpp sglang mlx openai claude anthropic gemini api key oauth comfyui server reorder lan scan discover",
         open_action: "providers",
     },
     ControlMeta {
@@ -180,20 +180,20 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
     ControlMeta {
         id: "table-pluck-btn",
         display_name: "Yank Focused Slice",
-        ui_location: "Document Breadcrumb Row (←|)",
+        ui_location: "Document Action Bar (Hand)",
         shortcut: "Alt+Shift+E",
         command: "/yank",
-        tooltip: "Yank focused snippet, row, column, cell, key, or section into Prompt (Alt+Shift+E • /yank)",
-        aliases: "yank pluck pull extract snippet row column cell key value section",
+        tooltip: "Yank focused snippet, row, column, cell, key, or section into Prompt — or double-click directly in Document (Alt+Shift+E • /yank)",
+        aliases: "yank pluck pull extract snippet row column cell key value section double click hand",
         open_action: "",
     },
     ControlMeta {
         id: "ws-doc-edit-btn",
-        display_name: "Yank Full Document / Table",
-        ui_location: "Document Breadcrumb Row ([←])",
+        display_name: "Edit Full Document / Table",
+        ui_location: "Document Breadcrumb Row (FilePen)",
         shortcut: "Alt+E",
         command: "/edit",
-        tooltip: "Yank full document or table into Prompt editor (Alt+E)",
+        tooltip: "Edit full document or table in Prompt editor (Alt+E)",
         aliases: "yank edit full file table editor spreadsheet prompt",
         open_action: "",
     },
@@ -223,8 +223,8 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
         ui_location: "Document Header (RotateCcw)",
         shortcut: "",
         command: "/history",
-        tooltip: "Time-Travel Backup History (.jinrai-backups/ • /history • /history undo)",
-        aliases: "history backup snapshot rollback revert restore undo ai edit diff",
+        tooltip: "Time-Travel Backup History (.jinrai-backups/ • /history • /history undo • or type 'roll back <file>')",
+        aliases: "history backup snapshot rollback revert restore undo ai edit diff recover broken",
         open_action: "history",
     },
     ControlMeta {
@@ -239,12 +239,12 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
     },
     ControlMeta {
         id: "lexicon-popover",
-        display_name: "Offline Dictionary & Synonyms",
+        display_name: "Offline Dictionary, Synonyms & Reverse Lookup",
         ui_location: "Prompt Cursor Popover",
         shortcut: "Alt+L / Vim K",
         command: "",
-        tooltip: "Open offline Dictionary & Synonyms for word under cursor (Alt+L / Vim K)",
-        aliases: "dictionary thesaurus synonyms lexicon word definitions register",
+        tooltip: "Open offline Dictionary, Synonyms & Reverse Lookup for word under cursor or tip-of-the-tongue description (Alt+L / Vim K)",
+        aliases: "dictionary thesaurus synonyms lexicon reverse lookup tip of tongue description word definitions register",
         open_action: "lexicon",
     },
     ControlMeta {
@@ -253,8 +253,8 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
         ui_location: "Floating Overlay above Prompt",
         shortcut: "Alt+I",
         command: "",
-        tooltip: "Open AI Companion / Command Drawer while editing (Alt+I)",
-        aliases: "drawer scratchpad assistant command popup inline edit",
+        tooltip: "Open target-aware AI Companion / Command Drawer (Alt+I — targets Selection, Prompt draft, or Active Document; /proofread, /grammar, /radar & rewrites open Approve/Reject diffs without cluttering chat)",
+        aliases: "drawer scratchpad assistant command popup inline edit target proofread tighten reword prompt diff",
         open_action: "ai_drawer",
     },
     ControlMeta {
@@ -283,8 +283,18 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
         ui_location: "Prompt Rail (below SpellCheck) & Zen Mode",
         shortcut: "Alt+Shift+G / Alt+Shift+M",
         command: "/grammar",
-        tooltip: "Toggle quiet offline Grammar check (Alt+Shift+G • Alt+Shift+M cycles mode • /grammar • /proofread)",
-        aliases: "grammar proofread harper punctuation agreement clarity writing style check",
+        tooltip: "Toggle quiet offline Grammar, Consistency, Confusables & Echo check (Alt+Shift+G • Alt+Shift+M cycles mode • /grammar • /proofread)",
+        aliases: "grammar proofread harper consistency confusables homophones echo radar punctuation agreement clarity writing style check",
+        open_action: "",
+    },
+    ControlMeta {
+        id: "rail-autocorrect-btn",
+        display_name: "Safe Auto-Correct",
+        ui_location: "Prompt Rail (below Grammar) & Zen Writing Ladder",
+        shortcut: "",
+        command: "/grammar",
+        tooltip: "Toggle opt-in Safe Auto-Correct for unambiguous typos & 3x learned personal pairs (immediate Backspace reverts verbatim; /grammar autocorrect on|off)",
+        aliases: "autocorrect typo fix backspace undo personal analytics voice fingerprint",
         open_action: "",
     },
     ControlMeta {
@@ -358,6 +368,88 @@ pub fn control_tooltip(id: &str) -> &'static str {
         .unwrap_or("")
 }
 
+/// High-level workflow journey used to organize `F1 → Guides` and `/guide` into cohesive tracks
+/// instead of an undifferentiated feature catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuideJourney {
+    All,
+    Planning,
+    Writing,
+    Visual,
+    Data,
+    Core,
+}
+
+impl GuideJourney {
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Planning,
+        Self::Writing,
+        Self::Visual,
+        Self::Data,
+        Self::Core,
+    ];
+
+    pub fn id_slug(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Planning => "planning",
+            Self::Writing => "writing",
+            Self::Visual => "visual",
+            Self::Data => "data",
+            Self::Core => "core",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Planning => "Planning",
+            Self::Writing => "Writing",
+            Self::Visual => "Visual",
+            Self::Data => "Data",
+            Self::Core => "Core",
+        }
+    }
+
+    pub fn tagline(self) -> &'static str {
+        match self {
+            Self::All => "Progressive guides organized by workflow — Beginner -> Intermediate -> Advanced.",
+            Self::Planning => "Planning a project: instant workspaces, FTS5 search, pin tray, surgical 2D editing, and time-travel backups.",
+            Self::Writing => "Writing & manuscripts: offline lexicon, quiet grammar, creative divergence, Zen Mode, and editorial redlines.",
+            Self::Visual => "Visual studio & ComfyUI: living Active Prompt, negative prompts, Collage/Deck sweeps, and the Timeline render queue.",
+            Self::Data => "Data & reporting: spreadsheet sorting/filtering, GPU charts, live formulas, Mermaid diagrams, and Word/PDF/HTML export.",
+            Self::Core => "Core setup & speed: local-first privacy, cloud providers & preflight, model profiles, branching, and Vim keyboard flow.",
+        }
+    }
+}
+
+/// Usage maturity tier so users can progress naturally from first launch into advanced workflows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GuideStage {
+    Beginner,
+    Intermediate,
+    Advanced,
+}
+
+impl GuideStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Beginner => "Beginner",
+            Self::Intermediate => "Intermediate",
+            Self::Advanced => "Advanced",
+        }
+    }
+
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Beginner => 0,
+            Self::Intermediate => 1,
+            Self::Advanced => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PlaybookAction {
     pub label: &'static str,
@@ -365,14 +457,17 @@ pub struct PlaybookAction {
     pub target: &'static str,
 }
 
-/// Curated "Connect-the-Dots" workflow guide linking UI locations, shortcuts, commands, and examples.
+/// Curated "Connect-the-Dots" workflow guide linking UI locations, shortcuts, commands, maturity stage, and next steps.
 #[derive(Debug, Clone, Copy)]
 pub struct Playbook {
     pub id: &'static str,
     pub title: &'static str,
+    pub journey: GuideJourney,
+    pub stage: GuideStage,
     pub category: &'static str,
     pub goal: &'static str,
     pub steps: &'static [&'static str],
+    pub next_step: &'static str,
     pub commands: &'static [&'static str],
     pub shortcuts: &'static [&'static str],
     pub aliases: &'static str,
@@ -380,127 +475,214 @@ pub struct Playbook {
 }
 
 pub const PLAYBOOKS: &[Playbook] = &[
+    // --- CORE SETUP & KEYBOARD ---
+    Playbook {
+        id: "playbook-privacy-providers",
+        title: "Stay Local-First or Add Cloud Providers with 4-Step Preflight",
+        journey: GuideJourney::Core,
+        stage: GuideStage::Beginner,
+        category: "Core · Setup",
+        goal: "Discover & run local/LAN servers (Ollama, llama-server, LM Studio, vLLM, ComfyUI) with zero setup, reorder & pin your default, or unlock cloud providers safely.",
+        steps: &[
+            "Global Online (top-left) defaults to Local Only—loopback, LAN, and Tailscale work immediately while external hosts stay blocked.",
+            "Open Providers (`Alt+A` for LLMs or `Alt+G` for ComfyUI) to check localhost automatically, click `Scan LAN` (100% offline) to discover Ollama, llama-server, LM Studio, vLLM, or ComfyUI on your subnet, or pick any server from `+ Add Preset…` with accurate default ports and `localhost` / `LAN` host chips.",
+            "Use `↑` / `↓` to reorder providers and the Star button to pin your Default server. For cloud keys, use Paste (auto-trims spaces/quotes and flags wrong-provider keys) and Test for the 4-step preflight check (`Network -> Server -> Credentials -> Models`). Session Search (`Ctrl+Shift+W`) stays independent.",
+        ],
+        next_step: "Once connected, tune per-model Ctx/Temp/Rep or branch threads with [Fork].",
+        commands: &["/web", "/pic"],
+        shortcuts: &["Alt+A", "Alt+G", "Ctrl+Shift+W"],
+        aliases: "start beginner setup privacy local offline online cloud api key oauth preflight paste mismatch ollama llama-server lmstudio vllm jan koboldcpp sglang mlx lan scan discover reorder default openai claude gemini openrouter comfyui search",
+        actions: &[
+            PlaybookAction { label: "Open Providers", target: "open:providers" },
+            PlaybookAction { label: "Open ComfyUI Settings", target: "open:comfy" },
+        ],
+    },
+    Playbook {
+        id: "playbook-context-models-branch",
+        title: "Tune Per-Model Profiles, Auto-Thinking, Compact & Branch Sessions",
+        journey: GuideJourney::Core,
+        stage: GuideStage::Intermediate,
+        category: "Core · Context",
+        goal: "Keep local and cloud models fast, coherent, and loop-free with per-model profiles, model-aware Thinking detection, StreamGuard, compaction, and non-destructive branching.",
+        steps: &[
+            "Tune Ctx (`Alt+C`), Temp (`Alt+T`), and Rep (`Alt+R`) in the Model Bar—each model saves its own profile automatically; click any parameter icon to reset to Auto. Thinking auto-disables for non-thinking models and restores your saved per-session preference on thinking models.",
+            "Watch the live `tk` context meter in Results and press `Ctrl+Shift+K` (`/compact`) to summarize older turns when context grows large.",
+            "Click `[Fork]` on any assistant turn (or right-click a milestone in the Timeline) to branch a clean copy from that exact point without losing your original thread.",
+        ],
+        next_step: "Move faster with Modal Vim, Ctrl+Space completions, and Alt+F pane expansion.",
+        commands: &["/compact"],
+        shortcuts: &["Alt+C", "Alt+T", "Alt+R", "Alt+P", "Ctrl+Shift+K"],
+        aliases: "context tokens tk temperature repeat penalty profile thinking capability auto compact fork branch streamguard gemma",
+        actions: &[
+            PlaybookAction { label: "Yank /compact", target: "yank:/compact" },
+        ],
+    },
+    Playbook {
+        id: "playbook-vim-prompt-power",
+        title: "Master Prompt Editing, Pane Expand & Keyboard Navigation",
+        journey: GuideJourney::Core,
+        stage: GuideStage::Advanced,
+        category: "Core · Keyboard",
+        goal: "Drive the entire workstation hands-on-keyboard with Modal Vim, reverse history, Fish ghost text, and instant full-area pane expansion.",
+        steps: &[
+            "Toggle Vim mode (`Alt+Shift+V`): `Esc` enters Normal (block cursor), `i` enters Insert, `:` runs Ex commands (`:w`, `:wq`, `:%s/a/b/g`), and `F1` cycles Shortcuts -> Vim -> Lexicon -> Guides -> What's New via `Tab`.",
+            "Press `Ctrl+R` for reverse session history, `Ctrl+Up/Down` to step drafts, `Tab` to accept dimmed Fish predictions, `Ctrl+Space` for floating completions, and `Ctrl+L` to clear/restore.",
+            "Press `Alt+F` (or click any pane's top-right expand icon) to expand Results, Deck, Document, Prompt, or Timeline to full window area and restore with zero drift.",
+        ],
+        next_step: "Explore specialized tracks above: Planning, Writing, Visual, or Data.",
+        commands: &[],
+        shortcuts: &["Alt+Shift+V", "Alt+F", "Ctrl+R", "Ctrl+Space", "Ctrl+L", "F1"],
+        aliases: "power vim motions ex command history spellcheck hunspell autocomplete ghost predictive expand maximize pane shortcuts",
+        actions: &[
+            PlaybookAction { label: "Open Shortcuts (Ctrl+/)", target: "open:help:shortcuts" },
+            PlaybookAction { label: "Open What's New", target: "open:help:whats_new" },
+        ],
+    },
+
+    // --- PLANNING A PROJECT ---
+    Playbook {
+        id: "playbook-pin-tray-search",
+        title: "Instant Session Workspaces, Global Search & Context Pin Tray",
+        journey: GuideJourney::Planning,
+        stage: GuideStage::Beginner,
+        category: "Planning · Workspace",
+        goal: "Organize project files with zero folder-setup friction, search everything in milliseconds, and pin exact slices into LLM context.",
+        steps: &[
+            "Start saving or scaffolding right away (`/new`, `/save`, `/scaffold`, `/board`)—Jinrai auto-creates a clean session folder under `<Documents>/jinrai/<session>/`, or attach any existing folder via `Alt+W`.",
+            "Press `Ctrl+Shift+F` to search Workspace files, Sessions, Metadata, and Guides together (`ws:`, `chat:`, `meta:`, `guide:`). Switch docs quickly with `Ctrl+P` or `Alt+[` / `Alt+]`.",
+            "Click Pin on any search hit or Document header (or run `/pin file.md::section`) to add it to the Context Pin Tray, watching the live `tk` budget pill; run `/pin clear` when done.",
+        ],
+        next_step: "Next, navigate inside files with 2D Alt+Arrows and surgically yank just one slice.",
+        commands: &["/new", "/save", "/pin"],
+        shortcuts: &["Alt+W", "Ctrl+Shift+F", "Ctrl+P", "Alt+[ / ]"],
+        aliases: "start project planning workspace folder auto documents search fts5 pin context tray multi-file attach reference",
+        actions: &[
+            PlaybookAction { label: "Open Workspace", target: "open:workspace" },
+            PlaybookAction { label: "Yank /pin", target: "yank:/pin " },
+        ],
+    },
     Playbook {
         id: "playbook-surgical-yank",
-        title: "Surgically Edit One Section, Key, or Table Row",
-        category: "Dataspace & Editing",
-        goal: "Jump to an exact node in JSON/YAML/TOML/XML/Markdown/CSV/XLSX and edit just that slice without blowing LLM context.",
+        title: "2D Dataspace Navigation, Double-Click Yank & Surgical Slice Editing",
+        journey: GuideJourney::Planning,
+        stage: GuideStage::Intermediate,
+        category: "Planning · Dataspace",
+        goal: "Jump to an exact key, heading, cell, or row in JSON/YAML/TOML/XML/Markdown/Tables and edit just that slice without blowing context.",
         steps: &[
-            "Navigate in Document using `Alt+←/→` (sibling files/sections/keys) and `Alt+↑/↓` (parent/child depth), or run `/go <file::path>`.",
-            "Click the **Yank Slice (`←|`)** icon in the Document Breadcrumb row (or press `Alt+Shift+E` / `/yank <address>`) to yank only that slice into Prompt.",
-            "Edit directly and press `Ctrl+Enter` (`:wq`) to validate and splice back cleanly—or ask the LLM to update the canonical address and approve with `Alt+Y`.",
+            "Click inline `file ▾ :: section ▾` breadcrumbs, step siblings with `Alt+Left/Right` and depth with `Alt+Up/Down`, or jump directly with `/go <file::path>`.",
+            "Double-click any editable cell/row/column, JSON/YAML/TOML/XML node, or Markdown section directly in Document (or press `Alt+Shift+E` / `/yank`) to pull only that slice into Prompt (auto-pretty-formatting minified JSON/XML), or press `Alt+.` (`Alt+Shift+.`) to drop its canonical address at cursor.",
+            "Press `Ctrl+Enter` (`:wq`) to validate and splice back—or click `Commit & Ask…` to pre-fill the canonical `file::path` address for AI follow-ups. AI edit snippets start collapsed in Results (`[+ Table Patch …]` / `[+ Splice …]`) and expand on click into pretty-formatted, color-coded blocks alongside unified diffs (`Alt+Y` approve, `Alt+Shift+Y` approve all, `Alt+N` reject).",
         ],
-        commands: &["/go", "/yank", "/edit"],
-        shortcuts: &["Alt+← / →", "Alt+↑ / ↓", "Alt+Shift+E", "Alt+Y"],
-        aliases: "surgical splice json xml yaml toml markdown section key value node breadcrumb dataspace",
+        next_step: "Made a bold edit? Inspect and roll back any change with Time-Travel Backup History.",
+        commands: &["/go", "/yank", "/edit", "/format"],
+        shortcuts: &["Alt+← / →", "Alt+↑ / ↓", "Alt+.", "Alt+Shift+E", "Alt+Y"],
+        aliases: "surgical splice json xml yaml toml markdown section key value cell row column node breadcrumb double click commit ask collapsed pretty color dataspace approval diff",
         actions: &[
             PlaybookAction { label: "Yank /go example", target: "yank:/go " },
             PlaybookAction { label: "Yank /yank example", target: "yank:/yank " },
         ],
     },
     Playbook {
-        id: "playbook-table-filter-chart",
-        title: "Sort, Filter & Chart a CSV or Excel Spreadsheet",
-        category: "Tables & Charts",
-        goal: "Explore a spreadsheet non-destructively, plot interactive charts, and save SVG/PNG visuals or export to PDF.",
-        steps: &[
-            "Open any `.csv`, `.tsv`, or `.xlsx` file in Document (`Ctrl+P`). Click any column header to cycle numeric-aware sort (`Asc ▲ → Desc ▼ → Reset`).",
-            "Click the **Filter** icon in the Document header (or run `/filter price > 20 region=west`) to narrow rows—live `sum/avg/min/max` stats update automatically while original row numbers stay intact.",
-            "Click the **Chart** icon in the Document header (or run `/chart bar Product Revenue`) to open the interactive GPU chart panel (`Bar`, `Line`, `Area`, `Pie`, `Scatter`) with hover tooltips, SVG save, and `+ Board` pinning.",
-        ],
-        commands: &["/filter", "/chart", "/export"],
-        shortcuts: &["Ctrl+P", "Alt+E"],
-        aliases: "spreadsheet csv xlsx excel plot graph bar line area pie scatter visualize sort filter formulas sumif",
-        actions: &[
-            PlaybookAction { label: "Open Chart Panel", target: "open:chart" },
-            PlaybookAction { label: "Yank /chart bar", target: "yank:/chart bar" },
-            PlaybookAction { label: "Yank /filter example", target: "yank:/filter " },
-        ],
-    },
-    Playbook {
         id: "playbook-time-travel-history",
-        title: "Roll Back an Edit with Time-Travel Backup History",
-        category: "Workspace & Safety",
-        goal: "Inspect `.jinrai-backups/` snapshots with colored diffs (including `.xlsx` workbooks) and safely restore any earlier version.",
+        title: "Zero-LLM Rollback & Time-Travel Backup History",
+        journey: GuideJourney::Planning,
+        stage: GuideStage::Intermediate,
+        category: "Planning · Safety",
+        goal: "Compare `.jinrai-backups/` snapshots with colored diffs (including `.xlsx` workbooks), roll back naturally with 0 LLM tokens, and recover broken files in one click.",
         steps: &[
-            "Every manual save, table edit, AI approval, and YOLO write automatically creates a provenance-tagged snapshot in `.jinrai-backups/` (up to 30 per file).",
-            "Click the **History (`RotateCcw`)** icon in the Document header or run `/history` to pick any snapshot from the dropdown and view the live diff against disk.",
-            "Click **Restore** (or run `/history undo` to immediately revert the latest edit). Restoring always saves a `Pre-Restore` snapshot first so even a restore is undoable.",
+            "Every manual save, table edit, AI approval, and YOLO write automatically writes an integrity-verified snapshot in `.jinrai-backups/` (up to 30 per file).",
+            "Type natural rollback commands like `roll back budget.xlsx`, `undo the last edit`, or `revert notes.md` to restore directly in Rust (0 LLM tokens)—or click History (`/history`) to inspect colored diffs before restoring.",
+            "If a spreadsheet or JSON/YAML/TOML/XML file ever has a syntax/corruption error, use the 1-click `Restore Last Backup`, `Browse History…`, or `Ask AI to Fix` buttons directly on the Document error banner—every restore saves a `Pre-Restore` snapshot first.",
         ],
+        next_step: "Need to bring in external Word docs, PDFs, or slide decks? See the Read-Only Docs guide.",
         commands: &["/history"],
         shortcuts: &["Esc"],
-        aliases: "undo rollback revert restore backup snapshot ai edit mistake recover version history",
+        aliases: "undo rollback revert restore backup snapshot natural language zero llm broken corrupt xlsx recover version history diff",
         actions: &[
             PlaybookAction { label: "Open History", target: "open:history" },
             PlaybookAction { label: "Yank /history undo", target: "yank:/history undo" },
         ],
     },
     Playbook {
-        id: "playbook-export-publishing",
-        title: "Export Tables, Reports & Diagrams to Word (DOCX), PDF, HTML, Excel or CSV",
-        category: "Export & Publishing",
-        goal: "Turn Markdown, spreadsheets, or whole projects—including embedded Mermaid diagrams & charts—into polished deliverables.",
+        id: "playbook-word-odt-docs",
+        title: "Read, Query & Convert Word (.docx), ODT, PDF & Slide Decks",
+        journey: GuideJourney::Planning,
+        stage: GuideStage::Advanced,
+        category: "Planning · Multi-Format",
+        goal: "Inspect read-only office documents and decks offline with budgeted page/slide/section LLM context—and export polished deliverables.",
         steps: &[
-            "Click the **Export (`Download`)** dropdown in the Document header for 1-click `.docx` / `.xlsx` / `.csv` / `PDF` / `HTML` exports.",
-            "Or run `/export docx business` (Word), `/export pdf business` (cover page + TOC), `/export pdf manuscript` (submission serif), `/export html`, or `/export docx all` to compile an entire project.",
-            "Any ```` ```mermaid ```` or ```` ```chart ```` blocks automatically embed as crisp vector `<svg>` in HTML and 2× DPI PNGs in PDF.",
+            "Open any `.docx`, `.odt`, `.pdf`, `.html`, `.pptx`, or `.odp` file in Document (`Ctrl+P`)—pure-Rust parsers extract headings, tables, speaker notes, comments, and tracked changes cleanly offline.",
+            "Step pages, slides, or sections with `Alt+Left/Right` or `/go page[2]` / `/go slide[3]` and drop references with `Alt+.` so the LLM sees only the cited pages/slides instead of dumping 100 pages into VRAM.",
+            "Click Edit as .md copy on `.docx`/`.odt` files to turn a read-only brief into an editable Markdown draft, or run `/export docx` / `/export pdf business` when ready to share.",
         ],
-        commands: &["/export"],
-        shortcuts: &["Ctrl+Shift+R"],
-        aliases: "export publish print docx word odt pdf html excel xlsx csv report business plan manuscript diagram svg",
+        next_step: "Pair your project docs with Data charts or Export presets for client-ready handoffs.",
+        commands: &["/go", "/export"],
+        shortcuts: &["Ctrl+P", "Alt+← / →", "Alt+.", "Ctrl+Shift+R"],
+        aliases: "power docx word odt pdf html pptx odp slides presentation comments tracked changes read-only convert",
         actions: &[
-            PlaybookAction { label: "Yank /export docx", target: "yank:/export docx clean" },
-            PlaybookAction { label: "Yank /export pdf", target: "yank:/export pdf clean" },
-            PlaybookAction { label: "Yank /export html", target: "yank:/export html" },
-        ],
-    },
-    Playbook {
-        id: "playbook-pin-tray-search",
-        title: "Search Everything & Pin Multiple Files into LLM Context",
-        category: "Workspace & Search",
-        goal: "Find across Workspace files, chat history, and metadata in milliseconds, and pin exact sections/files for the LLM.",
-        steps: &[
-            "Press `Ctrl+Shift+F` to search Workspace chunks, Sessions, Metadata, and App Guides together (use `ws:`, `chat:`, `meta:`, or `guide:` to scope).",
-            "Click the **Pin** icon on any search hit or in the Document Breadcrumb row (or run `/pin file.md::section`) to add it to the Context Pin Tray above Prompt.",
-            "Watch the live `tk` budget pill in the Pin Tray (warns above 40% context) and click `×` or run `/pin clear` when done.",
-        ],
-        commands: &["/pin"],
-        shortcuts: &["Ctrl+Shift+F"],
-        aliases: "search fts5 pin context tray multi-file attach reference knowledge",
-        actions: &[
-            PlaybookAction { label: "Yank /pin", target: "yank:/pin " },
             PlaybookAction { label: "Open Workspace", target: "open:workspace" },
+            PlaybookAction { label: "Yank /export docx", target: "yank:/export docx clean" },
+        ],
+    },
+
+    // --- WRITING & MANUSCRIPTS ---
+    Playbook {
+        id: "playbook-lexicon-lookup",
+        title: "Offline Dictionary, Reverse Lookup & Register Lenses",
+        journey: GuideJourney::Writing,
+        stage: GuideStage::Beginner,
+        category: "Writing · Lexicon",
+        goal: "Look up definitions, tip-of-the-tongue reverse descriptions, and register-tuned synonyms in milliseconds offline, then hop into the 2D Word-Web constellation.",
+        steps: &[
+            "Place your cursor on any word in Prompt (or blank space for scratch lookup) and press `Alt+L` (or `K` in Vim Normal mode) to open the resizable Lexicon popover.",
+            "Type a description like `the sound a frog makes` or `fear of heights` (or prefix with `?:`) for `<5 ms` offline FTS5 reverse matches—drill in via `Define ->`, insert with `Enter`, or click `AI Reverse` for model matches verified against `lexicon.db` (`AI ✓`).",
+            "Press `Tab` to expand full definitions, `Ctrl+Tab` to cycle Register (`Prose`, `Ideation`, `Literary`, `Technical`), `->` to synonym-hop, or click `Word-Web` to open the 2D constellation in Deck.",
+        ],
+        next_step: "Keep prose clean without distraction using Quiet Grammar, Editorial Craft & /proofread.",
+        commands: &["/deck"],
+        shortcuts: &["Alt+L", "Ctrl+Tab", "Alt+←"],
+        aliases: "start dictionary thesaurus synonym reverse lookup tip of tongue meaning definition register prose literary lexicon",
+        actions: &[
+            PlaybookAction { label: "Open Lexicon", target: "open:lexicon" },
+            PlaybookAction { label: "Open Word-Web", target: "open:deck:web" },
         ],
     },
     Playbook {
-        id: "playbook-comfy-matrix-compare",
-        title: "Draft, Batch-Sweep & A/B Compare ComfyUI Renders in Collage",
-        category: "Visual & Deck",
-        goal: "Go from rough concept to a multi-seed or multi-workflow comparison side by side in the Deck.",
+        id: "playbook-grammar-proofread",
+        title: "Quiet Grammar, Editorial Craft Essentials & Prompt-Aware Proofread",
+        journey: GuideJourney::Writing,
+        stage: GuideStage::Intermediate,
+        category: "Writing · Proofing",
+        goal: "Catch typos, consistency drift, confusable homophones, and nearby word echoes locally without noise, then run voice-preserving AI proofreading on your Prompt, selection, or open Document.",
         steps: &[
-            "Enable **Diffusion** (`Ctrl+Shift+G`), then use `/draft <idea>` to refine a prompt without rendering, or `/draw <idea>` to draft & auto-render once.",
-            "Switch to **Collage** layout (`Alt+Shift+D` — Top Header grid icon) so **Deck** sits above Document while Prompt stays on the bottom-left.",
-            "Run `/deck matrix seeds 4` or `/deck matrix workflows 1,2,3` (or use `Deck → Matrix`) to sweep variations, then inspect changed parameters side by side in `Deck → Compare` (`Alt+Shift+[ / ]` cycles views).",
+            "Toggle quiet live Grammar ON/OFF via `Alt+Shift+G` (cycle `Light`/`Standard`/`Strict` with `Alt+Shift+M`), unified 4-layer Spellcheck via `Alt+Shift+S`, and opt-in Safe Auto-Correct on the Prompt rail (an immediate `Backspace` reverts any auto-fix verbatim).",
+            "Hover underlines to inspect Consistency (`gray/grey`), Confusables (`form/from`, `affect/effect`), and Echo Radar repetitions with 1-click Lexicon synonyms or `Ctrl+Space` fixes; run `/radar` to view your local Voice Fingerprint & Typo Analytics.",
+            "Press `Alt+I` from Normal Mode or Zen Mode — check the clickable **Target** pill (`Selection → Prompt → Document`) — and run `/proofread`, `/grammar`, `/radar`, or a rewrite like `tighten this` without cluttering Session chat.",
+            "Review suggested prompt revisions as a colored diff in the **Document** panel (Normal Mode) or inline **Editorial Redlines** (Zen Mode, including scratchpads), then press `Alt+Y` to apply or `Alt+N` to reject.",
         ],
-        commands: &["/draft", "/draw", "/render", "/deck"],
-        shortcuts: &["Ctrl+Shift+G", "Alt+Shift+D", "Alt+Shift+[ / ]", "Alt+G"],
-        aliases: "comfyui image diffusion render seed matrix batch compare ab gallery collage deck",
+        next_step: "Stuck on a scene or angle? Break out with /diverge, Spark, and Moodboard.",
+        commands: &["/grammar", "/proofread", "/radar"],
+        shortcuts: &["Alt+I", "Alt+Y", "Alt+N", "Alt+Shift+G", "Alt+Shift+M", "Ctrl+Space"],
+        aliases: "grammar proofread harper spellcheck consistency confusables homophone echo radar voice fingerprint autocorrect backspace punctuation agreement clarity writing zen editor quiet style prompt diff approve reject target",
         actions: &[
-            PlaybookAction { label: "Open Collage", target: "open:collage" },
-            PlaybookAction { label: "Open Deck Matrix", target: "open:deck:matrix" },
-            PlaybookAction { label: "Yank /deck matrix seeds 4", target: "yank:/deck matrix seeds 4" },
+            PlaybookAction { label: "Open AI Drawer", target: "open:ai_drawer" },
+            PlaybookAction { label: "Yank /grammar", target: "yank:/grammar" },
+            PlaybookAction { label: "Yank /proofread", target: "yank:/proofread " },
         ],
     },
     Playbook {
         id: "playbook-creative-ideation",
         title: "Break Writer's Block with Diverge, Sparks, Word-Web & Moodboard",
-        category: "Creative Studio",
-        goal: "Explore contrasting angles, roll offline creative constraints, walk associative word webs, and collect winners on a living Moodboard.",
+        journey: GuideJourney::Writing,
+        stage: GuideStage::Intermediate,
+        category: "Writing · Ideation",
+        goal: "Generate contrasting creative angles, roll offline constraint cards, walk associative word webs, and collect winners in `moodboard.md`.",
         steps: &[
-            "Run `/diverge --story <idea>` (or `--visual` / `--product`) for 4 contrasting perspectives with 1-click `[↑ Yank]`, `[⑂ Branch]`, and `[+ Board]` actions.",
-            "Open **Deck → Spark** (`/deck spark`) for the 2×2 offline constraint/visual/story/palette board (pin favorites and re-roll the rest), or **Deck → Word-Web** (`/deck web <word>`) for a 2D associative constellation.",
-            "Run `/mood <concept>` for a 3-frame storyboard and save winners to `moodboard.md` with `/board open` or `[+ Board]`.",
+            "Run `/diverge --story <idea>` (or `--visual` / `--product`) for 4 contrasting angles with 1-click `[Yank]`, `[Branch]`, and `[+ Board]` actions.",
+            "Open Deck -> Spark (`/deck spark`) for the 2x2 offline Constraint/Visual/Story/Palette board (press `1`-`4` to pin favorites and `r` to reroll), or Deck -> Word-Web (`/deck web <word>`).",
+            "Run `/mood <concept>` for a 3-frame storyboard and collect winners into `moodboard.md` via `[+ Board]` or `/board open`.",
         ],
+        next_step: "Ready to draft chapters? Move into Focus / Zen Mode with a Manuscript scaffold.",
         commands: &["/diverge", "/spark", "/mood", "/board", "/deck"],
         shortcuts: &["Alt+Shift+D", "Alt+Shift+[ / ]"],
         aliases: "brainstorm ideation creative inspire spark constraint word-web constellation moodboard storyboard",
@@ -512,33 +694,150 @@ pub const PLAYBOOKS: &[Playbook] = &[
     },
     Playbook {
         id: "playbook-manuscript-zen",
-        title: "Write Long-Form Stories or Books in Zen Mode with Context Pack",
-        category: "Writing & Manuscripts",
-        goal: "Scaffold a structured book/story, keep continuity tight, and write distraction-free with instant Prose Radar & AI revisions.",
+        title: "Write Long-Form Books in Zen Mode with AI Companion & Redline",
+        journey: GuideJourney::Writing,
+        stage: GuideStage::Advanced,
+        category: "Writing · Manuscript",
+        goal: "Scaffold a structured book or story with KV-cache Context Pack and write distraction-free alongside a Reference Pane and in-place editorial redlines.",
         steps: &[
-            "Attach a folder (`Alt+W`) and run `/scaffold novel`, `/scaffold story`, or `/scaffold business` to create `bible/`, `outline/`, and `chapters/` with automatic KV-cache Context Pack.",
-            "Press `Ctrl+Shift+Z` (or `F11` / Top Header Zen icon) to enter Focus / Zen Mode; toggle live preview split with `Alt+D` and save in place with `Ctrl+S`.",
-            "Press `Alt+I` (`Cmd+Opt+I` on macOS) anywhere to open the AI Companion / Drawer for instant zero-tk `/radar` prose checks, `/continuity <name>`, `/summarize`, or targeted AI rewrites with in-place editorial redline.",
+            "Run `/scaffold novel` or `/scaffold story` (auto-creates a session workspace if needed) to set up `bible/`, `outline/`, and `chapters/` with automatic KV-cache Context Pack.",
+            "Press `Ctrl+Shift+Z` (`F11` / Zen leaf icon) to enter Zen Mode; toggle a live Preview or side-by-side Reference doc with `Alt+D` / `Alt+Shift+P` and save in place with `Ctrl+S`.",
+            "Press `Alt+I` to open the docked AI Companion (with live `Selection / Draft / File` target awareness) for zero-token `/radar` prose checks, `/continuity <name>`, `/summarize`, or `/proofread` & rewrite passes reviewed as cherry-pickable word-level redlines (`Alt+Y` / `Alt+Shift+Y`) across both workspace files and Zen scratchpads.",
         ],
+        next_step: "Compile your finished manuscript to submission PDF or Word via `/export pdf manuscript`.",
         commands: &["/scaffold", "/zen", "/radar", "/continuity", "/summarize"],
-        shortcuts: &["Ctrl+Shift+Z", "Alt+I", "Ctrl+S", "Alt+D", "Alt+Y"],
-        aliases: "novel book story manuscript writing zen focus prose radar continuity summarize chapter",
+        shortcuts: &["Ctrl+Shift+Z", "Alt+I", "Alt+D", "Alt+Shift+P", "Ctrl+S", "Alt+Y"],
+        aliases: "power novel book story manuscript writing zen focus companion reference redline prose radar continuity summarize chapter",
         actions: &[
             PlaybookAction { label: "Toggle Zen Mode", target: "open:zen" },
             PlaybookAction { label: "Open AI Drawer", target: "open:ai_drawer" },
             PlaybookAction { label: "Yank /radar", target: "yank:/radar" },
         ],
     },
+
+    // --- VISUAL STUDIO & COMFYUI ---
+    Playbook {
+        id: "playbook-comfy-active-prompt",
+        title: "Living Active Image Prompt, Negative Prompts & Bar Swap",
+        journey: GuideJourney::Visual,
+        stage: GuideStage::Beginner,
+        category: "Visual · Prompting",
+        goal: "Iterate smoothly between LLM caption drafting and direct manual edits without the LLM undoing your tweaks or flooding context.",
+        steps: &[
+            "Enable Diffusion (`Ctrl+Shift+G`) and press `Alt+X` (or click the swap icon) to flip the top bar into ComfyUI controls (Server, Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler, Negative).",
+            "Use `/draft <idea>` to iterate on wording without rendering, or `/draw <idea>` to craft & render once. Your current prompt stays synced in the Active Prompt strip above the editor (older prompt cards auto-fold after 3 turns).",
+            "Yank the Active Prompt to hand-edit, hold `Alt` to preview direct routing and press `Alt+Enter` to render (or Pin to sync back to LLM context), and press `Alt+Shift+N` to set workflow/session Negative Prompts.",
+        ],
+        next_step: "Switch to Collage layout (`Alt+Shift+D`) to run Matrix sweeps and A/B Compare.",
+        commands: &["/draft", "/draw", "/render", "/comfy"],
+        shortcuts: &["Ctrl+Shift+G", "Alt+X", "Alt+Enter", "Alt+Shift+N"],
+        aliases: "start comfyui image diffusion active prompt folding negative prompt bar swap alt enter render caption",
+        actions: &[
+            PlaybookAction { label: "Swap to Comfy Bar", target: "open:comfy_bar" },
+            PlaybookAction { label: "Edit Negative Prompt", target: "open:negative_prompt" },
+            PlaybookAction { label: "Open ComfyUI Settings", target: "open:comfy" },
+        ],
+    },
+    Playbook {
+        id: "playbook-comfy-matrix-compare",
+        title: "Batch-Sweep Variations in Deck Matrix, Compare & Lightbox",
+        journey: GuideJourney::Visual,
+        stage: GuideStage::Intermediate,
+        category: "Visual · Deck & Collage",
+        goal: "Run multi-seed, multi-workflow, or multi-aspect sweeps in Collage layout, A/B compare parameter diffs, and inspect full-res with zoom/pan.",
+        steps: &[
+            "Press `Alt+Shift+D` to enter Collage layout (Deck beside Results & Document) and cycle Deck views with `Alt+Shift+[` / `Alt+Shift+]` (Gallery, Inspect, Compare, Matrix, Word-Web, Spark).",
+            "In Matrix (or via `/deck matrix seeds 4`), edit or Yank your prompt and queue a sweep across seeds, workflows, or aspect ratios.",
+            "Double-click any render in Results, Gallery, or Inspect to open the zoom/pan Lightbox (`+`/`-`/`0` Fit, `Esc` closes), or right-click any image for unified actions (Inspect, Compare A/B, Copy Image, Yank Prompt, Set Active, Queue Re-render).",
+        ],
+        next_step: "Keep rendering while you work using the non-blocking FIFO Queue & Foldable Timeline.",
+        commands: &["/deck", "/render"],
+        shortcuts: &["Alt+Shift+D", "Alt+Shift+[ / ]", "Alt+G"],
+        aliases: "collage deck matrix seeds workflows aspect compare ab gallery inspect lightbox zoom pan copy image",
+        actions: &[
+            PlaybookAction { label: "Open Collage", target: "open:collage" },
+            PlaybookAction { label: "Open Deck Matrix", target: "open:deck:matrix" },
+            PlaybookAction { label: "Yank /deck matrix seeds 4", target: "yank:/deck matrix seeds 4" },
+        ],
+    },
+    Playbook {
+        id: "playbook-timeline-render-queue",
+        title: "Queue Renders & Scrub History in the Foldable Timeline Strip",
+        journey: GuideJourney::Visual,
+        stage: GuideStage::Advanced,
+        category: "Visual · Queue & Timeline",
+        goal: "Stack multiple ComfyUI jobs without blocking chat, manage individual queued items, and scrub every prompt, render, and file backup on a horizontal timeline.",
+        steps: &[
+            "While ComfyUI is rendering, keep typing or queueing more jobs via `Alt+Enter` (Queue Comfy), image context menus, or Matrix—waiting items stream into the background FIFO queue.",
+            "Press `Ctrl+Shift+B` (or click the bottom-panel icon / `+N queued` status pill) to unfold the horizontal Timeline strip: filter by All | Renders | Prompts | Files | Queue, bump (`Up`) or drop (`x`) individual jobs, Pause/Resume, or Skip Current.",
+            "Click any past milestone to jump straight to that turn, render (Deck Inspect), or backup diff without clobbering your Prompt draft; right-click any card to Restore Settings, Re-render (Keep Original), or Fork Session from Here.",
+        ],
+        next_step: "Use `Alt+F` on Timeline or Deck anytime you want full-window visual review.",
+        commands: &["/render", "/deck"],
+        shortcuts: &["Ctrl+Shift+B", "Alt+F", "Alt+Enter"],
+        aliases: "power timeline queue filmstrip milestones playhead pause resume skip drop bump fork scrub history",
+        actions: &[
+            PlaybookAction { label: "Toggle Timeline Strip", target: "open:timeline" },
+            PlaybookAction { label: "Open Collage", target: "open:collage" },
+        ],
+    },
+
+    // --- DATA & REPORTING ---
+    Playbook {
+        id: "playbook-table-filter-chart",
+        title: "Sort, Filter & Plot Interactive Charts from CSV or Excel",
+        journey: GuideJourney::Data,
+        stage: GuideStage::Beginner,
+        category: "Data · Exploration",
+        goal: "Explore spreadsheets non-destructively with numeric sorting, live query filters, summary stats, and interactive GPU charts.",
+        steps: &[
+            "Open any `.csv`, `.tsv`, or `.xlsx` file in Document (`Ctrl+P`). Click any column header to cycle numeric-aware sort (`Asc -> Desc -> Reset`).",
+            "Click Filter in the Document header (or run `/filter price > 20 region=west`) to narrow rows—live `sum/avg/min/max` stats update automatically while original row numbers stay intact.",
+            "Click Chart (or run `/chart bar Product Revenue`) for the interactive GPU chart panel (`Bar`, `Line`, `Area`, `Pie`, `Scatter`) with hover tooltips, SVG save, and `+ Board` pinning.",
+        ],
+        next_step: "Need to edit cells or formulas? Press `Alt+E` to open the Prompt Table Grid.",
+        commands: &["/filter", "/chart", "/table"],
+        shortcuts: &["Ctrl+P", "Alt+E"],
+        aliases: "start spreadsheet csv xlsx excel plot graph bar line area pie scatter visualize sort filter stats",
+        actions: &[
+            PlaybookAction { label: "Open Chart Panel", target: "open:chart" },
+            PlaybookAction { label: "Yank /chart bar", target: "yank:/chart bar" },
+            PlaybookAction { label: "Yank /filter example", target: "yank:/filter " },
+        ],
+    },
+    Playbook {
+        id: "playbook-table-editor-formulas",
+        title: "Edit Spreadsheets in Prompt with Live Formulas & Paste",
+        journey: GuideJourney::Data,
+        stage: GuideStage::Intermediate,
+        category: "Data · Formulas",
+        goal: "Edit `.csv`/`.xlsx` grids directly from the keyboard with cross-sheet Excel formulas, multi-step undo, and universal delimited paste.",
+        steps: &[
+            "Open a table in Document and press `Alt+E` (or click Edit Full Table) to open the interactive Prompt Table Editor synced with the live preview.",
+            "Navigate with Arrows/`Tab`, paste Excel/Calc/CSV/Markdown tables via `Ctrl+V`, undo with `Ctrl+Z`, and write formulas like `=Summary!B2`, `=SUMIF(...)`, `=IF(...)`, or `=IFERROR(...)`.",
+            "Press `Alt+I` anytime while editing to ask AI about your live unsaved grid, or press `Ctrl+Enter` (`Ctrl+S` in place) to recalculate all sheets and save with a `.jinrai-backups/` snapshot.",
+        ],
+        next_step: "Pair data tables with inline Mermaid diagrams or compile a full Business Plan export.",
+        commands: &["/edit", "/table"],
+        shortcuts: &["Alt+E", "Alt+I", "Ctrl+V", "Ctrl+Z", "Ctrl+Enter"],
+        aliases: "table editor grid paste tsv csv xlsx formula sumif countif averageif iferror cross-sheet",
+        actions: &[
+            PlaybookAction { label: "Yank /edit", target: "yank:/edit " },
+        ],
+    },
     Playbook {
         id: "playbook-mermaid-diagrams",
         title: "Render Inline Mermaid Diagrams & Declarative Charts",
-        category: "Diagrams & Rich View",
-        goal: "Turn fenced `mermaid` and `chart` blocks in chat replies or Markdown docs into crisp theme-matched diagrams.",
+        journey: GuideJourney::Data,
+        stage: GuideStage::Intermediate,
+        category: "Data · Diagrams",
+        goal: "Turn fenced `mermaid` and `chart` blocks in chat replies or Markdown docs into crisp theme-matched vector diagrams.",
         steps: &[
             "Include (or ask the LLM for) a fenced ```` ```mermaid ```` block using `flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `pie`, or `mindmap`—or a ```` ```chart ```` block.",
-            "With **Rich** (`Ctrl+Shift+R`) ON, Jinrai renders them inline in both Results and Document using your active theme palette (toggle `Ctrl+Shift+R` OFF anytime to inspect raw source).",
-            "Export with `/export html` (vector `<svg>`) or `/export pdf` (crisp 2× DPI raster) with zero external browser dependencies.",
+            "With Rich (`Ctrl+Shift+R`) ON, Jinrai renders them inline in both Results and Document using your active theme palette (toggle `Ctrl+Shift+R` OFF anytime to inspect raw source).",
+            "Export with `/export html` (vector `<svg>`) or `/export pdf` (crisp 2x DPI raster) with zero external browser dependencies.",
         ],
+        next_step: "Bundle tables, prose, and diagrams into a finished DOCX, PDF, or HTML deliverable.",
         commands: &["/export"],
         shortcuts: &["Ctrl+Shift+R"],
         aliases: "mermaid flowchart sequence state mindmap pie diagram svg chart markdown rich raw",
@@ -547,108 +846,25 @@ pub const PLAYBOOKS: &[Playbook] = &[
         ],
     },
     Playbook {
-        id: "playbook-privacy-providers",
-        title: "Stay Local-First or Unlock Cloud Providers & Remote ComfyUI",
-        category: "Providers & Privacy",
-        goal: "Understand the separation between Global Online (external endpoints) and per-session Search (`/web` & `/pic`).",
+        id: "playbook-export-publishing",
+        title: "Publish Word (DOCX), Print-Ready PDF, HTML, Excel & CSV",
+        journey: GuideJourney::Data,
+        stage: GuideStage::Advanced,
+        category: "Data · Publishing",
+        goal: "Turn Markdown, spreadsheets, slide decks, or whole projects—including embedded Mermaid diagrams & charts—into polished deliverables offline.",
         steps: &[
-            "By default **Global Online** (top-left switch) is **OFF**—only localhost, LAN, and Tailscale (`100.64.0.0/10`) servers are permitted.",
-            "Press `Alt+A` (LLM Providers) or `Alt+G` (ComfyUI Servers) to configure Ollama, OpenAI, Anthropic, Google Gemini, or remote ComfyUI presets (keys live in `0600 secrets.toml`).",
-            "Toggle **Global Online ON** (with confirmation) to use cloud models; toggle **Search** (`Ctrl+Shift+W`) independently per session whenever you want `/web` or `/pic` lookups.",
+            "Click the Export dropdown in the Document header for 1-click `.docx`, `.xlsx`, `.csv`, `PDF`, or `HTML` exports—generated outputs open straight in Document for instant review.",
+            "Or run `/export docx business`, `/export pdf business` (cover page + TOC), `/export pdf manuscript` (submission serif), `/export html`, or `/export pdf all` to compile an entire project.",
+            "Embedded ```` ```mermaid ```` and ```` ```chart ```` blocks render automatically as vector `<svg>` in HTML and crisp 2x DPI rasters in PDF.",
         ],
-        commands: &["/web", "/pic"],
-        shortcuts: &["Alt+A", "Alt+G", "Ctrl+Shift+W"],
-        aliases: "privacy local offline online cloud api key oauth ollama openai claude gemini comfyui search",
+        next_step: "Use `/scaffold business` to combine assumptions, tables, charts, and 1-click exports.",
+        commands: &["/export", "/scaffold"],
+        shortcuts: &["Ctrl+Shift+R"],
+        aliases: "power export publish print docx word odt pdf html excel xlsx csv report business plan manuscript diagram svg",
         actions: &[
-            PlaybookAction { label: "Open Providers", target: "open:providers" },
-            PlaybookAction { label: "Open ComfyUI Settings", target: "open:comfy" },
-        ],
-    },
-    Playbook {
-        id: "playbook-context-models-branch",
-        title: "Tune Per-Model Settings, Compact Context & Branch Conversations",
-        category: "LLM & Context",
-        goal: "Keep local models fast and coherent with per-model sampling profiles, StreamGuard protection, compaction, and turn branching.",
-        steps: &[
-            "Adjust **Ctx** (`Alt+C`), **Temp** (`Alt+T`), and **Rep** (`Alt+R`) in the Model Bar—each model remembers its own profile automatically; click a parameter icon to reset to `Auto (✦)`.",
-            "Watch the live `tk` context meter in the Results header and press `Ctrl+Shift+K` (`/compact`) to summarize older turns into a compact preamble when context grows large.",
-            "Click `[⑂ Fork]` on any assistant turn header to branch the session from that exact point and explore an alternate direction without losing the original thread.",
-        ],
-        commands: &["/compact"],
-        shortcuts: &["Alt+C", "Alt+T", "Alt+R", "Alt+P", "Ctrl+Shift+K"],
-        aliases: "context tokens tk temperature repeat penalty profile compact fork branch streamguard gemma",
-        actions: &[
-            PlaybookAction { label: "Yank /compact", target: "yank:/compact" },
-        ],
-    },
-    Playbook {
-        id: "playbook-table-editor-formulas",
-        title: "Edit Spreadsheets in Prompt with Live Formulas & Paste",
-        category: "Tables & Charts",
-        goal: "Edit `.csv`/`.xlsx` grids directly from the keyboard with multi-sheet formulas and universal delimited paste.",
-        steps: &[
-            "Open a table in Document and click **Yank Full Table (`[←]`)** in the Breadcrumb row (or press `Alt+E`) to open the interactive Prompt Table Editor.",
-            "Navigate cells with Arrows/`Tab`, paste Excel/Calc/CSV/Markdown tables directly via `Ctrl+V`, undo with `Ctrl+Z`, and write cross-sheet formulas like `=Summary!B2`, `=SUMIF(...)`, `=IF(...)`, or `=IFERROR(...)`.",
-            "Press `Ctrl+Enter` (`Ctrl+S` to save in place) to recalculate all sheets and write back cleanly with a rolling `.jinrai-backups/` snapshot.",
-        ],
-        commands: &["/edit", "/table"],
-        shortcuts: &["Alt+E", "Ctrl+V", "Ctrl+Z", "Ctrl+Enter"],
-        aliases: "table editor grid paste tsv csv xlsx formula sumif countif averageif iferror cross-sheet",
-        actions: &[
-            PlaybookAction { label: "Yank /edit", target: "yank:/edit " },
-        ],
-    },
-    Playbook {
-        id: "playbook-lexicon-lookup",
-        title: "Instant Offline Dictionary, Synonyms & Register Lenses",
-        category: "Writing & Lexicon",
-        goal: "Look up definitions and curated synonyms in <1 ms offline, then hop into the 2D Word-Web when ideating.",
-        steps: &[
-            "Place your cursor on any word in Prompt and press `Alt+L` (or `K` in Vim Normal mode) to open the resizable Dictionary & Synonyms popover.",
-            "Type immediately to search another word, press `Tab` to expand full definitions, `Ctrl+Tab` to cycle Register (`Prose`, `Ideation`, `Literary`, `Technical`), and `Enter` to replace in place.",
-            "Click `Word-Web ↗` inside the popover to jump straight into the full-pane 2D radial constellation in Deck.",
-        ],
-        commands: &["/deck"],
-        shortcuts: &["Alt+L", "Ctrl+Tab", "Alt+←"],
-        aliases: "dictionary thesaurus synonym word meaning definition register prose literary lexicon",
-        actions: &[
-            PlaybookAction { label: "Open Lexicon", target: "open:lexicon" },
-            PlaybookAction { label: "Open Word-Web", target: "open:deck:web" },
-        ],
-    },
-    Playbook {
-        id: "playbook-vim-prompt-power",
-        title: "Master Prompt Editing: Vim Mode, History, Spellcheck & Predictive",
-        category: "Prompt Ergonomics",
-        goal: "Edit prompts at keyboard speed with modal Vim motions, reverse history, Hunspell spellcheck, and Fish-style ghost completions.",
-        steps: &[
-            "Toggle Vim mode (`Alt+Shift+V` or Prompt rail icon): `Esc` enters Normal mode, `i` enters Insert, `:` opens Ex commands (`:w`, `:wq`, `:%s/a/b/g`), and `?` opens the Prompt Vim cheatsheet.",
-            "Press `Ctrl+R` for reverse prompt history search across the session, `Ctrl+Up/Down` to step drafts, and `Tab` to accept dimmed Fish-style inline predictions.",
-            "Press `Ctrl+Space` for floating dictionary/dataspace completions and `Ctrl+L` to clear the prompt (press `Ctrl+L` again to restore).",
-        ],
-        commands: &[],
-        shortcuts: &["Alt+Shift+V", "Alt+Shift+S", "Ctrl+R", "Ctrl+Space", "Ctrl+L", "F1"],
-        aliases: "vim motions ex command history spellcheck hunspell autocomplete ghost predictive shortcuts",
-        actions: &[
-            PlaybookAction { label: "Open Shortcuts (Ctrl+/)", target: "open:help:shortcuts" },
-        ],
-    },
-    Playbook {
-        id: "playbook-grammar-proofread",
-        title: "Quiet Offline Grammar Check & Voice-Preserving AI Proofread",
-        category: "Writing & Lexicon",
-        goal: "Catch mechanical grammar slips calmly offline without chirping while you draft, then invite a voice-preserving AI edit when you're ready.",
-        steps: &[
-            "Toggle quiet live Grammar ON/OFF anytime from the Prompt rail icon (below SpellCheck), Zen Mode, `/grammar on|off`, or Vim `:set grammar` / `:set nogrammar`.",
-            "Choose a strictness profile (`/grammar light` for creative prompts, `standard` for docs, `strict` for publishing) — hover underlines to inspect, right-click or press `Ctrl+Space` for 1-click fixes or to mute a rule.",
-            "Run `/grammar` for an instant 0-tk offline report with clickable jump/fix links, or `/proofread` (`/grammar --ai`) for a gentle, voice-preserving collaborative LLM review.",
-        ],
-        commands: &["/grammar", "/proofread"],
-        shortcuts: &["Ctrl+Space", "Ctrl+Shift+Z"],
-        aliases: "grammar proofread harper punctuation agreement clarity writing zen editor quiet style",
-        actions: &[
-            PlaybookAction { label: "Yank /grammar", target: "yank:/grammar" },
-            PlaybookAction { label: "Yank /proofread", target: "yank:/proofread " },
+            PlaybookAction { label: "Yank /export docx", target: "yank:/export docx clean" },
+            PlaybookAction { label: "Yank /export pdf", target: "yank:/export pdf business" },
+            PlaybookAction { label: "Yank /export html", target: "yank:/export html" },
         ],
     },
 ];
@@ -750,16 +966,24 @@ pub fn build_app_guide_catalog(shortcuts: &[HarvestedShortcut]) -> (String, Vec<
         for (i, step) in pb.steps.iter().enumerate() {
             let _ = writeln!(body, "{}. {step}", i + 1);
         }
+        if !pb.next_step.is_empty() {
+            let _ = writeln!(body, "Next: {}", pb.next_step);
+        }
         entries.push(GuideIndexEntry {
             id: pb.id.to_string(),
             kind: GuideEntryKind::Playbook,
             title: pb.title.to_string(),
-            ui_location: pb.category.to_string(),
+            ui_location: format!("{} ({})", pb.category, pb.stage.label()),
             shortcut: pb.shortcuts.join(" • "),
             command: pb.commands.join(" "),
             summary: pb.goal.to_string(),
             body,
-            aliases: pb.aliases.to_string(),
+            aliases: format!(
+                "{} {} {}",
+                pb.journey.label().to_ascii_lowercase(),
+                pb.stage.label().to_ascii_lowercase(),
+                pb.aliases
+            ),
             open_action: pb
                 .actions
                 .first()
@@ -955,28 +1179,46 @@ pub fn format_instant_guide_markdown(
 ) -> String {
     let mut out = String::with_capacity(2048);
     if query.trim().is_empty() {
-        out.push_str("### Jinr.ai Interactive Guide\n\n");
+        out.push_str("### Jinr.ai Interactive Guide — Progressive Workflows\n\n");
         let _ = writeln!(out, "> **Current State:** {}\n", live_state.format_compact());
-        out.push_str("Ask `/guide <question>` for a tailored walkthrough, `/guide --fast <topic>` for instant zero-tk lookup, or press `F1` to browse **Guides**.\n\n");
-        out.push_str("**Popular Workflows:**\n\n");
-        for pb in PLAYBOOKS.iter().take(6) {
-            let links: Vec<String> = pb
-                .actions
+        out.push_str("Ask `/guide <question>` for a tailored walkthrough, `/guide --fast <topic>` for instant zero-tk lookup, or press `F1` to filter **Guides** by journey (`Beginner` → `Intermediate` → `Advanced`).\n\n");
+        for journey in [
+            GuideJourney::Core,
+            GuideJourney::Planning,
+            GuideJourney::Writing,
+            GuideJourney::Visual,
+            GuideJourney::Data,
+        ] {
+            let _ = writeln!(out, "**{}** — {}", journey.label(), journey.tagline());
+            let mut j_pbs: Vec<&Playbook> = PLAYBOOKS
                 .iter()
-                .filter_map(|a| format_guide_action_link(a.label, a.target))
+                .filter(|p| p.journey == journey)
                 .collect();
-            let link_tail = if links.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", links.join(" · "))
-            };
-            let _ = writeln!(
-                out,
-                "- **{}** — {}{}",
-                pb.title, pb.goal, link_tail
-            );
+            j_pbs.sort_by_key(|p| p.stage.rank());
+            for pb in j_pbs {
+                let links: Vec<String> = pb
+                    .actions
+                    .iter()
+                    .take(1)
+                    .filter_map(|a| format_guide_action_link(a.label, a.target))
+                    .collect();
+                let link_tail = if links.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", links.join(" · "))
+                };
+                let _ = writeln!(
+                    out,
+                    "- `[{}]` **{}** — {}{}",
+                    pb.stage.label(),
+                    pb.title,
+                    pb.goal,
+                    link_tail
+                );
+            }
+            out.push('\n');
         }
-        out.push_str("\n[▶ Browse All Guides (F1)](jinrai://guide-open/help:guides)\n");
+        out.push_str("[▶ Browse All Guides (F1)](jinrai://guide-open/help:guides)\n");
         return out;
     }
 
@@ -1103,6 +1345,17 @@ mod tests {
         }
         for pb in PLAYBOOKS {
             assert!(!pb.steps.is_empty(), "Playbook {} must have steps", pb.id);
+            assert_ne!(
+                pb.journey,
+                GuideJourney::All,
+                "Playbook {} must belong to a concrete journey",
+                pb.id
+            );
+            assert!(
+                !pb.next_step.is_empty(),
+                "Playbook {} must define a next_step progression hint",
+                pb.id
+            );
             for &cmd in pb.commands {
                 assert!(
                     live_cmds.contains(cmd),
@@ -1111,6 +1364,22 @@ mod tests {
                     cmd
                 );
             }
+        }
+        // Every concrete journey must have at least one Beginner playbook so newcomers have an entry point
+        for j in [
+            GuideJourney::Core,
+            GuideJourney::Planning,
+            GuideJourney::Writing,
+            GuideJourney::Visual,
+            GuideJourney::Data,
+        ] {
+            assert!(
+                PLAYBOOKS
+                    .iter()
+                    .any(|p| p.journey == j && p.stage == GuideStage::Beginner),
+                "Journey {:?} must have at least one Beginner playbook",
+                j
+            );
         }
         assert_eq!(
             control_tooltip("toggle-doc"),

@@ -254,6 +254,7 @@ impl JinraiApp {
                     "Pin this slice into the Context Pin Tray"
                 };
 
+                let ws_ts = format_local_iso_minute_from_ns(hit.mtime_ns);
                 results_col = results_col.child(
                     div()
                         .id(SharedString::from(format!("gsearch-ws-hit-{ws_idx}")))
@@ -341,6 +342,20 @@ impl JinraiApp {
                                         .items_center()
                                         .gap_2()
                                         .flex_shrink_0()
+                                        .when(!ws_ts.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "gsearch-ws-ts-{ws_idx}"
+                                                    )))
+                                                    .test_support()
+                                                    .flex_shrink_0()
+                                                    .font_family(theme.mono_font_family.clone())
+                                                    .text_base()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(ws_ts.clone()),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id(SharedString::from(format!(
@@ -490,6 +505,7 @@ impl JinraiApp {
                         .collect::<Vec<_>>(),
                 );
 
+                let hit_ts = format_local_iso_minute(&hit.created_at);
                 results_col = results_col.child(
                     div()
                         .id(SharedString::from(format!("gsearch-hit-{idx}")))
@@ -562,16 +578,37 @@ impl JinraiApp {
                                             )
                                         }),
                                 )
-                                .when(selected, |el| {
-                                    el.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(theme.primary)
-                                            .child("Enter ↵"),
-                                    )
-                                }),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .flex_shrink_0()
+                                        .when(!hit_ts.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "gsearch-ts-{idx}"
+                                                    )))
+                                                    .test_support()
+                                                    .flex_shrink_0()
+                                                    .font_family(theme.mono_font_family.clone())
+                                                    .text_base()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(hit_ts.clone()),
+                                            )
+                                        })
+                                        .when(selected, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(theme.primary)
+                                                    .child("Enter ↵"),
+                                            )
+                                        }),
+                                ),
                         )
                         .child(
                             div()
@@ -770,6 +807,33 @@ impl JinraiApp {
                                 .text_base(),
                         ),
                     )
+                    .child({
+                        let newest = self.results.global_search_sort_newest;
+                        let btn = Button::new("global-search-sort")
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .icon(Icon::new(if newest {
+                                IconName::ClockArrowDown
+                            } else {
+                                IconName::ListFilter
+                            }))
+                            .label(if newest { "Newest" } else { "Relevance" })
+                            .tooltip(if newest {
+                                "Sorted newest first — click to sort by Relevance (BM25)"
+                            } else {
+                                "Sorted by Relevance (BM25) — click to sort Newest first"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.results.global_search_sort_newest =
+                                    !this.results.global_search_sort_newest;
+                                this.recompute_global_search(cx);
+                                this.results
+                                    .global_search_input
+                                    .update(cx, |inp, cx| inp.focus(window, cx));
+                            }));
+                        if newest { btn.primary() } else { btn.outline() }
+                    })
                     .child(
                         div()
                             .flex_shrink_0()
@@ -834,6 +898,7 @@ impl JinraiApp {
                 .style(compact_markdown_table_style(
                     results_doc_px,
                     Some(results_doc_px),
+                    cx,
                 ))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
@@ -918,7 +983,12 @@ impl JinraiApp {
                             && !self.llm.busy
                             && self.llm.streaming_content.is_empty()
                             && self.llm.streaming_thinking.is_empty();
+                        let show_empty_setup = show_welcome_brand && self.llm.models.is_empty();
                         let results_fg = cx.theme().foreground;
+                        let results_muted = cx.theme().muted_foreground;
+                        let results_panel = cx.theme().secondary;
+                        let results_border = cx.theme().border;
+                        let results_primary = cx.theme().primary;
                         div()
                             .id("results-scroll")
                             .size_full()
@@ -945,6 +1015,86 @@ impl JinraiApp {
                                                 .text_base()
                                                 .text_color(results_fg.opacity(0.62))
                                                 .child(env!("JINRAI_BUILD_VERSION")),
+                                        ),
+                                )
+                            })
+                            .when(show_empty_setup, |el| {
+                                el.child(
+                                    div()
+                                        .id("jinrai-empty-setup-card")
+                                        .test_support()
+                                        .mb_3()
+                                        .p_3()
+                                        .max_w(px(640.))
+                                        .rounded_md()
+                                        .bg(results_panel.opacity(0.75))
+                                        .border_1()
+                                        .border_color(results_border)
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(results_fg)
+                                                .child("Connect an AI model to start chatting"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .text_color(results_muted)
+                                                .child("Run 100% locally with Ollama / LM Studio, or connect a cloud provider (OpenRouter, Gemini, Anthropic, OpenAI)."),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap_2()
+                                                .pt_0p5()
+                                                .child(
+                                                    Button::new("welcome-open-providers-btn")
+                                                        .primary()
+                                                        .large().h(px(28.)).px_2()
+                                                        .icon(Icon::new(IconName::PlugZap))
+                                                        .label("Configure Providers")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.open_providers_modal(
+                                                                ProvidersModalTab::Llm,
+                                                                Some(window),
+                                                                cx,
+                                                            );
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("welcome-refresh-local-btn")
+                                                        .outline()
+                                                        .large().h(px(28.)).px_2()
+                                                        .icon(Icon::new(IconName::RefreshCw))
+                                                        .label("Check Local Models")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.refresh_models(cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("welcome-get-ollama-btn")
+                                                        .outline()
+                                                        .large().h(px(28.)).px_2()
+                                                        .icon(Icon::new(IconName::ExternalLink))
+                                                        .label("Install Ollama")
+                                                        .on_click(cx.listener(|_, _, _, _| {
+                                                            open_external_target(
+                                                                "https://ollama.com/download",
+                                                            );
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .text_color(results_primary)
+                                                        .child("F1 for Guides"),
+                                                ),
                                         ),
                                 )
                             })
@@ -1146,7 +1296,7 @@ impl JinraiApp {
                                                             Button::new(SharedString::from(format!("turn-mood-yank-{fi}")))
                                                                 .outline()
                                                                 .xsmall()
-                                                                .icon(Icon::new(IconName::HandGrab))
+                                                                .icon(Icon::new(IconName::Hand))
                                                                 .tooltip("Yank frame prompt into Prompt")
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                                     this.results.turn_actions_popover = None;
@@ -1228,7 +1378,7 @@ impl JinraiApp {
                                                             Button::new(SharedString::from(format!("turn-div-yank-{ci}")))
                                                                 .outline()
                                                                 .xsmall()
-                                                                .icon(Icon::new(IconName::HandGrab))
+                                                                .icon(Icon::new(IconName::Hand))
                                                                 .tooltip("Yank this angle into Prompt")
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                                     this.results.turn_actions_popover = None;
@@ -1463,8 +1613,8 @@ impl JinraiApp {
                                     Button::new("ws-edit-discuss-btn")
                                         .outline()
                                         .large().h(px(28.)).px_2()
-                                        .label("Commit & Discuss")
-                                        .tooltip("Commit to disk and return to chat referencing this file")
+                                        .label("Commit & Ask…")
+                                        .tooltip("Commit to disk and focus Prompt with this structural reference ready to ask")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_ws_file_from_prompt(true, true, window, cx);
                                         })),
@@ -1482,6 +1632,102 @@ impl JinraiApp {
                         )
                         .test_support(),
                 )
+                .when_some(self.workspace.edit_commit_error.clone(), |el, err_msg| {
+                    let is_snippet = self.workspace.editing_snippet.is_some();
+                    let danger = cx.theme().danger;
+                    el.child(
+                        div()
+                            .id("jinrai-edit-commit-error")
+                            .test_support()
+                            .flex_shrink_0()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(danger.opacity(0.12))
+                            .border_1()
+                            .border_color(danger.opacity(0.55))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(danger)
+                                            .child(format!("Couldn't apply edit cleanly: {err_msg}")),
+                                    )
+                                    .child(
+                                        Button::new("ws-edit-err-dismiss-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .tooltip("Dismiss error banner")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.workspace.edit_commit_error = None;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("ws-edit-err-ai-fix-btn")
+                                            .primary()
+                                            .large()
+                                            .h(px(26.))
+                                            .px_2()
+                                            .icon(Icon::new(IconName::Wand))
+                                            .label("Ask AI to Fix")
+                                            .tooltip("Send your draft and this syntax error to the active AI model to propose a clean diff")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.ask_ai_to_fix_ws_snippet_edit(window, cx);
+                                            })),
+                                    )
+                                    .when(is_snippet, |row| {
+                                        row.child(
+                                            Button::new("ws-edit-err-full-file-btn")
+                                                .outline()
+                                                .large()
+                                                .h(px(26.))
+                                                .px_2()
+                                                .icon(Icon::new(IconName::FilePen))
+                                                .label("Open Full File")
+                                                .tooltip("Switch to Full File / Table Editor to edit with full surrounding context")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.promote_ws_snippet_edit_to_full_file(
+                                                        window, cx,
+                                                    );
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("ws-edit-err-revert-btn")
+                                            .outline()
+                                            .large()
+                                            .h(px(26.))
+                                            .px_2()
+                                            .icon(Icon::new(IconName::RotateCcw))
+                                            .label("Revert Snippet")
+                                            .tooltip("Restore the original snippet text so you can try again")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.revert_ws_snippet_edit_in_prompt(window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                })
             })
             .child(
                 div()
@@ -1501,11 +1747,7 @@ impl JinraiApp {
                             .gap_x_3()
                             .gap_y_1()
                             .child({
-                                let caps = provider_capabilities(
-                                    &self.active_llm_provider(),
-                                    &self.llm.selected_model,
-                                    self.llm.thinking_enabled,
-                                );
+                                let caps = self.active_provider_capabilities();
                                 self.render_toggle_switch(
                                     "toggle-thinking",
                                     IconName::Lightbulb,
@@ -1728,7 +1970,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .disabled(!has_active_prompt)
-                                        .icon(Icon::new(IconName::HandGrab))
+                                        .icon(Icon::new(IconName::Hand))
                                         .tooltip("Yank Active Image Prompt into Prompt editor")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.yank_active_comfy_prompt_to_editor(window, cx);
@@ -1862,6 +2104,12 @@ impl JinraiApp {
                                                 menu = menu.menu(
                                                     format!("Grammar: {}", sg.label),
                                                     act,
+                                                );
+                                            }
+                                            if issue.rule_name == RULE_WORD_ECHO {
+                                                menu = menu.menu(
+                                                    "Echo: Synonyms in Lexicon (Alt+L)",
+                                                    Box::new(OpenLexicon),
                                                 );
                                             }
                                             menu = menu
@@ -2040,18 +2288,27 @@ impl JinraiApp {
                     .child(
                         div()
                             .id("jinrai-prompt-rail")
-                            .w(px(28.))
+                            .min_w(px(28.))
                             .h_full()
+                            .flex_shrink_0()
                             .flex()
                             .flex_col()
+                            .flex_wrap()
                             .items_center()
                             .gap_1()
                             .child({
+                                let vim_key = if cfg!(target_os = "macos") {
+                                    "⌘⌥⇧V"
+                                } else {
+                                    "Alt+Shift+V"
+                                };
                                 let btn = Button::new("rail-vim-btn")
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Terminal))
-                                    .tooltip("Toggle Prompt Vim mode (Alt+Shift+V • /vim • Esc=Normal block, i=Insert bar, ?=Help)")
+                                    .tooltip(format!(
+                                        "Toggle Prompt Vim mode ({vim_key} • /vim • Esc=Normal block, i=Insert bar, ?=Help)"
+                                    ))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_vim_mode(window, cx);
                                     }));
@@ -2062,11 +2319,18 @@ impl JinraiApp {
                                 }
                             })
                             .child({
+                                let spell_key = if cfg!(target_os = "macos") {
+                                    "⌘⌥⇧S"
+                                } else {
+                                    "Alt+Shift+S"
+                                };
                                 let btn = Button::new("rail-spell-btn")
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::SpellCheck))
-                                    .tooltip("Toggle live Hunspell spellcheck (Alt+Shift+S • /spell • right-click for fixes)")
+                                    .tooltip(format!(
+                                        "Toggle live offline spellcheck ({spell_key} • /spell • right-click for fixes)"
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_spellcheck(cx);
                                     }));
@@ -2077,15 +2341,20 @@ impl JinraiApp {
                                 }
                             })
                             .child({
+                                let (g_key, m_key) = if cfg!(target_os = "macos") {
+                                    ("⌘⌥⇧G", "⌘⌥⇧M")
+                                } else {
+                                    ("Alt+Shift+G", "Alt+Shift+M")
+                                };
                                 let g_tip = if self.prompt.grammar_enabled {
                                     format!(
-                                        "Grammar ON ({} • {}) — Alt+Shift+G toggle • Alt+Shift+M cycle mode",
+                                        "Grammar ON ({} • {}) — {g_key} toggle • {m_key} cycle mode",
                                         self.prompt.grammar_mode.label(),
                                         self.prompt.grammar_dialect.label()
                                     )
                                 } else {
                                     format!(
-                                        "Toggle quiet local Grammar check (OFF • mode: {} • Alt+Shift+G • Alt+Shift+M)",
+                                        "Toggle quiet local Grammar check (OFF • mode: {} • {g_key} • {m_key})",
                                         self.prompt.grammar_mode.label()
                                     )
                                 };
@@ -2098,6 +2367,27 @@ impl JinraiApp {
                                         this.toggle_grammar(cx);
                                     }));
                                 if self.prompt.grammar_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                }
+                            })
+                            .child({
+                                let ac_tip = if self.prompt.autocorrect_enabled {
+                                    "Safe Auto-Correct ON — fixes unambiguous typos & double-caps on Space (Backspace immediately undoes)"
+                                } else {
+                                    "Toggle Safe Auto-Correct (OFF • fixes unambiguous typos & double-caps on Space • Backspace undoes)"
+                                };
+                                let btn = Button::new("rail-autocorrect-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Replace))
+                                    .tooltip(ac_tip)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_autocorrect(cx);
+                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                    }));
+                                if self.prompt.autocorrect_enabled {
                                     btn.primary()
                                 } else {
                                     btn
@@ -3301,6 +3591,12 @@ impl JinraiApp {
                             };
                             menu = menu.menu(format!("Grammar: {}", sg.label), act);
                         }
+                        if issue.rule_name == RULE_WORD_ECHO {
+                            menu = menu.menu(
+                                "Echo: Synonyms in Lexicon (Alt+L)",
+                                Box::new(OpenLexicon),
+                            );
+                        }
                         menu = menu
                             .menu(
                                 format!("Mute rule `{}`", issue.rule_name),
@@ -4155,6 +4451,27 @@ impl JinraiApp {
                                     btn
                                 }
                             })
+                            .child({
+                                let ac_tip = if self.prompt.autocorrect_enabled {
+                                    "Safe Auto-Correct ON — fixes unambiguous typos & double-caps on Space (Backspace immediately undoes)"
+                                } else {
+                                    "Toggle Safe Auto-Correct (OFF • fixes unambiguous typos & double-caps on Space • Backspace undoes)"
+                                };
+                                let btn = Button::new("zen-autocorrect-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Replace))
+                                    .tooltip(ac_tip)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_autocorrect(cx);
+                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                    }));
+                                if self.prompt.autocorrect_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                }
+                            })
                             .child(
                                 Button::new("app-help-btn")
                                     .outline()
@@ -4438,7 +4755,11 @@ impl JinraiApp {
         let weak_for_copy = cx.weak_entity();
         let weak_for_link = cx.weak_entity();
         let tv = TextView::new(md_entity)
-            .style(compact_markdown_table_style(doc_px, Some(doc_px)))
+            .style(compact_markdown_table_style(
+                doc_px,
+                Some(doc_px),
+                cx,
+            ))
             .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
             .code_block_actions(move |block, _, cx| {
                 build_code_block_action_bar(
@@ -4535,6 +4856,9 @@ impl JinraiApp {
         let primary = theme.primary;
 
         let active_tab = self.ai_drawer.zen_tab;
+        let resolved_target = self.resolve_ai_drawer_target(cx);
+        let target_tag = format!("Target: {}", resolved_target.label);
+        let can_cycle_target = resolved_target.available.len() > 1;
         let has_reply = !self.ai_drawer.reply_raw.trim().is_empty()
             || !self.ai_drawer.history.is_empty();
         let has_selection = {
@@ -4605,7 +4929,35 @@ impl JinraiApp {
                         "Spark",
                         ZenCompanionTab::Spark,
                         "Creative Spark multi-category inspiration board",
-                    )),
+                    ))
+                    .when(active_tab == ZenCompanionTab::Assistant, |row| {
+                        row.child(if can_cycle_target {
+                            Button::new("zen-comp-target-pill")
+                                .outline()
+                                .large()
+                                .h(px(26.))
+                                .px_2()
+                                .label(target_tag)
+                                .tooltip("Click to switch command target (Selection / Full Draft)")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cycle_ai_drawer_target(cx);
+                                }))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .id("zen-comp-target-pill")
+                                .test_support()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(secondary)
+                                .text_base()
+                                .text_color(muted_fg)
+                                .truncate()
+                                .child(target_tag)
+                                .into_any_element()
+                        })
+                    }),
             )
             .child(
                 div()
@@ -4688,57 +5040,68 @@ impl JinraiApp {
 
                 let results_area = if has_reply {
                     div()
-                        .id("zen-comp-results-scroll")
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.ai_drawer.scroll)
-                        .px_3()
-                        .py_2p5()
-                        .capture_any_mouse_down(cx.listener(
-                            |this, ev: &MouseDownEvent, window, cx| {
-                                if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx)
-                                {
-                                    cx.stop_propagation();
-                                }
-                            },
-                        ))
                         .child(
-                            TextView::new(&self.ai_drawer.md_state)
-                                .style(compact_markdown_table_style(ui_px, None))
-                                .image_source(move |uri| {
-                                    resolve_markdown_image_source(uri, &thumbs_dir, thumb_px)
-                                })
-                                .code_block_actions(move |block, _, cx| {
-                                    build_code_block_action_bar(
-                                        weak_for_copy.clone(),
-                                        block.lang(),
-                                        block.code(),
-                                        cx,
-                                    )
-                                })
-                                .on_link_click(move |url, ev, window, cx| {
-                                    if let Some(app) = weak_for_link.upgrade() {
-                                        let url_s = url.to_string();
-                                        let clicks = match ev {
-                                            ClickEvent::Mouse(m) => m.down.click_count,
-                                            _ => 1,
-                                        };
-                                        let right = ev.is_right_click();
-                                        let pos =
-                                            ev.mouse_position().or_else(|| Some(ev.position()));
-                                        app.update(cx, |this, cx| {
-                                            this.handle_markdown_link_click_with_event(
-                                                &url_s, clicks, right, pos, window, cx,
-                                            );
-                                        });
-                                    }
-                                })
-                                .selectable(true)
-                                .scrollable(false)
-                                .w_full(),
+                            div()
+                                .id("zen-comp-results-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.ai_drawer.scroll)
+                                .px_3()
+                                .pr_4()
+                                .py_2p5()
+                                .capture_any_mouse_down(cx.listener(
+                                    |this, ev: &MouseDownEvent, window, cx| {
+                                        if this.maybe_open_lightbox_from_recent_image_click(
+                                            ev, window, cx,
+                                        ) {
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                ))
+                                .child(
+                                    TextView::new(&self.ai_drawer.md_state)
+                                        .style(compact_markdown_table_style(ui_px, None, cx))
+                                        .image_source(move |uri| {
+                                            resolve_markdown_image_source(
+                                                uri, &thumbs_dir, thumb_px,
+                                            )
+                                        })
+                                        .code_block_actions(move |block, _, cx| {
+                                            build_code_block_action_bar(
+                                                weak_for_copy.clone(),
+                                                block.lang(),
+                                                block.code(),
+                                                cx,
+                                            )
+                                        })
+                                        .on_link_click(move |url, ev, window, cx| {
+                                            if let Some(app) = weak_for_link.upgrade() {
+                                                let url_s = url.to_string();
+                                                let clicks = match ev {
+                                                    ClickEvent::Mouse(m) => m.down.click_count,
+                                                    _ => 1,
+                                                };
+                                                let right = ev.is_right_click();
+                                                let pos = ev
+                                                    .mouse_position()
+                                                    .or_else(|| Some(ev.position()));
+                                                app.update(cx, |this, cx| {
+                                                    this.handle_markdown_link_click_with_event(
+                                                        &url_s, clicks, right, pos, window, cx,
+                                                    );
+                                                });
+                                            }
+                                        })
+                                        .selectable(true)
+                                        .scrollable(false)
+                                        .w_full(),
+                                ),
                         )
+                        .child(Scrollbar::vertical(&self.ai_drawer.scroll))
                         .into_any_element()
                 } else {
                     div()
@@ -4921,68 +5284,76 @@ impl JinraiApp {
                 let slash_list = if !slash_matches.is_empty() {
                     Some(
                         div()
-                            .id("zen-comp-slash-list")
+                            .relative()
                             .flex_shrink_0()
-                            .max_h(px(176.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.ai_drawer.slash_scroll)
+                            .w_full()
                             .border_t_1()
                             .border_color(border.opacity(0.6))
                             .bg(secondary.opacity(0.35))
-                            .p_1()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .children(slash_matches.iter().enumerate().map(|(idx, spec)| {
-                                let selected = idx == slash_idx;
-                                let fill = if spec.needs_arg {
-                                    format!("{} ", spec.cmd)
-                                } else {
-                                    spec.cmd.to_string()
-                                };
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("zen-comp-slash-{idx}")))
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(if selected {
-                                        primary.opacity(0.18)
-                                    } else {
-                                        gpui_kit::transparent_black()
-                                    })
-                                    .hover(|s| s.bg(primary.opacity(0.12)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.ai_drawer.input.update(cx, |inp, cx| {
-                                                inp.set_value(fill.clone(), window, cx);
-                                                inp.focus(window, cx);
-                                            });
-                                            this.ai_drawer.slash_matches.clear();
-                                            cx.notify();
-                                        }),
-                                    )
+                                    .id("zen-comp-slash-list")
+                                    .w_full()
+                                    .max_h(px(176.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.ai_drawer.slash_scroll)
+                                    .p_1()
+                                    .pr_3()
                                     .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .children(slash_matches.iter().enumerate().map(|(idx, spec)| {
+                                        let selected = idx == slash_idx;
+                                        let fill = if spec.needs_arg {
+                                            format!("{} ", spec.cmd)
+                                        } else {
+                                            spec.cmd.to_string()
+                                        };
                                         div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(primary)
-                                            .child(spec.cmd),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_base()
-                                            .text_color(muted_fg)
-                                            .child(spec.description),
-                                    )
-                            })),
+                                            .id(SharedString::from(format!("zen-comp-slash-{idx}")))
+                                            .cursor_pointer()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(if selected {
+                                                primary.opacity(0.18)
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .hover(|s| s.bg(primary.opacity(0.12)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.ai_drawer.input.update(cx, |inp, cx| {
+                                                        inp.set_value(fill.clone(), window, cx);
+                                                        inp.focus(window, cx);
+                                                    });
+                                                    this.ai_drawer.slash_matches.clear();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(primary)
+                                                    .child(spec.cmd),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_base()
+                                                    .text_color(muted_fg)
+                                                    .child(spec.description),
+                                            )
+                                    })),
+                            )
+                            .child(Scrollbar::vertical(&self.ai_drawer.slash_scroll)),
                     )
                 } else {
                     None
@@ -5606,9 +5977,21 @@ impl JinraiApp {
             GrammarSeverity::Grammar => theme.warning,
             GrammarSeverity::Style => theme.primary,
         };
-        let badge = match issue.severity {
-            GrammarSeverity::Grammar => format!("Grammar ({})", self.prompt.grammar_mode.label()),
-            GrammarSeverity::Style => format!("Style ({})", self.prompt.grammar_mode.label()),
+        let badge = match issue.rule_name.as_str() {
+            RULE_WORD_ECHO => "Echo (Lexicon)".to_string(),
+            RULE_STYLE_CONSISTENCY => "Consistency".to_string(),
+            RULE_CONFUSABLE_WORD => "Confusable Word".to_string(),
+            _ => match issue.severity {
+                GrammarSeverity::Grammar => {
+                    format!("Grammar ({})", self.prompt.grammar_mode.label())
+                }
+                GrammarSeverity::Style => format!("Style ({})", self.prompt.grammar_mode.label()),
+            },
+        };
+        let footer_hint = if issue.rule_name == RULE_WORD_ECHO {
+            "Right-click, Ctrl+Space, or Alt+L for Lexicon synonyms"
+        } else {
+            "Right-click or Ctrl+Space to fix"
         };
         let suggestion_line = issue
             .suggestions
@@ -5675,7 +6058,7 @@ impl JinraiApp {
                             div()
                                 .text_base()
                                 .text_color(theme.muted_foreground)
-                                .child("Right-click or Ctrl+Space to fix"),
+                                .child(footer_hint),
                         ),
                 ),
         )

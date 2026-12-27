@@ -30,11 +30,23 @@ pub struct ProviderCapabilities {
     pub supports_prompt_cache: bool,
 }
 
-/// Computes exact capabilities for a `(provider, model)` pair.
+/// Computes exact capabilities for a `(provider, model)` pair using protocol + model family rules.
 pub fn provider_capabilities(
     provider: &LlmProviderConfig,
     model: &str,
     thinking_enabled: bool,
+) -> ProviderCapabilities {
+    provider_capabilities_with_probe(provider, model, thinking_enabled, None)
+}
+
+/// Computes exact capabilities for a `(provider, model)` pair, preferring an authoritative
+/// runtime/catalog `probed_thinking` result (e.g. Ollama `/api/show`, OpenRouter
+/// `supported_parameters`, or llama-server `/props`) whenever available.
+pub fn provider_capabilities_with_probe(
+    provider: &LlmProviderConfig,
+    model: &str,
+    thinking_enabled: bool,
+    probed_thinking: Option<bool>,
 ) -> ProviderCapabilities {
     match provider.protocol {
         LlmProtocol::Ollama => ProviderCapabilities {
@@ -43,7 +55,8 @@ pub fn provider_capabilities(
             supports_repeat_penalty: true,
             supports_gpu_telemetry: true,
             supports_temperature: true,
-            supports_thinking: true,
+            supports_thinking: probed_thinking
+                .unwrap_or_else(|| ollama_default_supports_thinking(model)),
             supports_prompt_cache: false,
         },
         LlmProtocol::OpenAiCompatible => {
@@ -52,6 +65,8 @@ pub fn provider_capabilities(
                 .to_ascii_lowercase()
                 .contains("api.openai.com");
             let reasoning = is_openai_reasoning_model(model);
+            let supports_thinking = probed_thinking
+                .unwrap_or_else(|| reasoning || is_known_thinking_model(model));
             ProviderCapabilities {
                 supports_preload: false,
                 supports_num_ctx: false,
@@ -59,15 +74,12 @@ pub fn provider_capabilities(
                 supports_gpu_telemetry: false,
                 // OpenAI o1/o3/o4/gpt-5 reject custom `temperature` with HTTP 400.
                 supports_temperature: !(is_official_oai && reasoning),
-                supports_thinking: reasoning
-                    || model.to_ascii_lowercase().contains("deepseek-r1")
-                    || model.to_ascii_lowercase().contains("qwq")
-                    || model.to_ascii_lowercase().contains("thinking"),
+                supports_thinking,
                 supports_prompt_cache: false,
             }
         }
         LlmProtocol::Anthropic => {
-            let can_think = anthropic_supports_thinking(model);
+            let can_think = probed_thinking.unwrap_or_else(|| anthropic_supports_thinking(model));
             ProviderCapabilities {
                 supports_preload: false,
                 supports_num_ctx: false,
@@ -80,7 +92,8 @@ pub fn provider_capabilities(
             }
         }
         LlmProtocol::Gemini => {
-            let can_think = gemini_thinking_mode(model) != GeminiThinkingMode::Unsupported;
+            let can_think = probed_thinking
+                .unwrap_or_else(|| gemini_thinking_mode(model) != GeminiThinkingMode::Unsupported);
             ProviderCapabilities {
                 supports_preload: false,
                 supports_num_ctx: false,
@@ -92,6 +105,128 @@ pub fn provider_capabilities(
             }
         }
     }
+}
+
+/// Identifies open-weight / OpenAI-compatible models known to support native thinking/reasoning.
+pub fn is_known_thinking_model(model: &str) -> bool {
+    let low = model
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if is_openai_reasoning_model(&low) {
+        return true;
+    }
+    if low.contains("deepseek-r1")
+        || low.contains("deepseek-reasoner")
+        || low.contains("qwq")
+        || low.contains("gemma4")
+        || low.contains("gemma-4")
+        || low.contains("gpt-oss")
+        || low.contains("magistral")
+        || low.contains("cogito")
+        || low.contains("phi-4-reasoning")
+        || low.contains("phi4-reasoning")
+        || low.contains("kimi-k2-thinking")
+        || low.contains("minimax-m2")
+        || low.contains("nemotron-ultra")
+        || low.contains("nemotron-super")
+        || low.contains("glm-4.5")
+        || low.contains("glm-4.6")
+        || low.contains("glm-4.7")
+        || low.contains("glm-z1")
+        || low.contains("thinking")
+        || low.contains("reasoner")
+        || low.contains("-r1")
+        || low.starts_with("r1-")
+    {
+        return true;
+    }
+    // Qwen3 family supports hybrid thinking by default unless explicitly `-instruct`
+    if (low.starts_with("qwen3") || low.starts_with("qwen-3")) && !low.contains("instruct") {
+        return true;
+    }
+    false
+}
+
+/// Baseline Ollama thinking-support heuristic used before live `POST /api/show` completes.
+/// Known non-thinking families immediately resolve to `false`; known thinking families resolve to
+/// `true`; custom/unrecognized model names default to `true` until `/api/show` confirms.
+pub fn ollama_default_supports_thinking(model: &str) -> bool {
+    let low = model
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if low.is_empty() || is_known_thinking_model(&low) {
+        return true;
+    }
+    let family = low.split(':').next().unwrap_or(&low);
+    const NON_THINKING_PREFIXES: &[&str] = &[
+        "llama2",
+        "llama3",
+        "llama-2",
+        "llama-3",
+        "llama4",
+        "llama-4",
+        "mistral",
+        "mixtral",
+        "ministral",
+        "devstral",
+        "pixtral",
+        "gemma2",
+        "gemma3",
+        "gemma-2",
+        "gemma-3",
+        "qwen2",
+        "qwen-2",
+        "phi3",
+        "phi-3",
+        "codellama",
+        "starcoder",
+        "nomic-embed",
+        "mxbai-embed",
+        "bge-",
+        "llava",
+        "moondream",
+        "smollm",
+        "granite3",
+        "command-r",
+        "dolphin",
+        "yi",
+        "zephyr",
+        "orca",
+        "vicuna",
+        "tinyllama",
+        "stablelm",
+        "solar",
+        "aya",
+        "falcon",
+        "nous-hermes",
+        "openhermes",
+        "neural-chat",
+        "starling",
+        "internlm",
+    ];
+    if family == "gemma"
+        || family == "qwen"
+        || family == "phi"
+        || family == "phi4"
+        || family == "phi-4"
+        || family == "qwen3-instruct"
+        || (family.starts_with("qwen3") && low.contains("instruct"))
+        || NON_THINKING_PREFIXES
+            .iter()
+            .any(|p| family.starts_with(p))
+    {
+        return false;
+    }
+    true
 }
 
 /// Identifies OpenAI reasoning model families (`o1`, `o3`, `o4`, `gpt-5`) that use `developer`
@@ -579,5 +714,68 @@ mod tests {
         let gemini = LlmProviderConfig::preset_gemini();
         assert!(provider_capabilities(&gemini, "gemini-2.5-flash", true).supports_thinking);
         assert!(!provider_capabilities(&gemini, "gemini-2.0-flash", true).supports_thinking);
+
+        // Ollama baseline heuristics + authoritative probe overrides
+        assert!(provider_capabilities(&ollama, "gemma4:latest", true).supports_thinking);
+        assert!(provider_capabilities(&ollama, "qwen3:32b", true).supports_thinking);
+        assert!(provider_capabilities(&ollama, "deepseek-r1:14b", true).supports_thinking);
+        assert!(!provider_capabilities(&ollama, "llama3.2:latest", true).supports_thinking);
+        assert!(!provider_capabilities(&ollama, "mistral:7b", true).supports_thinking);
+        assert!(!provider_capabilities(&ollama, "gemma3:12b", true).supports_thinking);
+        assert!(!provider_capabilities(&ollama, "qwen2.5:14b", true).supports_thinking);
+        assert!(!provider_capabilities(&ollama, "qwen3-instruct:latest", true).supports_thinking);
+        assert!(
+            !provider_capabilities_with_probe(&ollama, "custom-writer:latest", true, Some(false))
+                .supports_thinking
+        );
+        assert!(
+            provider_capabilities_with_probe(&ollama, "llama3.2-thinking-ft:latest", true, Some(true))
+                .supports_thinking
+        );
+
+        // OpenAI-compatible local/open-weight reasoning families
+        let local_oai = LlmProviderConfig::preset_llama_server();
+        assert!(provider_capabilities(&local_oai, "qwen3-30b-a3b", true).supports_thinking);
+        assert!(provider_capabilities(&local_oai, "gemma-4-26b", true).supports_thinking);
+        assert!(provider_capabilities(&local_oai, "gpt-oss-20b", true).supports_thinking);
+        assert!(!provider_capabilities(&local_oai, "llama-3.2-8b-instruct", true).supports_thinking);
+
+        // Ollama /api/show and llama-server /props metadata parsers
+        assert_eq!(
+            crate::ollama::parse_ollama_show_thinking(&json!({
+                "capabilities": ["completion", "vision", "tools", "thinking"]
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            crate::ollama::parse_ollama_show_thinking(&json!({
+                "capabilities": ["completion", "tools"]
+            })),
+            Some(false)
+        );
+        assert_eq!(
+            crate::ollama::parse_ollama_show_thinking(&json!({
+                "template": "{{ if .Thinking }}<think>{{ .Thinking }}</think>{{ end }}"
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            crate::ollama::parse_ollama_show_thinking(&json!({
+                "template": "{{ .System }}\n{{ .Prompt }}"
+            })),
+            Some(false)
+        );
+        assert_eq!(
+            crate::providers::parse_llama_server_props_thinking(&json!({
+                "chat_template": "{% if enable_thinking %}<think>{% endif %}"
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            crate::providers::parse_llama_server_props_thinking(&json!({
+                "chat_template": "{% for m in messages %}{{ m.content }}{% endfor %}"
+            })),
+            Some(false)
+        );
     }
 }

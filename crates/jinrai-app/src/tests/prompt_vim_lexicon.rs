@@ -751,6 +751,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                     parameter_size: None,
                     quantization_level: None,
                     is_cloud: false,
+                    supports_thinking: None,
                 },
                 OllamaModelInfo {
                     name: "qwen3:32b".into(),
@@ -758,6 +759,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                     parameter_size: None,
                     quantization_level: None,
                     is_cloud: false,
+                    supports_thinking: None,
                 },
                 OllamaModelInfo {
                     name: "llama3.3:70b".into(),
@@ -765,6 +767,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                     parameter_size: None,
                     quantization_level: None,
                     is_cloud: false,
+                    supports_thinking: None,
                 },
             ];
             app
@@ -1880,8 +1883,8 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
             cx.notify();
         });
         window.render_frame(cx);
-        assert!(window.find("ai-drawer-resize-top").visible());
-        assert!(window.find("ai-drawer-resize-right").visible());
+        assert!(window.find("modal-resize-ai-drawer-top").visible());
+        assert!(window.find("modal-resize-ai-drawer-right").visible());
         for _ in 0..10 {
             window.press("down", cx);
         }
@@ -2233,6 +2236,407 @@ fn prompt_stability_zero_layout_shift_across_vim_modes_ghosts_and_underlines(
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "photo");
         assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase30b_editorial_consistency_confusables_echo_analytics_and_autocorrect(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_editorial_craft_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    // Seed a workspace file establishing "gray" as the project spelling majority
+    std::fs::write(
+        ws_dir.join("chapter1.md"),
+        "The gray clouds gathered over the gray harbor and gray cliffs.",
+    )
+    .unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.editor.grammar = true;
+    cfg.editor.grammar_mode = "standard".to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Craft", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let _ = store.update_session_workspace(&sess.id, Some(&ws_dir.to_string_lossy()), true, None);
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Auto-Correct is opt-in (OFF by default): typing "teh " does NOT mutate
+        assert!(!app_entity.read(cx).prompt.autocorrect_enabled);
+        window.input("teh ", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "teh "
+        );
+
+        // 2. Turn Safe Auto-Correct ON via the Prompt vertical rail button (`rail-autocorrect-btn`)
+        //    -> typing "teh " auto-fixes to "the ", and a single Backspace immediately reverts!
+        assert!(window.find("rail-autocorrect-btn").visible());
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.click("rail-autocorrect-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.autocorrect_enabled);
+
+        window.input("teh ", cx);
+        window.render_frame(cx);
+        let ed_r = app_entity.read(cx).prompt.input.read(cx);
+        let cur_dbg = ed_r.cursor();
+        let sel_dbg = ed_r.selected_range();
+        let val_dbg = ed_r.value().to_string();
+        let status_dbg = app_entity.read(cx).status_text.clone();
+        let last_ac_dbg = app_entity.read(cx).prompt.last_autocorrect.clone();
+        assert_eq!(
+            val_dbg.as_str(),
+            "the ",
+            "Opt-in Safe Auto-Correct must fix unambiguous 'teh ' -> 'the ' (cur={cur_dbg}, sel={sel_dbg:?}, status={status_dbg:?}, last_ac={last_ac_dbg:?})"
+        );
+
+        // Immediate Backspace undoes auto-correct cleanly back to "teh "
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "teh ",
+            "Immediate Backspace must revert auto-correct without deleting the word"
+        );
+        // Second Backspace now deletes normally (removes trailing space)
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "teh"
+        );
+        // Undone autocorrect must NOT have been recorded as a learned typo pair
+        assert!(
+            app_entity
+                .read(cx)
+                .store
+                .preferred_typo_correction("teh")
+                .unwrap()
+                .is_none()
+        );
+
+        // Double-cap fix ("THis " -> "This ")
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.render_frame(cx);
+        window.input("THis ", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "This "
+        );
+
+        // 3. #2 Consistency (against workspace majority "gray"), #4 Confusable ("heard form"),
+        //    and #7 Inline Echo ("crimson" repeated within 40 words) all surface as real inline issues!
+        let draft = "A crimson lantern swung softly above the grey harbor while a crimson banner heard form the captain.";
+        app_entity.update(cx, |app, cx| {
+            app.set_autocorrect(false, cx);
+            app.set_prompt_text_at(draft.to_string(), draft.len(), true, window, cx);
+            app.run_grammar_check_now(false, cx);
+        });
+        window.render_frame(cx);
+
+        let issues = app_entity.read(cx).prompt.grammar_issues.clone();
+        assert!(
+            issues.iter().any(|i| i.rule_name == RULE_STYLE_CONSISTENCY
+                && i.suggestions.first().map(|s| s.replacement.as_str()) == Some("gray")),
+            "Expected workspace consistency issue grey->gray, got: {issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.rule_name == RULE_CONFUSABLE_WORD
+                && i.suggestions.first().map(|s| s.replacement.as_str()) == Some("from")),
+            "Expected confusable issue form->from, got: {issues:?}"
+        );
+        let echo_issue = issues
+            .iter()
+            .find(|i| i.rule_name == RULE_WORD_ECHO)
+            .expect("Expected inline WordEcho issue for repeated 'crimson'");
+
+        // Ctrl+Space on the echoed word offers "Open in Lexicon for Synonyms (Alt+L)"!
+        let echo_pos = echo_issue.byte_range.start + 1;
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(draft.to_string(), echo_pos, true, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-space", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .predictive_items
+                .iter()
+                .any(|it| it.full_text == "__JINRAI_LEXICON__"),
+            "Ctrl+Space on a WordEcho must offer direct Lexicon synonym jump"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 4. #14 Local Voice Analytics: accepting a fix records personal typo pair & promotes it
+        //    to #1 in spelling suggestions, and /radar surfaces the Voice Fingerprint section!
+        app_entity.update(cx, |app, cx| {
+            app.record_accepted_typo_pair("teh", "the");
+            app.record_accepted_typo_pair("teh", "the");
+            app.record_accepted_typo_pair("teh", "the");
+            let _ = app.store.record_voice_sample(
+                "I just really think this draft is very clear. Really sharp.",
+            );
+            app.ignore_grammar_rule(RULE_WORD_ECHO, cx);
+        });
+        window.render_frame(cx);
+
+        let snap = app_entity
+            .read(cx)
+            .store
+            .load_writing_voice_snapshot()
+            .unwrap();
+        let md = format_voice_analytics_markdown(&snap);
+        assert!(md.contains("auto-learned"), "md={md}");
+        assert!(md.contains("WordEcho"), "md={md}");
+        assert!(md.contains("`really` (2)"), "md={md}");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn lexicon_reverse_lookup_fts5_drill_in_back_and_insert(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_rev_lex_ui_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let lex_path = tmp_dir.join("lexicon.db");
+
+    // Seed real offline lexicon DB with WordNet senses + FTS5 reverse index
+    {
+        let mut lstore = LexiconStore::create_fresh(&lex_path).unwrap();
+        let wn_xml = r#"<LexicalResource>
+<Lexicon id="oewn">
+<LexicalEntry id="e1">
+  <Lemma writtenForm="croak" partOfSpeech="n"/>
+  <Sense id="s1" synset="syn1"/>
+</LexicalEntry>
+<LexicalEntry id="e2">
+  <Lemma writtenForm="ribbit" partOfSpeech="n"/>
+  <Sense id="s2" synset="syn2"/>
+</LexicalEntry>
+<LexicalEntry id="e3">
+  <Lemma writtenForm="ice cream" partOfSpeech="n"/>
+  <Sense id="s3" synset="syn3"/>
+</LexicalEntry>
+<Synset id="syn1" partOfSpeech="n">
+  <Definition>a harsh hoarse utterance made by a frog</Definition>
+</Synset>
+<Synset id="syn2" partOfSpeech="n">
+  <Definition>the characteristic sound made by a frog</Definition>
+</Synset>
+<Synset id="syn3" partOfSpeech="n">
+  <Definition>frozen dessert containing cream and sugar</Definition>
+</Synset>
+</Lexicon>
+</LexicalResource>"#;
+        let imported = lstore.import_oewn_reader(wn_xml.as_bytes()).unwrap();
+        assert_eq!(imported, 3);
+        lstore.create_indexes().unwrap();
+        lstore.set_meta("pack", "core").unwrap();
+    }
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    store
+        .create_session("ReverseTest", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.lexicon.db_path = lex_path.clone();
+            app.lexicon.store = None;
+            app.set_prompt_text_at("The pond echoed with a ".to_string(), 23, true, window, cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Open Lexicon via real Alt+L, type a tip-of-the-tongue description, and press Enter
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-lexicon-popup").visible());
+
+        window.input("the sound a frog makes", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+
+        // Tier 1 Offline Reverse Lookup renders header, AI Reverse button, and matched rows
+        assert!(window.find("lexicon-reverse-header").visible());
+        assert!(window.find("lexicon-ai-reverse-btn").visible());
+        assert!(window.find("lexicon-reverse-row-0").visible());
+        let hit_words: Vec<String> = app_entity
+            .read(cx)
+            .lexicon
+            .reverse_hits
+            .iter()
+            .map(|h| h.word.clone())
+            .collect();
+        assert!(
+            hit_words.iter().any(|w| w == "croak") && hit_words.iter().any(|w| w == "ribbit"),
+            "Expected croak and ribbit in reverse hits, got {hit_words:?}"
+        );
+        // Negative invariant: typing & navigating inside Lexicon must NOT mutate Prompt text
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "The pond echoed with a "
+        );
+
+        // 2. Real Down/Up navigation moves selection across reverse hits without leaking to Prompt
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 0);
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 1);
+        window.press("up", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 0);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "The pond echoed with a "
+        );
+
+        // 3. Clicking `Define →` drills into full Definitions & Synonyms; `← Back` restores Reverse Lookup
+        let first_word = hit_words[0].clone();
+        window.click("lexicon-reverse-inspect-0", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.reverse_query.is_none());
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .lexicon
+                .entry
+                .as_ref()
+                .map(|e| e.word.as_str()),
+            Some(first_word.as_str())
+        );
+        assert!(window.find("lexicon-back-link").visible());
+
+        window.click("lexicon-back-link", cx);
+        window.render_frame(cx);
+        assert!(window.find("lexicon-reverse-header").visible());
+        assert!(window.find("lexicon-reverse-row-0").visible());
+
+        // 4. Genuine multi-word dictionary headword ("ice cream") still opens normal entry (not reverse)
+        app_entity.update(cx, |app, cx| {
+            app.lookup_lexicon_word_scratch("ice cream".to_string(), true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.reverse_query.is_none());
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .lexicon
+                .entry
+                .as_ref()
+                .map(|e| e.word.as_str()),
+            Some("ice cream")
+        );
+        window.click("lexicon-back-link", cx);
+        window.render_frame(cx);
+        assert!(window.find("lexicon-reverse-row-0").visible());
+
+        // 5. Pressing real Enter inserts the selected reverse hit directly into the Prompt & closes Lexicon
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon.open);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            format!("The pond echoed with a {first_word}")
+        );
+
+        // 6. Unified spellcheck bridge: words served by Lexicon (like "ribbit", missing from
+        //    system Hunspell en_US-large.dic) MUST NOT show red misspellings in the Prompt!
+        {
+            let sc = app_entity.read(cx).prompt.spell_checker.lock().unwrap();
+            assert!(
+                sc.is_word_correct("ribbit"),
+                "Lexicon-backed word 'ribbit' must pass unified spellcheck"
+            );
+            assert!(
+                sc.check_text("The pond echoed with a ribbit.").is_empty(),
+                "Prompt containing 'ribbit' must have zero spelling underlines"
+            );
+            assert!(
+                !sc.is_word_correct("teh"),
+                "Real typo 'teh' must remain flagged"
+            );
+        }
     })
     .unwrap();
 

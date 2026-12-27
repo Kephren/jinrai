@@ -84,10 +84,14 @@ impl JinraiApp {
                 .placeholder("w, q, wq, s/old/new/g, set spell, help…")
         });
         let lexicon_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Look up any word… (Enter)")
+            InputState::new(window, cx)
+                .placeholder("Word or description (e.g. sound a frog makes)… (Enter)")
         });
         let help_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter shortcuts, keys, or commands…")
+        });
+        let skills_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter skills by name or description…")
         });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -397,9 +401,13 @@ impl JinraiApp {
         let spell_enabled = config.editor.spellcheck;
         let vim_enabled = config.editor.vim_mode;
         let grammar_enabled = config.editor.grammar;
+        let autocorrect_enabled = config.editor.autocorrect;
         let grammar_mode = GrammarMode::from_config_str(&config.editor.grammar_mode);
         let grammar_dialect = GrammarDialect::from_config_str(&config.editor.grammar_dialect);
         let grammar_ignored_rules = config.editor.grammar_ignored_rules.clone();
+        let learned_typo_pairs = Arc::new(Mutex::new(
+            store.load_typo_pair_map().unwrap_or_default(),
+        ));
         let spell_checker = Arc::new(Mutex::new(JinraiSpellChecker::load_default()));
         let initial_personal_words = spell_checker
             .lock()
@@ -411,6 +419,7 @@ impl JinraiApp {
         )));
         let grammar_issues_shared = Arc::new(Mutex::new(Vec::new()));
         let spell_for_ed = spell_checker.clone();
+        let learned_for_ed = learned_typo_pairs.clone();
         let prompt_input = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
@@ -423,6 +432,7 @@ impl JinraiApp {
             if spell_enabled {
                 ed = ed.spell_checker(GpuSpellChecker {
                     inner: spell_for_ed,
+                    learned_typos: learned_for_ed,
                 });
             }
             ed
@@ -634,6 +644,14 @@ impl JinraiApp {
             },
         ));
         subs.push(cx.subscribe(
+            &skills_filter_input,
+            |_this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
             &vim_cmd_input,
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -802,10 +820,9 @@ impl JinraiApp {
                 }
             },
         ));
-        // Also observe `prompt_input` directly so edits that bypass `InputEvent::Change`
-        // (such as right-click `CorrectSpelling`, `LearnSpelling`, programmatic replace, or
-        // Vim edits) immediately resync both red spelling and amber grammar underlines, and
-        // cursor moves off end-of-buffer clear stale ghost predictions cleanly.
+        // Observe `prompt_input` directly (non-window observer fires synchronously on every edit)
+        // so real typing, right-click `CorrectSpelling`, `LearnSpelling`, programmatic replace,
+        // and Vim edits all resync underlines, grammar checks, and opt-in safe auto-correct.
         subs.push(cx.observe(&prompt_input, |this, ed, cx| {
             let (text, cursor, sel_empty) = {
                 let r = ed.read(cx);
@@ -823,6 +840,19 @@ impl JinraiApp {
                 .lock()
                 .map(|c| c.personal_word_count())
                 .unwrap_or(this.prompt.last_personal_word_count);
+            if text.as_ref() != this.prompt.last_observed_prompt_text.as_str() {
+                let prev_text = std::mem::replace(
+                    &mut this.prompt.last_observed_prompt_text,
+                    text.to_string(),
+                );
+                this.detect_pending_autocorrect(
+                    &prev_text,
+                    text.as_ref(),
+                    cursor,
+                    sel_empty,
+                    cx,
+                );
+            }
             if text.as_ref() != this.prompt.last_underline_text.as_str()
                 || personal_cnt != this.prompt.last_personal_word_count
             {
@@ -909,6 +939,15 @@ impl JinraiApp {
         });
         subs.push(cx.subscribe_in(
             &deck_matrix_prompt_input,
+            window,
+            |_, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &provider_key_input,
             window,
             |_, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -1233,6 +1272,7 @@ impl JinraiApp {
                 timeline_height: 176.0,
                 timeline_filter: TimelineFilter::All,
                 timeline_scroll: ScrollHandle::new(),
+                sidebar_scroll: ScrollHandle::new(),
                 timeline_scroll_to_end: Rc::new(Cell::new(false)),
                 timeline_focus: cx.focus_handle(),
                 timeline_selected_key: None,
@@ -1257,6 +1297,7 @@ impl JinraiApp {
                 find_error: None,
                 find_input,
                 global_search_open: false,
+                global_search_sort_newest: false,
                 global_search_hits: Vec::new(),
                 global_search_ws_hits: Vec::new(),
                 global_search_guide_hits: Vec::new(),
@@ -1266,6 +1307,7 @@ impl JinraiApp {
                 thinking_overrides: HashMap::new(),
                 error_details_expanded: std::collections::HashSet::new(),
                 render_prompt_expanded: std::collections::HashSet::new(),
+                edit_blocks_expanded: std::collections::HashSet::new(),
                 pending_validator_repairs: HashMap::new(),
                 turn_actions_popover: None,
                 cached_transcript_raw: String::new(),
@@ -1319,6 +1361,13 @@ impl JinraiApp {
                 grammar_debounce_seq: 0,
                 grammar_nav_idx: 0,
                 grammar_hover: None,
+                autocorrect_enabled,
+                last_autocorrect: None,
+                pending_autocorrect: None,
+                suppress_next_autocorrect: false,
+                last_observed_prompt_text: String::new(),
+                learned_typo_pairs,
+                workspace_style_baseline: None,
                 vim_enabled,
                 vim: VimEngine::default(),
                 vim_cmd_input,
@@ -1371,6 +1420,8 @@ impl JinraiApp {
                 entry: None,
                 candidates: Vec::new(),
                 suggestions: Vec::new(),
+                reverse_query: None,
+                reverse_hits: Vec::new(),
                 selected_idx: 0,
                 scroll: ScrollHandle::new(),
                 ai_busy: false,
@@ -1384,6 +1435,7 @@ impl JinraiApp {
             ai_drawer: AiDrawerState {
                 open: false,
                 mode: AiDrawerMode::Session,
+                target_override: None,
                 zen_tab: ZenCompanionTab::Assistant,
                 input: ai_drawer_input,
                 slash_matches: Vec::new(),
@@ -1394,8 +1446,6 @@ impl JinraiApp {
                 pending_prompt: None,
                 md_state: ai_drawer_md_state,
                 scroll: ScrollHandle::new(),
-                width: 720.0,
-                height: 460.0,
                 busy: false,
                 cancel: None,
             },
@@ -1405,6 +1455,7 @@ impl JinraiApp {
                 api_base,
                 api_input,
                 thinking_enabled: active.thinking,
+                session_thinking_pref: active.thinking,
                 online_enabled: active.online,
                 ctx_override: initial_profile.ctx_override,
                 temp_override: initial_profile.temp_override,
@@ -1442,8 +1493,18 @@ impl JinraiApp {
                 provider_oauth_client_secret_input,
                 provider_oauth_cancel: None,
                 provider_oauth_in_flight: false,
+                provider_advanced_open: false,
+                provider_preflight: None,
                 provider_test_status: SharedString::default(),
+                local_subnet: None,
+                discovery_busy: false,
+                discovery_kind: DiscoveryTargetKind::Llm,
+                discovery_results: Vec::new(),
+                discovery_status: SharedString::default(),
+                discovery_cancel: None,
+                discovery_scroll: ScrollHandle::new(),
                 unavailable_models: std::collections::HashSet::new(),
+                thinking_caps_cache: HashMap::new(),
             },
             comfy: ComfyState {
                 diffusion_enabled: active.comfy_enabled,
@@ -1476,7 +1537,10 @@ impl JinraiApp {
                 steps_select: comfy_steps_select,
                 cfg_select: comfy_cfg_select,
                 params_dirty: false,
-                active_prompt: active.active_comfy_prompt.clone(),
+                active_prompt: active
+                    .active_comfy_prompt
+                    .as_deref()
+                    .and_then(sanitize_active_comfy_prompt),
                 active_prompt_source: ActivePromptSource::parse(
                     active.active_comfy_prompt_source.as_deref(),
                 ),
@@ -1490,17 +1554,20 @@ impl JinraiApp {
                 files: Vec::new(),
                 active_doc: workspace_active_doc,
                 panel_open: false,
+                panel_scroll: ScrollHandle::new(),
                 dir_input: ws_dir_input,
                 new_name_input: ws_new_name_input,
                 pending_approvals: Vec::new(),
                 pending_idx: 0,
                 approval_return_doc: None,
+                approval_prev_doc: None,
                 draft_stash: HashMap::new(),
                 dataspace_depth: 1,
                 editing_file: None,
                 editing_snippet: None,
                 edit_saved_draft: String::new(),
                 edit_original_content: String::new(),
+                edit_commit_error: None,
                 manuscript_stats: None,
                 manuscript_baseline_words: None,
                 manuscript_style_register: None,
@@ -1543,6 +1610,7 @@ impl JinraiApp {
                 table_editor_cell_input,
                 table_editor_focus,
                 table_editor_scroll: ScrollHandle::new(),
+                table_editor_h_scroll: ScrollHandle::new(),
                 table_filter_open: false,
                 table_filter_input,
                 table_filter_query: String::new(),
@@ -1621,6 +1689,7 @@ impl JinraiApp {
                 grid_viewport_w: Rc::new(Cell::new(0.0)),
                 focus_handle: cx.focus_handle(),
                 collage_scroll: ScrollHandle::new(),
+                view_scroll: ScrollHandle::new(),
             },
             overlays: OverlaysState {
                 active_picker: None,
@@ -1631,6 +1700,20 @@ impl JinraiApp {
                 picker_scroll: ScrollHandle::new(),
                 picker_trigger_bounds,
                 popover_resize_drag: None,
+                modal_rects: HashMap::new(),
+                modal_bounds: [
+                    ModalKind::Workspace,
+                    ModalKind::Providers,
+                    ModalKind::Skills,
+                    ModalKind::Fonts,
+                    ModalKind::Help,
+                    ModalKind::About,
+                    ModalKind::AiDrawer,
+                ]
+                .into_iter()
+                .map(|k| (k, Rc::new(Cell::new(Bounds::default()))))
+                .collect(),
+                modal_drag: None,
                 image_lightbox: None,
                 image_context_menu: None,
                 word_web_context_menu: None,
@@ -1643,14 +1726,20 @@ impl JinraiApp {
                 installed_fonts: Vec::new(),
                 discovered_skills,
                 manual_skills,
+                skills_filter_input,
+                skills_scroll: ScrollHandle::new(),
                 help_modal: None,
+                help_guide_journey: GuideJourney::All,
                 help_search_input,
+                help_scroll: ScrollHandle::new(),
                 about_modal_open: false,
                 pending_delete_turn: None,
                 pending_delete_session: None,
+                pending_delete_provider: None,
             },
         };
 
+        app.sync_thinking_to_active_model();
         app.refresh_workspace_files();
         app.refresh_pinned_context_cache();
         if app.layout.collage_mode {
@@ -1669,6 +1758,7 @@ impl JinraiApp {
         if auto_fetch_models {
             app.refresh_models(cx);
             app.refresh_gpu_telemetry(cx);
+            app.probe_active_model_thinking_async(cx);
         }
         app
     }

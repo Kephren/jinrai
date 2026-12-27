@@ -128,6 +128,7 @@ pub struct WorkspaceSearchHit {
     pub title: String,
     pub snippet: String,
     pub est_tokens: usize,
+    pub mtime_ns: u64,
 }
 
 impl WorkspaceSearchHit {

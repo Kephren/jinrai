@@ -4,6 +4,7 @@ pub mod config;
 pub mod creative;
 pub mod dataspace;
 pub mod diagrams;
+pub mod editorial;
 pub mod error_ux;
 pub mod export;
 pub mod gallery;
@@ -42,14 +43,16 @@ pub use comfy::{
     build_prompt_draft_system_prompt, compute_dims_from_mp_and_ar, default_comfy_workflows_dir,
     detect_natural_render_intent, expand_tilde_path, extract_latest_prompt_card,
     extract_prompt_cards, extract_structured_prompt_cards, format_comfy_error_payload,
-    format_rendered_images_markdown, inspect_comfy_workflow, list_comfy_workflows,
-    parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
-    resolve_aspect_ratio_choice, resolve_comfy_workflow, sanitize_draw_render_cards,
+    format_rendered_images_markdown, inspect_comfy_workflow, is_pure_rerender_active_prompt,
+    list_comfy_workflows, normalize_draw_prompt_reply, parse_image_prompt_update,
+    parse_render_overrides, patch_workflow_json, resolve_aspect_ratio_choice,
+    resolve_comfy_workflow, sanitize_active_comfy_prompt, sanitize_draw_render_cards,
     sanitize_draw_render_prompt, strip_markdown_to_plain_text,
 };
 pub use config::{
     ComfyUiConfig, ComfyWorkflowProfile, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette,
-    UiConfig, WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
+    UiConfig, WorkspaceConfig, default_comfy_output_dir, load_omarchy_palette, parse_hex_rgb,
+    relative_luminance,
 };
 pub use creative::{
     BoardCommand, CreativeSpark, DivergeCard, DivergePreset, DivergeRequest, MOODBOARD_FILENAME,
@@ -70,6 +73,14 @@ pub use diagrams::{
     rasterize_svg_to_png_bytes, render_chart_fence_to_svg, render_chart_to_svg,
     render_mermaid_to_svg,
 };
+pub use editorial::{
+    AutocorrectEdit, CONSISTENCY_PAIRS, CRUTCH_WORDS, CrutchWordStat, RULE_CONFUSABLE_WORD,
+    RULE_STYLE_CONSISTENCY, RULE_WORD_ECHO, RuleDismissalStat, TypoPairStat,
+    WorkspaceStyleBaseline, WritingVoiceSnapshot, build_workspace_style_baseline,
+    check_confusable_issues, check_consistency_issues, check_echo_issues, check_safe_autocorrect,
+    compute_prose_mask, format_voice_analytics_markdown, match_replacement_case,
+    scan_crutch_words_and_cadence,
+};
 pub use error_ux::{
     ErrorCategory, ErrorDomain, FriendlyError, diagnose_error, extract_retry_after_secs,
 };
@@ -89,8 +100,8 @@ pub use grammar::{
     parse_grammar_args,
 };
 pub use guide::{
-    CONTROL_REGISTRY, ControlMeta, GuideEntryKind, GuideIndexEntry, GuideSearchHit,
-    HarvestedShortcut, LiveAppStateSnapshot, PLAYBOOKS, Playbook, PlaybookAction,
+    CONTROL_REGISTRY, ControlMeta, GuideEntryKind, GuideIndexEntry, GuideJourney, GuideSearchHit,
+    GuideStage, HarvestedShortcut, LiveAppStateSnapshot, PLAYBOOKS, Playbook, PlaybookAction,
     build_app_guide_catalog, build_guide_llm_system_prompt, control_tooltip,
     decode_guide_uri_component, encode_guide_uri_component, find_playbook,
     format_guide_action_link, format_guide_grounded_footer, format_instant_guide_markdown,
@@ -98,11 +109,13 @@ pub use guide::{
 pub use lexicon::{
     LexiconEntry, LexiconInstallOptions, LexiconPack, LexiconProgress, LexiconRegister,
     LexiconSense, LexiconStatus, LexiconStore, LexiconSynonym, PositionedWordWebLeaf,
-    PositionedWordWebSpoke, SensoryTexture, WordWebConstellation, WordWebLayout, WordWebLeaf,
-    WordWebNode, WordWebSpoke, build_ai_fit_prompt, build_lexicon_nuance_prompt,
-    default_lexicon_db_path, extract_sentence_at_cursor, install_lexicon,
-    install_lexicon_with_options, is_tls_cert_error, layout_word_web_constellation,
-    match_word_case, normalize_lexicon_ai_markdown, parse_ai_fit_response, word_span_at_cursor,
+    PositionedWordWebSpoke, ReverseLookupHit, SensoryTexture, WordWebConstellation, WordWebLayout,
+    WordWebLeaf, WordWebNode, WordWebSpoke, build_ai_fit_prompt, build_ai_reverse_prompt,
+    build_lexicon_nuance_prompt, default_lexicon_db_path, extract_sentence_at_cursor,
+    install_lexicon, install_lexicon_with_options, is_reverse_lookup_query, is_tls_cert_error,
+    layout_word_web_constellation, match_word_case, normalize_lexicon_ai_markdown,
+    parse_ai_fit_response, parse_ai_reverse_response, strip_reverse_query_prefix,
+    sanitize_lexicon_error_for_ui, word_span_at_cursor,
 };
 pub use manuscript::{
     ContinuityHit, ManuscriptChapterInfo, ManuscriptContextPack, ManuscriptStats,
@@ -115,7 +128,7 @@ pub use manuscript::{
 };
 pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,
-    build_compaction_messages, is_ollama_cloud_model,
+    build_compaction_messages, is_ollama_cloud_model, parse_ollama_show_thinking,
 };
 pub use online::{
     OnlineClient, WEB_FETCH_MAX_CHARS, WebSearchResult, WikimediaPhoto, build_search_query,
@@ -126,7 +139,8 @@ pub use online::{
 };
 pub use output_normalizer::{
     NormalizedAssistantOutput, build_validator_repair_prompt, clean_extracted_prompt_card,
-    extract_best_snippet, extract_inline_think_blocks, normalize_assistant_output,
+    extract_best_snippet, extract_inline_think_blocks, extract_json_image_prompt,
+    looks_like_raw_json_blob, normalize_assistant_output,
 };
 pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SLASH_COMMAND_ALIASES, SlashCommandSpec,
@@ -137,20 +151,27 @@ pub use prompt_engine::{
 pub use provider_adapters::{
     AnthropicAdapter, GeminiAdapter, GeminiThinkingMode, OpenAiAdapter, ProviderCapabilities,
     anthropic_supports_thinking, coalesce_strict_alternating_turns, gemini_thinking_mode,
-    is_openai_reasoning_model, provider_capabilities,
+    is_known_thinking_model, is_openai_reasoning_model, ollama_default_supports_thinking,
+    provider_capabilities, provider_capabilities_with_probe,
 };
 pub use providers::{
     BrowserAuthKind, BrowserAuthOutcome, BrowserAuthStart, ComfyAuthMode, ComfyProviderConfig,
-    DEFAULT_LOCAL_COMFY_ID, DEFAULT_LOCAL_PROVIDER_ID, LlmProtocol, LlmProviderConfig,
-    ModelProbeOutcome, OAuthTokenRecord, ProvidersConfig, SecretsStore, api_key_fingerprint,
-    chat_once_provider, enforce_global_online_gate, enforce_model_online_gate,
-    ensure_fresh_oauth_credential,
-    format_provider_http_error, gemini_model_sort_key, generate_pkce_pair,
-    is_chat_capable_gemini_model, is_chat_capable_openai_model, is_local_or_lan_url,
-    is_unusable_model_error, list_provider_models, openai_model_sort_key, pkce_challenge_s256,
-    probe_provider_model_usability, probe_provider_models_batch, provider_browser_auth_kind,
-    provider_console_key_url, refresh_google_oauth_token, resolve_secret_value,
-    run_browser_oauth_pkce, stream_provider_chat,
+    DEFAULT_LOCAL_COMFY_ID, DEFAULT_LOCAL_PROVIDER_ID, DiscoveredServer, DiscoveryTargetKind,
+    LOCAL_COMFY_DISCOVERY_PORTS, LOCAL_LLM_DISCOVERY_PORTS, LlmProtocol, LlmProviderConfig,
+    LocalSubnetInfo, ModelProbeOutcome, OAuthTokenRecord, ProviderPreflightReport,
+    ProviderPreflightStep, ProvidersConfig, SecretsStore, api_key_fingerprint,
+    build_provider_preflight_report, chat_once_provider, detect_api_key_provider_mismatch,
+    detect_local_ipv4_subnet, discover_lan_servers, discover_local_servers,
+    enforce_global_online_gate, enforce_model_online_gate, ensure_fresh_oauth_credential,
+    fingerprint_local_server, format_provider_http_error, gemini_model_sort_key,
+    generate_pkce_pair, is_chat_capable_gemini_model, is_chat_capable_openai_model,
+    is_local_or_lan_url, is_standard_cloud_preset, is_unusable_model_error, list_provider_models,
+    openai_model_sort_key, parse_llama_server_props_thinking, pkce_challenge_s256,
+    probe_provider_model_thinking, probe_provider_model_usability,
+    probe_provider_models_batch, provider_billing_url, provider_browser_auth_kind,
+    provider_console_key_url, provider_setup_guide, refresh_google_oauth_token,
+    replace_url_host_preserving_port_path, resolve_secret_value, run_browser_oauth_pkce,
+    stream_provider_chat,
 };
 pub use reader::{
     DeckBullet, DeckKind, DeckSlide, DeckTable, HtmlSection, LoadedDeckDoc, LoadedHtmlDoc,
@@ -169,7 +190,8 @@ pub use skills::{
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
 pub use storage::{
     CollageCard, CollageCardKind, JinraiStore, ModelSamplingProfile, SearchHit, SessionRecord,
-    TurnKind, TurnRecord, parse_search_snippet,
+    TurnKind, TurnRecord, format_local_iso_minute, format_local_iso_minute_from_ns,
+    format_local_timeline_stamp, parse_search_snippet, timeline_needs_date,
 };
 pub use stream_guard::{
     DEFAULT_MAX_THINKING_TOKENS, GuardStatus, GuardTripReason, ModelFamilyHint, StreamGuard,
@@ -178,7 +200,7 @@ pub use stream_guard::{
 pub use structured::{
     LineIndex, LoadedStructuredDoc, MarkdownSection, NodeKind, ProposedStructuredSplice,
     StructuralNode, StructuredFormat, StructuredTargetSlice, StructuredValidation,
-    analyze_structured_doc, apply_structured_splice, build_structured_context_for_llm,
+    analyze_structured_doc, apply_structured_splice, apply_text_or_markdown_splice, build_structured_context_for_llm,
     extract_structured_splices, find_markdown_section, format_structured_document,
     index_markdown_sections, is_structured_path, resolve_structured_targets,
     splice_markdown_section,
@@ -209,10 +231,12 @@ pub use workspace::{
     build_starter_example_markdown, build_workspace_system_prompt, create_empty_workspace_file,
     create_empty_workspace_files, create_file_backup_snapshot, create_session_starter_workspace,
     create_session_starter_workspace_in, create_workspace_folder, default_session_workspace_dir,
-    default_workspaces_root, detect_workspace_write_intent, sanitize_workspace_session_slug,
+    default_workspaces_root, detect_natural_rollback_intent, detect_workspace_write_intent,
+    sanitize_workspace_session_slug,
     diff_file_against_backup, extract_file_proposal, extract_file_proposal_with_fallback,
     extract_file_proposals, extract_file_proposals_with_fallback, find_mentioned_workspace_file,
-    list_file_backups, list_workspace_files, read_workspace_file, resolve_workspace_path,
+    is_binary_workspace_path, is_valid_backup_snapshot, list_file_backups, list_workspace_files,
+    read_workspace_file, resolve_workspace_path,
     restore_file_from_backup, strip_file_proposal_blocks, unified_diff, write_workspace_file,
     write_workspace_file_with_source,
 };

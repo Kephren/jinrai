@@ -3114,5 +3114,456 @@ fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase30b_smart_ai_drawer_prompt_selection_doc_approval_and_zen_scratchpad(
+    cx: &mut TestAppContext,
+) {
+    cx.background_executor.allow_parking();
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    // Local mock Ollama server returning structured revisions for:
+    // 1. Normal Mode Prompt `/proofread` (rejected via Alt+N)
+    // 2. Normal Mode Prompt `/proofread` (approved via Alt+Y)
+    // 3. Normal Mode Selection `"tighten this"` (approved via Alt+Y)
+    // 4. Zen Mode Scratchpad (no workspace) `/proofread` (in-place Editorial Redline -> Alt+Shift+Y)
+    let mock_replies: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            "- Fixed article `an prompt` -> `a prompt`.\n\n````jinrai-file path=\"draft.md\"\nWrite a clear prompt about coastal fog.\n````\n"
+                .to_string(),
+            "- Fixed article `an prompt` -> `a prompt`.\n\n````jinrai-file path=\"draft.md\"\nWrite a clear prompt about coastal fog.\n````\n"
+                .to_string(),
+            "- Tightened the second sentence.\n\n````jinrai-file path=\"selection.md\"\nThe harbor fell silent at dusk.\n````\n"
+                .to_string(),
+            "- Fixed duplicate `the`.\n\n````jinrai-file path=\"draft.md\"\nThe lantern flickered in the rain.\n````\n"
+                .to_string(),
+        ])));
+    let captured_requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_port = listener.local_addr().unwrap().port();
+    let mock_url = format!("http://127.0.0.1:{mock_port}");
+    let replies_srv = mock_replies.clone();
+    let reqs_srv = captured_requests.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut expected_len: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    expected_len = v.trim().parse::<usize>().ok();
+                                }
+                            }
+                        }
+                        if let (Some(he), Some(cl)) = (header_end, expected_len)
+                            && buf.len() >= he + cl
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let body_str = header_end
+                .map(|he| String::from_utf8_lossy(&buf[he..]).to_string())
+                .unwrap_or_default();
+            reqs_srv.lock().unwrap().push(body_str);
+
+            let content = replies_srv
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
+            let esc_json = |s: &str| {
+                let mut out = String::with_capacity(s.len() + 16);
+                for ch in s.chars() {
+                    match ch {
+                        '\\' => out.push_str("\\\\"),
+                        '"' => out.push_str("\\\""),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        c => out.push(c),
+                    }
+                }
+                out
+            };
+            let chunk1 = format!(
+                "{{\"model\":\"mock-llm\",\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}},\"done\":false}}",
+                esc_json(&content)
+            );
+            let chunk2 = "{\"model\":\"mock-llm\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"prompt_eval_count\":18,\"eval_count\":10}";
+            let payload = format!("{chunk1}\n{chunk2}\n");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-smart-drawer-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let doc_disk_text = "# Unrelated Doc\nKeep this workspace file untouched.\n";
+    std::fs::write(ws_dir.join("notes.md"), doc_disk_text).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.ollama.default_url = mock_url.clone();
+    if let Some(p) = cfg
+        .providers
+        .llm
+        .iter_mut()
+        .find(|p| p.id == cfg.providers.default_llm_id)
+    {
+        p.base_url = mock_url.clone();
+    }
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let sess = store
+        .create_session("SmartDrawer", &mock_url, "mock-llm")
+        .unwrap();
+    store
+        .update_session_workspace(
+            &sess.id,
+            Some(&ws_dir.to_string_lossy()),
+            true,
+            Some("notes.md"),
+        )
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity_opt: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.llm.selected_model = "mock-llm".to_string();
+            app
+        });
+        app_entity_opt = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity_opt.unwrap();
+
+    let wait_drawer_idle = |cx: &mut TestAppContext| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let busy = cx.read(|cx| app_entity.read(cx).ai_drawer.busy);
+            if !busy {
+                break;
+            }
+        }
+    };
+
+    let alt_i = if cfg!(target_os = "macos") { "cmd-alt-i" } else { "alt-i" };
+    let alt_y = if cfg!(target_os = "macos") { "cmd-alt-y" } else { "alt-y" };
+    let alt_n = if cfg!(target_os = "macos") { "cmd-alt-n" } else { "alt-n" };
+    let alt_shift_y = if cfg!(target_os = "macos") {
+        "cmd-alt-shift-y"
+    } else {
+        "alt-shift-y"
+    };
+
+    // --- 1. Normal Mode: Regular Prompt with an unrelated open doc (`notes.md`) and collapsed Doc panel ---
+    let raw_prompt = "Write an prompt about coastal fog.";
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("notes.md", Some(window), cx);
+            app.layout.doc_col_open = false;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(raw_prompt, window, cx);
+                ed.set_selections(vec![(raw_prompt.len()..raw_prompt.len(), false)], cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+
+        // Open Alt+I via real shortcut
+        window.press(alt_i, cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.ai_drawer.open);
+            assert_eq!(app.ai_drawer.mode, AiDrawerMode::Session);
+            let target = app.resolve_ai_drawer_target(cx);
+            assert_eq!(
+                target.target,
+                DrawerTarget::PromptDraft,
+                "Non-empty Prompt must win over open workspace doc by default"
+            );
+            assert!(target.available.contains(&DrawerTarget::ActiveDoc));
+        }
+
+        // Click real Target pill to verify cycling PromptDraft -> ActiveDoc -> PromptDraft
+        assert!(window.find("ai-drawer-target-pill").visible());
+        window.click("ai-drawer-target-pill", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).resolve_ai_drawer_target(cx).target,
+            DrawerTarget::ActiveDoc
+        );
+        window.click("ai-drawer-target-pill", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).resolve_ai_drawer_target(cx).target,
+            DrawerTarget::PromptDraft
+        );
+
+        // Instant zero-token `/radar` in Session mode stays side-channel & targets PromptDraft (0 chat turns!)
+        app_entity.update(cx, |app, cx| {
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value("/radar", window, cx);
+            });
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.ai_drawer.reply_raw.contains("Prose Radar"));
+            assert!(app.ai_drawer.reply_raw.contains("Prompt (6w)"));
+            assert!(
+                app.turns.is_empty(),
+                "/radar via Alt+I must never pollute Session chat"
+            );
+        }
+
+        // Run `/proofread` via real Enter while STILL in Session mode -> mock #1
+        app_entity.update(cx, |app, cx| {
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value("/proofread", window, cx);
+            });
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    // Verify Document panel auto-opened with Prompt diff, floating Alt+I dismissed, Session chat untouched, then REJECT (Alt+N)
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(
+                !app.ai_drawer.open,
+                "Floating Alt+I should dismiss once Document diff is ready"
+            );
+            assert!(
+                app.layout.doc_col_open,
+                "Document panel should auto-open to show the prompt diff"
+            );
+            assert!(
+                app.turns.is_empty(),
+                "/proofread via Alt+I must NOT add turns to Session chat"
+            );
+            let pending = app
+                .current_pending_ws_approval()
+                .expect("Prompt revision must be queued in Document panel");
+            assert!(pending.is_prompt_draft());
+            assert_eq!(pending.rel_path, "Prompt draft");
+            assert!(app.doc.content.contains("Fixed article"));
+            assert!(app.doc.content.contains("Write a clear prompt about coastal fog."));
+        }
+        assert!(window.find("jinrai-ws-approval-bar").visible());
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("notes.md")).unwrap(),
+            doc_disk_text,
+            "notes.md on disk must never be touched by Prompt proofread"
+        );
+
+        // Reject via real Alt+N -> prompt stays unchanged, Document panel collapses back cleanly!
+        window.press(alt_n, cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.workspace.pending_approvals.is_empty());
+            assert_eq!(app.prompt.input.read(cx).value().as_str(), raw_prompt);
+            assert!(
+                !app.layout.doc_col_open,
+                "Rejecting Prompt diff must restore prior closed Document panel state"
+            );
+            assert_eq!(app.doc.title.as_str(), "notes.md");
+        }
+
+        // Re-run `/proofread` -> mock #2, then APPROVE via real Alt+Y!
+        window.press(alt_i, cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value("/proofread", window, cx);
+            });
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("jinrai-ws-approval-bar").visible());
+        window.press(alt_y, cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.workspace.pending_approvals.is_empty());
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_str(),
+                "Write a clear prompt about coastal fog."
+            );
+            assert!(!app.layout.doc_col_open);
+            assert_eq!(
+                std::fs::read_to_string(ws_dir.join("notes.md")).unwrap(),
+                doc_disk_text,
+                "Approving Prompt revision must never write to notes.md on disk"
+            );
+        }
+
+        // --- 2. Normal Mode Selection-Aware natural rewrite (`tighten this`) ---
+        let two_sent = "Keep this first sentence verbatim. The harbor became very quiet and completely silent when dusk finally arrived.";
+        let sel_start = "Keep this first sentence verbatim. ".len();
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(two_sent, window, cx);
+                ed.set_selections(vec![(sel_start..two_sent.len(), false)], cx);
+            });
+        });
+        window.press(alt_i, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).resolve_ai_drawer_target(cx).target,
+            DrawerTarget::PromptSelection
+        );
+        app_entity.update(cx, |app, cx| {
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value("tighten this", window, cx);
+            });
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            let pending = app
+                .current_pending_ws_approval()
+                .expect("Selection rewrite must open Document approval diff");
+            assert_eq!(pending.rel_path, "Prompt selection");
+            assert!(app.turns.is_empty());
+        }
+        window.press(alt_y, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+            "Keep this first sentence verbatim. The harbor fell silent at dusk."
+        );
+
+        // --- 3. Zen Mode Scratchpad (NO workspace attached!) `/proofread` -> In-Place Editorial Redline ---
+        let scratch_draft = "The lantern flickered in the the rain.";
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = None;
+            app.workspace.active_doc = None;
+            app.workspace.editing_file = None;
+            app.workspace.files.clear();
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(scratch_draft, window, cx);
+                ed.set_selections(vec![(scratch_draft.len()..scratch_draft.len(), false)], cx);
+            });
+        });
+        window.press("ctrl-shift-z", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.zen_mode);
+        assert!(app_entity.read(cx).workspace.dir.is_none());
+
+        window.press(alt_i, cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value("/proofread", window, cx);
+            });
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(
+                app.workspace.zen_redline.is_some(),
+                "Zen scratchpad /proofread must enter in-place Editorial Redline (reply: {})",
+                app.ai_drawer.reply_raw
+            );
+            let reqs = captured_requests.lock().unwrap();
+            assert!(
+                reqs.last().unwrap().contains("jinrai-file"),
+                "Zen scratchpad /proofread must instruct LLM to return a jinrai-file block"
+            );
+        }
+        window.press(alt_shift_y, cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.workspace.zen_redline.is_none());
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_str(),
+                "The lantern flickered in the rain."
+            );
+        }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 
 

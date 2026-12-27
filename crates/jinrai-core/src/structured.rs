@@ -221,16 +221,21 @@ pub struct LoadedStructuredDoc {
 impl LoadedStructuredDoc {
     /// Returns the deepest (most specific) indexed structural node covering a 1-based line number.
     pub fn innermost_node_at_line(&self, line_1based: usize) -> Option<usize> {
-        let mut best: Option<(usize, usize, usize)> = None; // (idx, depth, span_len)
+        let mut best: Option<(usize, usize, usize)> = None; // (idx, span_lines, depth)
         for (i, n) in self.nodes.iter().enumerate() {
             if line_1based >= n.line_start && line_1based <= n.line_end {
                 let span = n.line_end.saturating_sub(n.line_start);
+                // Prefer the narrowest line span containing `line_1based` (so multi-line pretty
+                // files pick the exact leaf on that line). When multiple nodes share the exact
+                // same line span (e.g. a minified single-line object `"server": {"host":...}`),
+                // prefer the outermost node (`n.depth < bd`) so clicking/double-clicking the line
+                // selects the whole line entry rather than an arbitrary first nested child.
                 let better = match best {
                     None => true,
-                    Some((_, bd, bs)) => n.depth > bd || (n.depth == bd && span < bs),
+                    Some((_, bs, bd)) => span < bs || (span == bs && n.depth < bd),
                 };
                 if better {
-                    best = Some((i, n.depth, span));
+                    best = Some((i, span, n.depth));
                 }
             }
         }
@@ -1615,6 +1620,12 @@ pub fn build_structured_context_for_llm(
 
     let targets = resolve_structured_targets(doc, prompt);
     let compact_full = total_lines <= 120 && doc.raw.len() <= 6_000;
+    let invalid_err = match &doc.validation {
+        StructuredValidation::Invalid { line, col, message } => {
+            Some((*line, *col, message.as_str()))
+        }
+        StructuredValidation::Valid { .. } => None,
+    };
 
     if !targets.is_empty() {
         // True snippet-only mode: send ONLY the addressed target snippet(s) + minimal surrounding context!
@@ -1701,7 +1712,15 @@ pub fn build_structured_context_for_llm(
                 ));
             }
         }
-        if let Some(sel) = selected_node_idx.and_then(|i| doc.nodes.get(i)) {
+        if let Some((err_line, err_col, err_msg)) = invalid_err {
+            let err_start = err_line.saturating_sub(12).max(1);
+            let err_end = (err_line + 12).min(total_lines);
+            ctx.push_str(&format!(
+                "\n#### Syntax Error Context (L{err_start}–L{err_end}, parser failed at L{err_line}:{err_col}: {err_msg}):\n```{}\n{}\n```\n",
+                doc.format.fence_lang(),
+                render_numbered_lines(&doc.raw, err_start, err_end)
+            ));
+        } else if let Some(sel) = selected_node_idx.and_then(|i| doc.nodes.get(i)) {
             ctx.push_str(&format!(
                 "\n#### Active Selected Node `{}` ({}):\n```{}\n{}\n```\n",
                 sel.path,
@@ -1720,23 +1739,36 @@ pub fn build_structured_context_for_llm(
     }
 
     if write_armed {
-        let example_target = targets
-            .first()
-            .and_then(|t| match t {
-                StructuredTargetSlice::Node(n) => Some(n.path.as_str()),
-                StructuredTargetSlice::LineRange { .. } => None,
-            })
-            .unwrap_or("<exact.path.or.tag>");
-        ctx.push_str(&format!(
-            "\n#### Surgical Edit Rules (be direct & concise — do not debate unrelated fields):\n\
+        if let Some((err_line, err_col, err_msg)) = invalid_err {
+            let err_start = err_line.saturating_sub(12).max(1);
+            let err_end = (err_line + 12).min(total_lines);
+            ctx.push_str(&format!(
+                "\n#### Syntax Repair Rules:\n\
+This file currently has a syntax error at L{err_line}:{err_col} ({err_msg}). Because the document cannot parse into an AST yet, emit a line-range `jinrai-splice` block containing ONLY the repaired lines for L{err_start}–L{err_end} (preserving indentation, with NO line-number prefixes):\n\
+```jinrai-splice path=\"{}\" lines=\"{err_start}-{err_end}\"\n\
+<repaired lines L{err_start}–L{err_end} ONLY>\n\
+```\n",
+                doc.rel_path
+            ));
+        } else {
+            let example_target = targets
+                .first()
+                .and_then(|t| match t {
+                    StructuredTargetSlice::Node(n) => Some(n.path.as_str()),
+                    StructuredTargetSlice::LineRange { .. } => None,
+                })
+                .unwrap_or("<exact.path.or.tag>");
+            ctx.push_str(&format!(
+                "\n#### Surgical Edit Rules (be direct & concise — do not debate unrelated fields):\n\
 1. If the LIVE ON-DISK SNIPPET above ALREADY matches the requested change, reply in one short sentence saying it is already set and DO NOT emit any code block.\n\
 2. Otherwise, emit ONLY a 1-line summary and a single `jinrai-splice` block containing the exact replacement for the target (preserving indentation, with NO line-number prefixes):\n\
 ```jinrai-splice path=\"{}\" target=\"{}\"\n\
 <replacement for target ONLY>\n\
 ```\n\
 (Or use `lines=\"start-end\"` when editing by line range. Do NOT rewrite the whole file.)\n",
-            doc.rel_path, example_target
-        ));
+                doc.rel_path, example_target
+            ));
+        }
     } else {
         ctx.push_str(&format!(
             "\nIf the user asks to edit `{}`, never claim you edited it without emitting a surgical ` ```jinrai-splice path=\"{}\" target=\"<exact.path.or.tag>\" ` block (with NO line-number prefixes) so Jinrai can show the Approval/Diff queue.\n",
@@ -1773,6 +1805,8 @@ pub struct ProposedStructuredSplice {
 }
 
 /// Extracts all ```` ```jinrai-splice path="..." [target="..."] [lines="..."] ```` blocks from an LLM reply.
+/// Resiliently accepts `jinrai_splice` (underscore drift), case-insensitive tags, and common LLM
+/// target attribute synonyms (`target=`, `key=`, `node=`, `selector=`, `xpath=`, `field=`, `section=`).
 pub fn extract_structured_splices(
     reply: &str,
     default_rel: Option<&str>,
@@ -1783,16 +1817,24 @@ pub fn extract_structured_splices(
 
     let path_re = PATH_RE
         .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
-    let target_re = TARGET_RE
-        .get_or_init(|| Regex::new(r#"(?:target|key|node)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+    let target_re = TARGET_RE.get_or_init(|| {
+        Regex::new(r#"(?:target|key|node|selector|xpath|field|section)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap()
+    });
     let lines_re = LINES_RE
         .get_or_init(|| Regex::new(r#"lines?\s*=\s*["']?(\d+)(?:\s*(?:-|\.\.)\s*(\d+))?["']?"#).unwrap());
 
     let mut out = Vec::new();
     for (info, body) in crate::workspace::scan_fenced_blocks(reply) {
-        let Some(meta) = info.trim().strip_prefix("jinrai-splice") else {
+        let info_trim = info.trim();
+        let info_low = info_trim.to_ascii_lowercase();
+        let prefix_len = if info_low.starts_with("jinrai-splice") {
+            "jinrai-splice".len()
+        } else if info_low.starts_with("jinrai_splice") {
+            "jinrai_splice".len()
+        } else {
             continue;
         };
+        let meta = &info_trim[prefix_len..];
         let rel_path = path_re
             .captures(meta)
             .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
@@ -1822,21 +1864,54 @@ pub fn extract_structured_splices(
     out
 }
 
+/// Strips accidental `123 | ...` line-number prefixes copied from `render_numbered_lines` when
+/// EVERY non-empty line in an LLM splice block carries that exact prefix.
+fn strip_accidental_line_number_prefixes(text: &str) -> String {
+    static LN_RE: OnceLock<Regex> = OnceLock::new();
+    let re = LN_RE.get_or_init(|| Regex::new(r"^\s*\d{1,6}\s*\|\s?(.*)$").unwrap());
+    let non_empty: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if non_empty.is_empty() || !non_empty.iter().all(|l| re.is_match(l)) {
+        return text.to_string();
+    }
+    text.lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else if let Some(cap) = re.captures(l) {
+                cap[1].to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Applies a surgical subtree splice into exact byte spans, validates the resulting document locally,
 /// and returns `(new_full_text, DiffSummary)` ready for the Approval Queue!
+/// Resiliently normalizes common LLM formatting quirks across JSON, YAML, TOML, and XML:
+/// - strips accidental `12 | ...` line-number prefixes
+/// - strips stray JSON trailing commas, unwraps accidental `{"key": val}` scalar wrappers, and
+///   auto-quotes bare string values for JSON string scalars
+/// - preserves/applies base indentation cleanly on multi-line JSON, YAML, and XML blocks
+/// - wraps bare inner text back inside original `<tag>...</tag>` for leaf XML elements
 pub fn apply_structured_splice(
     doc: &LoadedStructuredDoc,
     splice: &ProposedStructuredSplice,
 ) -> Result<(String, DiffSummary)> {
     let raw = &doc.raw;
+    let cleaned_owned = strip_accidental_line_number_prefixes(&splice.replacement);
     let repl_trimmed = if splice.target.is_some() {
-        trim_trailing_blank_lines(&splice.replacement)
+        trim_trailing_blank_lines(&cleaned_owned)
     } else {
-        splice.replacement.trim_end_matches('\n')
+        cleaned_owned.trim_end_matches('\n')
     };
 
     let mut target_scalar_key: Option<String> = None;
-    let (byte_start, byte_end, base_indent, trailing_newline) =
+    let mut target_node_kind: Option<NodeKind> = None;
+    let mut target_node_key: Option<String> = None;
+    let mut target_orig_val_slice: Option<&str> = None;
+    let (byte_start, byte_end, base_indent, trailing_newline, target_line_byte_start) =
         if let Some(ref tgt) = splice.target {
             let node = doc
                 .find_node_by_target(tgt)
@@ -1847,6 +1922,9 @@ pub fn apply_structured_splice(
                 .map(|(s, _)| s)
                 .unwrap_or(0);
             let indent = leading_whitespace(&raw[line_byte_start..]);
+            target_node_kind = Some(node.kind);
+            target_node_key = Some(node.key.clone());
+            target_orig_val_slice = Some(&raw[node.value_start..node.byte_end]);
             if node.kind == NodeKind::Scalar && node.line_start == node.line_end {
                 target_scalar_key = Some(node.key.clone());
             }
@@ -1862,10 +1940,10 @@ pub fn apply_structured_splice(
                 } else {
                     node.value_start
                 };
-                (start, node.byte_end, indent, false)
+                (start, node.byte_end, indent, false, line_byte_start)
             } else {
                 let ends_nl = raw[node.entry_start..node.byte_end].ends_with('\n');
-                (node.entry_start, node.byte_end, indent, ends_nl)
+                (node.entry_start, node.byte_end, indent, ends_nl, line_byte_start)
             }
         } else if let Some((l1, l2)) = splice.line_range {
             let (s, e) = doc
@@ -1873,49 +1951,127 @@ pub fn apply_structured_splice(
                 .line_range_to_bytes(l1, l2)
                 .ok_or_else(|| anyhow!("invalid line range L{l1}–L{l2}"))?;
             let ends_nl = raw[s..e].ends_with('\n');
-            (s, e, "", ends_nl)
+            (s, e, "", ends_nl, s)
         } else {
             return Err(anyhow!("splice requires either `target` or `lines`"));
         };
 
+    let normalized_repl: String = if doc.format == StructuredFormat::Json && splice.target.is_some() {
+        // 1. Strip stray trailing comma (`"port": 9090,` or `9090,`) that would cause `,,`
+        let mut s = repl_trimmed.trim_end().trim_end_matches(',').trim_end().to_string();
+        // 2. If targeting a non-object scalar and LLM wrapped `{"key": val}` in a 1-key object, unwrap it
+        if target_node_kind == Some(NodeKind::Scalar)
+            && let Some(ref key) = target_node_key
+            && s.trim_start().starts_with('{')
+            && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(s.trim())
+            && map.len() == 1
+            && let Some(inner_val) = map.get(key)
+        {
+            s = serde_json::to_string(inner_val).unwrap_or(s);
+        }
+        // 3. If targeting a JSON string scalar and LLM emitted bare unquoted text (e.g. `localhost`), quote it
+        if target_node_kind == Some(NodeKind::Scalar)
+            && target_orig_val_slice
+                .is_some_and(|orig| orig.trim().starts_with('"') && orig.trim().ends_with('"'))
+        {
+            let st = s.trim();
+            let includes_key = target_node_key
+                .as_deref()
+                .is_some_and(|k| st.starts_with(&format!("\"{k}\"")));
+            if !includes_key
+                && !st.is_empty()
+                && serde_json::from_str::<serde_json::Value>(st).is_err()
+            {
+                s = serde_json::to_string(st).unwrap_or(s);
+            }
+        }
+        s
+    } else if doc.format == StructuredFormat::Xml
+        && splice.target.is_some()
+        && !repl_trimmed.trim_start().starts_with('<')
+    {
+        // Leaf XML element (`<method>standard</method>`) given bare inner text (`overnight`):
+        // preserve opening and closing tags cleanly instead of stripping XML markup!
+        let orig_elem = raw[byte_start..byte_end].trim();
+        if let Some(gt) = orig_elem.find('>')
+            && let Some(close_lt) = orig_elem.rfind("</")
+            && close_lt > gt
+            && !orig_elem[gt + 1..close_lt].contains('<')
+        {
+            let open_tag = &orig_elem[..=gt];
+            let close_tag = &orig_elem[close_lt..];
+            format!("{open_tag}{}{close_tag}", repl_trimmed.trim())
+        } else {
+            repl_trimmed.to_string()
+        }
+    } else {
+        repl_trimmed.to_string()
+    };
+
+    let starts_at_line_col0 = byte_start == target_line_byte_start;
     let formatted_repl = if doc.format == StructuredFormat::Json && !base_indent.is_empty() {
-        reindent_multiline_after_first(repl_trimmed, base_indent)
+        reindent_block_if_unindented(&normalized_repl, base_indent)
     } else if doc.format == StructuredFormat::Xml && !base_indent.is_empty() {
-        reindent_block_if_unindented(repl_trimmed, base_indent)
+        reindent_block_if_unindented(&normalized_repl, base_indent)
     } else if doc.format == StructuredFormat::Yaml
         && let Some(ref key) = target_scalar_key
-        && !repl_trimmed.contains('\n')
+        && !normalized_repl.contains('\n')
     {
-        let trimmed = repl_trimmed.trim();
-        let key_prefix = format!("{key}:");
-        let list_key_prefix = format!("- {key}:");
-        if trimmed.starts_with(&key_prefix) || trimmed.starts_with(&list_key_prefix) {
-            if repl_trimmed.starts_with(base_indent) {
-                repl_trimmed.to_string()
-            } else {
-                format!("{base_indent}{trimmed}")
-            }
+        let trimmed = normalized_repl.trim();
+        let is_seq_scalar = key.starts_with('[') && key.ends_with(']');
+        if is_seq_scalar {
+            // YAML scalar sequence item (`  - coffee`): `node.key` is `[0]`, NEVER emit `[0]:`!
+            let val_clean = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim();
+            format!("{base_indent}- {val_clean}")
         } else {
-            // LLM emitted value-only scalar (e.g. `56`) — preserve exact original key & indentation!
-            let orig_line = raw[byte_start..byte_end].trim_end_matches('\n');
-            let orig_lead = if orig_line.trim_start().starts_with("- ") {
-                format!("{base_indent}- {key}: ")
+            let key_prefix = format!("{key}:");
+            let list_key_prefix = format!("- {key}:");
+            if !starts_at_line_col0 {
+                // Inline YAML sequence-item mapping key (e.g. `channels[0].name` on `  - name: Foo`):
+                // `byte_start` is ALREADY positioned right after `  - `, so NEVER prepend `base_indent`
+                // or duplicate `- `!
+                if let Some(after_dash) = trimmed.strip_prefix("- ")
+                    && after_dash.trim_start().starts_with(&key_prefix)
+                {
+                    after_dash.trim_start().to_string()
+                } else if trimmed.starts_with(&key_prefix) {
+                    trimmed.to_string()
+                } else {
+                    format!("{key}: {trimmed}")
+                }
+            } else if trimmed.starts_with(&key_prefix) || trimmed.starts_with(&list_key_prefix) {
+                if normalized_repl.starts_with(base_indent) {
+                    normalized_repl
+                } else {
+                    format!("{base_indent}{trimmed}")
+                }
             } else {
-                format!("{base_indent}{key}: ")
-            };
-            format!("{orig_lead}{trimmed}")
+                // LLM emitted value-only scalar (e.g. `56`) — preserve exact original key & indentation!
+                let orig_line = raw[byte_start..byte_end].trim_end_matches('\n');
+                let orig_lead = if orig_line.trim_start().starts_with("- ") {
+                    format!("{base_indent}- {key}: ")
+                } else {
+                    format!("{base_indent}{key}: ")
+                };
+                format!("{orig_lead}{trimmed}")
+            }
         }
+    } else if doc.format == StructuredFormat::Yaml && !starts_at_line_col0 {
+        let col_indent = " ".repeat(byte_start.saturating_sub(target_line_byte_start));
+        reindent_block_if_unindented(&normalized_repl, &col_indent)
+    } else if doc.format == StructuredFormat::Yaml && !base_indent.is_empty() {
+        reindent_yaml_block_if_unindented(&normalized_repl, base_indent)
     } else if doc.format == StructuredFormat::Toml
         && let Some(ref key) = target_scalar_key
-        && !repl_trimmed.contains('\n')
+        && !normalized_repl.contains('\n')
     {
-        let trimmed = repl_trimmed.trim();
+        let trimmed = normalized_repl.trim();
         let has_eq_key = trimmed
             .strip_prefix(key.as_str())
             .is_some_and(|rest| rest.trim_start().starts_with('='));
         if has_eq_key {
-            if repl_trimmed.starts_with(base_indent) {
-                repl_trimmed.to_string()
+            if normalized_repl.starts_with(base_indent) {
+                normalized_repl
             } else {
                 format!("{base_indent}{trimmed}")
             }
@@ -1923,19 +2079,80 @@ pub fn apply_structured_splice(
             format!("{base_indent}{key} = {trimmed}")
         }
     } else {
-        repl_trimmed.to_string()
+        normalized_repl
     };
 
-    let mut next = String::with_capacity(raw.len() + formatted_repl.len());
-    next.push_str(&raw[..byte_start]);
-    next.push_str(&formatted_repl);
-    if trailing_newline && !formatted_repl.ends_with('\n') {
-        next.push('\n');
-    }
-    next.push_str(&raw[byte_end..]);
+    let build_candidate = |repl_str: &str| -> String {
+        let mut s = String::with_capacity(raw.len() + repl_str.len());
+        s.push_str(&raw[..byte_start]);
+        s.push_str(repl_str);
+        if trailing_newline && !repl_str.ends_with('\n') {
+            s.push('\n');
+        }
+        s.push_str(&raw[byte_end..]);
+        s
+    };
 
-    // Validate resulting document locally BEFORE showing in Approval Queue!
-    let rechecked = analyze_structured_doc(&doc.rel_path, &next, doc.format);
+    let mut next = build_candidate(&formatted_repl);
+
+    // Validate resulting document locally BEFORE showing in Approval Queue or committing!
+    // If a single-line YAML or TOML scalar failed purely because the user/LLM omitted quotes
+    // around special characters (e.g. `Aether: Roasters` in YAML or bare `localhost` in TOML),
+    // automatically retry once with safe double-quoting so valid edits never hit a dead end!
+    let mut rechecked = analyze_structured_doc(&doc.rel_path, &next, doc.format);
+    if !rechecked.validation.is_valid()
+        && target_scalar_key.is_some()
+        && !formatted_repl.contains('\n')
+    {
+        let quoted_fallback: Option<String> = match doc.format {
+            StructuredFormat::Yaml => {
+                if let Some((prefix, val)) = formatted_repl.split_once(": ") {
+                    let vt = val.trim();
+                    if !vt.is_empty() && !(vt.starts_with('"') && vt.ends_with('"')) {
+                        serde_json::to_string(vt).ok().map(|q| format!("{prefix}: {q}"))
+                    } else {
+                        None
+                    }
+                } else if let Some((prefix, val)) = formatted_repl.split_once("- ") {
+                    let vt = val.trim();
+                    if !vt.is_empty() && !(vt.starts_with('"') && vt.ends_with('"')) {
+                        serde_json::to_string(vt).ok().map(|q| format!("{prefix}- {q}"))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            StructuredFormat::Toml => {
+                if let Some((prefix, val)) = formatted_repl.split_once('=') {
+                    let vt = val.trim();
+                    if !vt.is_empty()
+                        && !(vt.starts_with('"') && vt.ends_with('"'))
+                        && !(vt.starts_with('\'') && vt.ends_with('\''))
+                    {
+                        serde_json::to_string(vt)
+                            .ok()
+                            .map(|q| format!("{} = {q}", prefix.trim_end()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(q_repl) = quoted_fallback {
+            let cand = build_candidate(&q_repl);
+            let retry_check = analyze_structured_doc(&doc.rel_path, &cand, doc.format);
+            if retry_check.validation.is_valid() {
+                next = cand;
+                rechecked = retry_check;
+            }
+        }
+    }
+
     if let StructuredValidation::Invalid { line, col, message } = &rechecked.validation {
         return Err(anyhow!(
             "spliced {} failed validation at L{line}:{col}: {message}",
@@ -2000,6 +2217,66 @@ fn reindent_block_if_unindented(text: &str, base_indent: &str) -> String {
         return text.to_string();
     }
     reindent_multiline_after_first(text, base_indent)
+}
+
+fn reindent_yaml_block_if_unindented(text: &str, base_indent: &str) -> String {
+    let first_has_indent = text
+        .lines()
+        .next()
+        .is_some_and(|l| l.starts_with(base_indent));
+    if first_has_indent {
+        return text.to_string();
+    }
+    text.lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                format!("{base_indent}{l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Applies a `jinrai-splice` block targeting a Markdown section (`target="section[summary]"` /
+/// `target="#summary"`) or a plain-text/Markdown line range (`lines="5-12"`).
+pub fn apply_text_or_markdown_splice(
+    raw: &str,
+    rel_path: &str,
+    splice: &ProposedStructuredSplice,
+) -> Result<(String, Option<usize>)> {
+    let cleaned = strip_accidental_line_number_prefixes(&splice.replacement);
+    if let Some(ref tgt) = splice.target {
+        let sections = index_markdown_sections(raw);
+        let query = if let Some(addr) = crate::dataspace::DataspaceAddress::parse(tgt) {
+            let sq = addr.to_section_query();
+            if sq.is_empty() { tgt.clone() } else { sq }
+        } else {
+            tgt.clone()
+        };
+        let sec = find_markdown_section(&sections, &query)
+            .ok_or_else(|| anyhow!("Markdown section not found in {rel_path}: '{tgt}'"))?;
+        let (updated, _) = splice_markdown_section(raw, rel_path, sec, &cleaned)?;
+        return Ok((updated, Some(sec.line_start)));
+    }
+    if let Some((l1, l2)) = splice.line_range {
+        let li = LineIndex::new(raw);
+        let (s, e) = li
+            .line_range_to_bytes(l1, l2)
+            .ok_or_else(|| anyhow!("invalid line range L{l1}–L{l2} in {rel_path}"))?;
+        let ends_nl = raw[s..e].ends_with('\n');
+        let repl = cleaned.trim_end_matches('\n');
+        let mut next = String::with_capacity(raw.len() + repl.len());
+        next.push_str(&raw[..s]);
+        next.push_str(repl);
+        if ends_nl && !repl.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(&raw[e..]);
+        return Ok((next, Some(l1)));
+    }
+    Err(anyhow!("splice requires either `target` or `lines`"))
 }
 
 fn truncate_preview(s: &str, max_chars: usize) -> String {
@@ -2552,5 +2829,236 @@ Launch Q3.
         assert!(diff.added > 0 && diff.removed > 0);
         assert!(updated.contains("Obsidian surfaces with cyan accents.\n\n## Roadmap\n"));
         assert!(updated.contains("# not a heading inside code fence"));
+    }
+
+    #[test]
+    fn invalid_large_structured_doc_injects_syntax_error_window_and_line_range_repair() {
+        let mut lines = vec!["{".to_string()];
+        for i in 1..=140 {
+            if i == 110 {
+                // Deliberate syntax fault at line 111 (missing colon/comma)
+                lines.push("  \"broken_key\" 123,".to_string());
+            } else {
+                let comma = if i == 140 { "" } else { "," };
+                lines.push(format!("  \"k_{i}\": {i}{comma}"));
+            }
+        }
+        lines.push("}".to_string());
+        let raw = lines.join("\n");
+        let doc = analyze_structured_doc("big.json", &raw, StructuredFormat::Json);
+        assert!(!doc.validation.is_valid());
+
+        let ctx = build_structured_context_for_llm(&doc, "Fix the syntax error in big.json", None, true);
+        assert!(
+            ctx.contains("Syntax Error Context"),
+            "expected Syntax Error Context window around error line, got:\n{ctx}"
+        );
+        assert!(ctx.contains("broken_key"), "expected broken line inside context window");
+        assert!(
+            ctx.contains("jinrai-splice path=\"big.json\" lines=\""),
+            "expected line-range repair rule for unparseable AST, got:\n{ctx}"
+        );
+    }
+
+    #[test]
+    fn systemic_splice_resilience_across_json_yaml_toml_xml_and_markdown_llm_quirks() {
+        // 1. JSON quirks: `jinrai_splice` underscore + `field=` alias + trailing comma + 1-key wrapper + bare string + line numbers
+        let json_raw = "{\n  \"server\": {\n    \"host\": \"127.0.0.1\",\n    \"port\": 8080,\n    \"tls\": false\n  }\n}\n";
+        let jdoc = analyze_structured_doc("config.json", json_raw, StructuredFormat::Json);
+
+        // 1a. Wrapped object `{"port": 9090}` + trailing comma + `jinrai_splice` + `field=`
+        let r1 = "```jinrai_splice path=\"config.json\" field=\"server.port\"\n{\"port\": 9090},\n```";
+        let s1 = extract_structured_splices(r1, None);
+        assert_eq!(s1.len(), 1);
+        let (j1, _) = apply_structured_splice(&jdoc, &s1[0]).unwrap();
+        assert!(j1.contains("\"port\": 9090,") && !j1.contains(",,"));
+
+        // 1b. Bare unquoted string `localhost` for JSON string scalar `server.host`
+        let r2 = "```jinrai-splice path=\"config.json\" key=\"server.host\"\nlocalhost\n```";
+        let s2 = extract_structured_splices(r2, None);
+        let (j2, _) = apply_structured_splice(&jdoc, &s2[0]).unwrap();
+        assert!(j2.contains("\"host\": \"localhost\","));
+
+        // 1c. Accidental line-number prefix copied from numbered context (`   4 | "port": 7777,`)
+        let r3 = "```jinrai-splice path=\"config.json\" target=\"server.port\"\n   4 | \"port\": 7777,\n```";
+        let s3 = extract_structured_splices(r3, None);
+        let (j3, _) = apply_structured_splice(&jdoc, &s3[0]).unwrap();
+        assert!(j3.contains("\"port\": 7777,"));
+
+        // 2. YAML multi-line nested block without parent indent
+        let yaml_raw = "app:\n  server:\n    host: 127.0.0.1\n    port: 8080\n  mode: dev\n";
+        let ydoc = analyze_structured_doc("settings.yaml", yaml_raw, StructuredFormat::Yaml);
+        let ry = "```jinrai-splice path=\"settings.yaml\" selector=\"app.server\"\nserver:\n  host: 0.0.0.0\n  port: 9000\n```";
+        let sy = extract_structured_splices(ry, None);
+        let (y1, _) = apply_structured_splice(&ydoc, &sy[0]).unwrap();
+        assert!(y1.contains("  server:\n    host: 0.0.0.0\n    port: 9000\n  mode: dev"));
+
+        // 3. TOML scalar with accidental line-number prefix
+        let toml_raw = "[server]\nhost = \"127.0.0.1\"\nport = 8080\n";
+        let tdoc = analyze_structured_doc("app.toml", toml_raw, StructuredFormat::Toml);
+        let rt = "```jinrai-splice path=\"app.toml\" target=\"server.port\"\n   3 | 9100\n```";
+        let st = extract_structured_splices(rt, None);
+        let (t1, _) = apply_structured_splice(&tdoc, &st[0]).unwrap();
+        assert!(t1.contains("port = 9100"));
+
+        // 4. XML leaf element given bare inner text without `<method>` tags
+        let xml_raw = "<order>\n  <shipping>\n    <method>standard</method>\n  </shipping>\n</order>\n";
+        let xdoc = analyze_structured_doc("order.xml", xml_raw, StructuredFormat::Xml);
+        let rx = "```jinrai-splice path=\"order.xml\" xpath=\"/order/shipping/method\"\novernight\n```";
+        let sx = extract_structured_splices(rx, None);
+        let (x1, _) = apply_structured_splice(&xdoc, &sx[0]).unwrap();
+        assert!(x1.contains("<method>overnight</method>"));
+
+        // 5. Markdown section splice via `jinrai-splice` (`section="section[summary]"`)
+        let md_raw = "# Intro\nHello.\n\n## Summary\nOld summary text.\n\n## Next\nKeep me.\n";
+        let rm = "```jinrai-splice path=\"notes.md\" section=\"section[summary]\"\n## Summary\nNew sharp summary.\n```";
+        let sm = extract_structured_splices(rm, None);
+        let (m1, line_opt) = apply_text_or_markdown_splice(md_raw, "notes.md", &sm[0]).unwrap();
+        assert_eq!(line_opt, Some(4));
+        assert!(m1.contains("## Summary\nNew sharp summary.\n\n## Next\nKeep me."));
+    }
+
+    #[test]
+    fn exhaustive_every_node_yank_and_splice_roundtrip_across_yaml_json_toml_and_xml() {
+        let fixtures: &[(&str, StructuredFormat, &str)] = &[
+            (
+                "assumptions.yaml",
+                StructuredFormat::Yaml,
+                "company:\n  name: Aether Coffee Roasters\n  city: Portland\n  state: TX\ntags:\n  - specialty\n  - direct-trade\nunit_economics:\n  dtc_bag_price_usd: 21.00\nchannels:\n  - name: DTC Subscription\n    share_pct: 50\n    cac_usd: 24.51\n  - name: Regional Wholesale B2B\n    share_pct: 50\nmilestones:\n  q1:\n    roaster_commissioned: true\n    initial_skus: 6\n",
+            ),
+            (
+                "config.json",
+                StructuredFormat::Json,
+                "{\n  \"server\": {\n    \"host\": \"127.0.0.1\",\n    \"port\": 8080,\n    \"tls\": false\n  },\n  \"tiers\": [\n    {\"name\": \"Free\", \"price\": 0},\n    {\"name\": \"Pro\", \"price\": 29}\n  ]\n}\n",
+            ),
+            (
+                "app.toml",
+                StructuredFormat::Toml,
+                "title = \"Jinrai\"\n\n[server]\nhost = \"127.0.0.1\"\nport = 8080\ntls = true\n\n[[workers]]\nname = \"alpha\"\ncount = 4\n",
+            ),
+            (
+                "order.xml",
+                StructuredFormat::Xml,
+                "<order id=\"ORD-1\">\n  <customer id=\"C-9\">\n    <name>Ada</name>\n  </customer>\n  <shipping>\n    <method>standard</method>\n    <days>5</days>\n  </shipping>\n</order>\n",
+            ),
+        ];
+
+        for &(rel, fmt, raw) in fixtures {
+            let doc = analyze_structured_doc(rel, raw, fmt);
+            assert!(doc.validation.is_valid(), "Fixture {rel} must be valid");
+            assert!(!doc.nodes.is_empty(), "Fixture {rel} must index nodes");
+
+            for node in &doc.nodes {
+                let yanked = doc.raw[node.entry_start..node.byte_end]
+                    .strip_suffix('\n')
+                    .unwrap_or(&doc.raw[node.entry_start..node.byte_end]);
+
+                // 1. Round-trip exact yanked snippet (simulating manual yank -> Ctrl+Enter)
+                let sp_exact = ProposedStructuredSplice {
+                    rel_path: rel.to_string(),
+                    target: Some(node.path.clone()),
+                    line_range: None,
+                    replacement: yanked.to_string(),
+                };
+                let (out_exact, _) = apply_structured_splice(&doc, &sp_exact).unwrap_or_else(|e| {
+                    panic!("Exact round-trip failed for {rel}::{} (yanked={yanked:?}): {e}", node.path)
+                });
+                assert_eq!(
+                    out_exact, raw,
+                    "Exact yank->commit must be lossless for {rel}::{}",
+                    node.path
+                );
+
+                // 2. For scalar nodes (and leaf XML elements), mutate the value AND verify valid splice!
+                if node.kind == NodeKind::Scalar {
+                    let mutated = match fmt {
+                        StructuredFormat::Yaml => {
+                            if let Some((k, _)) = yanked.split_once(':') {
+                                format!("{k}: updated_val")
+                            } else {
+                                "updated_val".to_string()
+                            }
+                        }
+                        StructuredFormat::Toml => format!("{} = \"updated_val\"", node.key),
+                        StructuredFormat::Json => "\"updated_val\"".to_string(),
+                        StructuredFormat::Xml => "updated_val".to_string(),
+                    };
+                    let sp_mut = ProposedStructuredSplice {
+                        rel_path: rel.to_string(),
+                        target: Some(node.path.clone()),
+                        line_range: None,
+                        replacement: mutated.clone(),
+                    };
+                    let (out_mut, _) = apply_structured_splice(&doc, &sp_mut).unwrap_or_else(|e| {
+                        panic!("Mutated scalar splice failed for {rel}::{} (mutated={mutated:?}): {e}", node.path)
+                    });
+                    assert!(
+                        out_mut.contains("updated_val"),
+                        "Mutated value missing after splice for {rel}::{}",
+                        node.path
+                    );
+                }
+            }
+        }
+
+        // Explicitly verify YAML inline sequence-item key (`channels[0].name`) with all 3 forms,
+        // YAML scalar list item (`tags[0]`), YAML colon auto-quoting, and TOML bare string auto-quoting!
+        let yaml_doc = analyze_structured_doc("assumptions.yaml", fixtures[0].2, StructuredFormat::Yaml);
+        for form in ["name: DTC Plus", "- name: DTC Plus", "DTC Plus"] {
+            let (out, _) = apply_structured_splice(
+                &yaml_doc,
+                &ProposedStructuredSplice {
+                    rel_path: "assumptions.yaml".into(),
+                    target: Some("channels[0].name".into()),
+                    line_range: None,
+                    replacement: form.into(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("channels[0].name failed for form {form:?}: {e}"));
+            assert!(
+                out.contains("  - name: DTC Plus\n    share_pct: 50"),
+                "Exact indentation must be preserved for {form:?}, got:\n{out}"
+            );
+        }
+        // Scalar list item (`tags[0]` -> `  - espresso`, NEVER `  - [0]: espresso`!)
+        let (out_tag, _) = apply_structured_splice(
+            &yaml_doc,
+            &ProposedStructuredSplice {
+                rel_path: "assumptions.yaml".into(),
+                target: Some("tags[0]".into()),
+                line_range: None,
+                replacement: "espresso".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            out_tag.contains("tags:\n  - espresso\n  - direct-trade"),
+            "YAML scalar list item must preserve `- ` without `[0]:`, got:\n{out_tag}"
+        );
+        // YAML scalar containing `: ` auto-quotes instead of failing validation
+        let (out_colon, _) = apply_structured_splice(
+            &yaml_doc,
+            &ProposedStructuredSplice {
+                rel_path: "assumptions.yaml".into(),
+                target: Some("company.name".into()),
+                line_range: None,
+                replacement: "name: Aether: Specialty Roasters".into(),
+            },
+        )
+        .unwrap();
+        assert!(out_colon.contains("  name: \"Aether: Specialty Roasters\""));
+        // TOML string scalar given bare unquoted text auto-quotes instead of failing validation
+        let toml_doc = analyze_structured_doc("app.toml", fixtures[2].2, StructuredFormat::Toml);
+        let (out_toml, _) = apply_structured_splice(
+            &toml_doc,
+            &ProposedStructuredSplice {
+                rel_path: "app.toml".into(),
+                target: Some("server.host".into()),
+                line_range: None,
+                replacement: "localhost".into(),
+            },
+        )
+        .unwrap();
+        assert!(out_toml.contains("host = \"localhost\""));
     }
 }

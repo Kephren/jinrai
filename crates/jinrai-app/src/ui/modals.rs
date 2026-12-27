@@ -1,6 +1,213 @@
 use crate::*;
 
 impl JinraiApp {
+    fn modal_kind_slug(kind: ModalKind) -> &'static str {
+        match kind {
+            ModalKind::Workspace => "ws",
+            ModalKind::Providers => "providers",
+            ModalKind::Skills => "skills",
+            ModalKind::Fonts => "fonts",
+            ModalKind::Help => "help",
+            ModalKind::About => "about",
+            ModalKind::AiDrawer => "ai-drawer",
+        }
+    }
+
+    /// Returns a draggable title-bar container (`flex_1`, `cursor_grab`) for moving a modal.
+    /// Double-clicking resets the modal back to its centered default position and size.
+    fn modal_drag_title_wrap(
+        &self,
+        kind: ModalKind,
+        cx: &Context<Self>,
+    ) -> impl ParentElement + Styled + IntoElement + use<> {
+        let slug = Self::modal_kind_slug(kind);
+        div()
+            .id(SharedString::from(format!("modal-drag-hdr-{slug}")))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.start_modal_drag(kind, ModalDragMode::Move, ev, cx);
+                    cx.stop_propagation();
+                }),
+            )
+    }
+
+    /// Applies unified movable offset, explicit/auto sizing, live bounds capture, pointer isolation,
+    /// and 8-direction edge/corner resize handles to any floating modal panel.
+    fn decorate_movable_resizable_modal<E>(
+        &self,
+        kind: ModalKind,
+        panel: E,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<E>
+    where
+        E: ParentElement + Styled + InteractiveElement + IntoElement,
+    {
+        let rect = self.modal_rect(kind);
+        let bounds_cell = self.modal_bounds_cell(kind);
+        let slug = Self::modal_kind_slug(kind);
+        let grip_col = cx.theme().muted_foreground.opacity(0.45);
+        let start_edge = |mode: ModalDragMode| {
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.start_modal_drag(kind, mode, ev, cx);
+                cx.stop_propagation();
+            })
+        };
+
+        let sized_panel = panel
+            .w_full()
+            .when(rect.height.is_some(), |el| el.flex_1().min_h_0().h_full())
+            .when(rect.height.is_none(), |el| el.max_h(gpui_kit::relative(0.92)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                cx.stop_propagation();
+            });
+
+        div()
+            .id(SharedString::from(format!("modal-frame-{slug}")))
+            .relative()
+            .left(px(rect.dx))
+            .top(px(rect.dy))
+            .w(px(rect.width))
+            .max_w(gpui_kit::relative(0.96))
+            .when_some(rect.height, |el, h| el.h(px(h)))
+            .when(rect.height.is_none(), |el| {
+                el.max_h(gpui_kit::relative(0.92))
+            })
+            .flex()
+            .flex_col()
+            .on_prepaint(move |b, _, _| bounds_cell.set(b))
+            .child(sized_panel)
+            // 4 edge resize strips
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-top")))
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .h(px(6.))
+                    .cursor_row_resize()
+                    .on_mouse_down(MouseButton::Left, start_edge(ModalDragMode::ResizeTop)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-bottom")))
+                    .test_support()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .h(px(6.))
+                    .cursor_row_resize()
+                    .on_mouse_down(MouseButton::Left, start_edge(ModalDragMode::ResizeBottom)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-left")))
+                    .test_support()
+                    .absolute()
+                    .top(px(12.))
+                    .bottom(px(12.))
+                    .left_0()
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_mouse_down(MouseButton::Left, start_edge(ModalDragMode::ResizeLeft)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-right")))
+                    .test_support()
+                    .absolute()
+                    .top(px(12.))
+                    .bottom(px(12.))
+                    .right_0()
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_mouse_down(MouseButton::Left, start_edge(ModalDragMode::ResizeRight)),
+            )
+            // 4 corner resize grips
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-tl")))
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .cursor_nwse_resize()
+                    .on_mouse_down(MouseButton::Left, start_edge(ModalDragMode::ResizeTopLeft)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-tr")))
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .cursor_nesw_resize()
+                    .on_mouse_down(MouseButton::Left, start_edge(ModalDragMode::ResizeTopRight)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-bl")))
+                    .test_support()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .cursor_nesw_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        start_edge(ModalDragMode::ResizeBottomLeft),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("modal-resize-{slug}-br")))
+                    .test_support()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(14.))
+                    .h(px(14.))
+                    .cursor_nwse_resize()
+                    .flex()
+                    .items_end()
+                    .justify_end()
+                    .p(px(3.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        start_edge(ModalDragMode::ResizeBottomRight),
+                    )
+                    .child(
+                        div()
+                            .w(px(6.))
+                            .h(px(6.))
+                            .border_r_2()
+                            .border_b_2()
+                            .border_color(grip_col),
+                    ),
+            )
+    }
+
     /// Unified floating searchable picker popup used by ALL searchable dropdowns (`Session` Alt+S,
     /// `Model` Alt+M, `WorkspaceDoc` Alt+F, and ComfyUI `Workflow`/`Aspect Ratio`/`Sampler`/`Scheduler`).
     /// Identical keyboard UX to History/Predictive/Slash: steals focus immediately on open, filters
@@ -239,6 +446,7 @@ impl JinraiApp {
             .id("jinrai-picker-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
@@ -247,6 +455,8 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }),
             )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .child(
                 deferred(
                     anchored()
@@ -1073,13 +1283,17 @@ impl JinraiApp {
             yolo_btn.outline()
         };
 
+        let ws_resized_h = self.modal_rect(ModalKind::Workspace).height.is_some();
         let mut file_rows = div()
             .id("ws-modal-files")
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(240.))
-            .overflow_y_scroll();
+            .when(ws_resized_h, |d| d.size_full())
+            .when(!ws_resized_h, |d| d.max_h(px(240.)))
+            .overflow_y_scroll()
+            .track_scroll(&self.workspace.panel_scroll)
+            .pr_3();
         if self.workspace.dir.is_none() {
             file_rows = file_rows.child(
                 div()
@@ -1177,61 +1391,57 @@ impl JinraiApp {
                 }),
             )
             .child(
-                div()
-                    .id("jinrai-ws-panel")
-                    .w(px(560.))
-                    .max_w(px(620.))
-                    .p_4()
-                    .gap_3()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::Folder)
-                                            .small()
-                                            .text_color(theme.primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child(format!(
-                                                "Session Workspace — {}",
-                                                self.active_session_name()
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                Button::new("ws-modal-close")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::X))
-                                    .tooltip("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.workspace.panel_open = false;
-                                        this.focus_after_overlay(window, cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                self.decorate_movable_resizable_modal(
+                    ModalKind::Workspace,
+                    div()
+                        .id("jinrai-ws-panel")
+                        .p_4()
+                        .gap_3()
+                        .flex()
+                        .flex_col()
+                        .rounded_lg()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    self.modal_drag_title_wrap(ModalKind::Workspace, cx)
+                                        .child(
+                                            Icon::new(IconName::Folder)
+                                                .small()
+                                                .text_color(theme.primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(format!(
+                                                    "Session Workspace — {}",
+                                                    self.active_session_name()
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("ws-modal-close")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Close (Esc)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.workspace.panel_open = false;
+                                            this.focus_after_overlay(window, cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
                     .child(
                         div()
                             .flex()
@@ -1279,6 +1489,23 @@ impl JinraiApp {
                             )
                             .when(self.workspace.dir.is_some(), |el| {
                                 el.child(
+                                    Button::new("ws-open-folder-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ExternalLink))
+                                        .tooltip("Open Workspace folder in system file manager")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(ref dir) = this.workspace.dir {
+                                                open_external_target(&dir.to_string_lossy());
+                                                this.status_text = SharedString::from(format!(
+                                                    "Opened {}",
+                                                    dir.display()
+                                                ));
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
                                     Button::new("ws-detach-btn")
                                         .ghost()
                                         .small()
@@ -1338,8 +1565,17 @@ impl JinraiApp {
                                 ),
                         )
                     })
-                    .child(file_rows)
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .when(ws_resized_h, |d| d.flex_1().min_h_0())
+                            .child(file_rows)
+                            .child(Scrollbar::vertical(&self.workspace.panel_scroll)),
+                    )
                     .test_support(),
+                    cx,
+                ),
             )
     }
 
@@ -1515,7 +1751,7 @@ impl JinraiApp {
             true,
             cx,
         );
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let global_on = self.config.providers.global_online;
         let online_amber: Hsla = rgb(0xf59e0b).into();
         let is_llm_tab = self.llm.providers_modal_tab == ProvidersModalTab::Llm;
@@ -1572,81 +1808,76 @@ impl JinraiApp {
                 }),
             )
             .child(
-                div()
-                    .id("jinrai-comfy-panel")
-                    .w(px(620.))
-                    .max_w(px(680.))
-                    .p_4()
-                    .gap_2p5()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::PlugZap)
-                                            .small()
-                                            .text_color(theme.primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child("Providers & Credentials"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .text_base()
-                                            .font_semibold()
-                                            .border_1()
-                                            .when(global_on, |el| {
-                                                el.bg(online_amber.opacity(0.18))
-                                                    .border_color(online_amber)
-                                                    .text_color(online_amber)
-                                            })
-                                            .when(!global_on, |el| {
-                                                el.bg(theme.secondary)
-                                                    .border_color(theme.border)
-                                                    .text_color(theme.muted_foreground)
-                                            })
-                                            .child(if global_on {
-                                                "Global: ONLINE"
-                                            } else {
-                                                "Global: Local Only"
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                Button::new("comfy-modal-close")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::X))
-                                    .tooltip("Save & Close (Esc)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_comfy_settings(true, cx);
-                                        this.focus_after_overlay(window, cx);
-                                    })),
-                            ),
-                    )
+                self.decorate_movable_resizable_modal(
+                    ModalKind::Providers,
+                    div()
+                        .id("jinrai-comfy-panel")
+                        .p_4()
+                        .gap_2p5()
+                        .flex()
+                        .flex_col()
+                        .rounded_lg()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    self.modal_drag_title_wrap(ModalKind::Providers, cx)
+                                        .child(
+                                            Icon::new(IconName::PlugZap)
+                                                .small()
+                                                .text_color(theme.primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .child("Providers & Credentials"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .text_base()
+                                                .font_semibold()
+                                                .border_1()
+                                                .when(global_on, |el| {
+                                                    el.bg(online_amber.opacity(0.18))
+                                                        .border_color(online_amber)
+                                                        .text_color(online_amber)
+                                                })
+                                                .when(!global_on, |el| {
+                                                    el.bg(theme.secondary)
+                                                        .border_color(theme.border)
+                                                        .text_color(theme.muted_foreground)
+                                                })
+                                                .child(if global_on {
+                                                    "Global: ONLINE"
+                                                } else {
+                                                    "Global: Local Only"
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("comfy-modal-close")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Save & Close (Esc)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_comfy_settings(true, cx);
+                                            this.focus_after_overlay(window, cx);
+                                        })),
+                                ),
+                        )
                     .child(
                         div()
                             .flex()
@@ -1665,6 +1896,7 @@ impl JinraiApp {
                                         this.llm.providers_modal_tab = ProvidersModalTab::Llm;
                                         let eid = this.llm.provider_edit_id.clone();
                                         this.load_provider_into_editor(&eid, window, cx);
+                                        this.start_provider_discovery(DiscoveryTargetKind::Llm, false, cx);
                                     }));
                                 if is_llm_tab { b.primary() } else { b.outline() }
                             })
@@ -1678,24 +1910,40 @@ impl JinraiApp {
                                         this.save_current_provider_edit(cx);
                                         this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
                                         this.reload_comfy_workflows(cx);
+                                        this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
                                     }));
                                 if !is_llm_tab { b.primary() } else { b.outline() }
                             }),
                     )
                     .when(is_llm_tab, |el| {
+                        let edited_prov_obj = self
+                            .config
+                            .providers
+                            .find_by_id(&self.llm.provider_edit_id)
+                            .cloned()
+                            .unwrap_or_else(|| self.active_llm_provider());
+                        let standard_cloud = is_standard_cloud_preset(&edited_prov_obj);
+                        let show_advanced = !standard_cloud || self.llm.provider_advanced_open;
+                        let setup_guide = provider_setup_guide(&edited_prov_obj);
+                        let live_key_val = self.llm.provider_key_input.read(cx).value().to_string();
+                        let key_mismatch =
+                            detect_api_key_provider_mismatch(&edited_prov_obj, &live_key_val);
+                        let llm_idx = self
+                            .config
+                            .providers
+                            .llm
+                            .iter()
+                            .position(|p| p.id == self.llm.provider_edit_id)
+                            .unwrap_or(0);
+                        let llm_count = self.config.providers.llm.len();
+                        let is_default_llm =
+                            self.config.providers.default_llm_id == self.llm.provider_edit_id;
+                        let _ = &secrets_hint;
                         el.child(
-                            div()
-                                .text_base()
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "Profiles in config.toml • API keys isolated in 0600 {secrets_hint} (supports env:VAR_NAME)"
-                                )),
-                        )
-                        .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
                                         .w(px(90.))
@@ -1704,145 +1952,403 @@ impl JinraiApp {
                                         .child("Provider"),
                                 )
                                 .child(div().flex_1().min_w_0().child(prov_profile_trigger))
-                                .child(div().w(px(170.)).child(prov_add_preset_trigger)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
                                 .child(
-                                    div()
-                                        .w(px(90.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Name"),
+                                    Button::new("provider-move-up-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .disabled(llm_idx == 0)
+                                        .icon(Icon::new(IconName::ChevronUp))
+                                        .tooltip("Move provider up in list")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_edited_llm_provider(-1, cx);
+                                        })),
                                 )
                                 .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.llm.provider_name_input)
-                                            .id("provider-name-input")
-                                            .aria_label("Provider display name")
-                                            .text_base(),
-                                    ),
+                                    Button::new("provider-move-down-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .disabled(llm_idx + 1 >= llm_count)
+                                        .icon(Icon::new(IconName::ChevronDown))
+                                        .tooltip("Move provider down in list")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_edited_llm_provider(1, cx);
+                                        })),
+                                )
+                                .child({
+                                    let btn = Button::new("provider-default-btn")
+                                        .xsmall()
+                                        .icon(Icon::new(if is_default_llm {
+                                            IconName::StarFill
+                                        } else {
+                                            IconName::Star
+                                        }))
+                                        .tooltip(if is_default_llm {
+                                            "Default LLM provider for new sessions"
+                                        } else {
+                                            "Set as default LLM provider for new sessions"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_edited_llm_as_default(cx);
+                                        }));
+                                    if is_default_llm { btn.primary() } else { btn.outline() }
+                                })
+                                .child(div().w(px(144.)).child(prov_add_preset_trigger))
+                                .child(
+                                    Button::new("provider-delete-btn")
+                                        .danger()
+                                        .large().h(px(28.)).px_2()
+                                        .icon(Icon::new(IconName::Flame))
+                                        .label("Delete")
+                                        .tooltip("Permanently delete this provider profile")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.request_delete_edited_provider(cx);
+                                        })),
                                 ),
                         )
                         .child(
                             div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(theme.secondary.opacity(0.65))
+                                .border_1()
+                                .border_color(theme.border.opacity(0.8))
                                 .flex()
                                 .items_center()
+                                .justify_between()
                                 .gap_2()
                                 .child(
                                     div()
-                                        .w(px(90.))
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Protocol"),
-                                )
-                                .child(div().flex_1().min_w_0().child(prov_protocol_trigger)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(90.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Base URL"),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.llm.provider_url_input)
-                                            .id("provider-url-input")
-                                            .aria_label("Provider Base URL")
-                                            .text_base(),
-                                    ),
+                                        .text_color(theme.foreground.opacity(0.9))
+                                        .child(setup_guide),
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .px_2()
                                         .py_0p5()
                                         .rounded_sm()
                                         .text_base()
-                                        .bg(theme.secondary)
+                                        .bg(theme.background)
                                         .text_color(if edited_is_local {
                                             theme.primary
                                         } else {
                                             online_amber
                                         })
                                         .child(if edited_is_local {
-                                            "Local/LAN"
+                                            "Local / LAN"
                                         } else {
-                                            "External"
+                                            "Cloud"
                                         }),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
+                        .when(
+                            matches!(edited_auth_kind, BrowserAuthKind::OpenRouterPkce),
+                            |el2| {
+                                el2.child(
                                     div()
-                                        .w(px(90.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("API Key"),
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(90.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Quick Sign-In"),
+                                        )
+                                        .child(
+                                            Button::new("provider-browser-signin-btn")
+                                                .primary()
+                                                .large().h(px(28.)).px_2()
+                                                .icon(Icon::new(if self.llm.provider_oauth_in_flight {
+                                                    IconName::X
+                                                } else {
+                                                    IconName::Globe
+                                                }))
+                                                .label(if self.llm.provider_oauth_in_flight {
+                                                    "Cancel Sign-In"
+                                                } else {
+                                                    "Sign in with OpenRouter"
+                                                })
+                                                .tooltip("Connect your OpenRouter account in one click via browser")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.start_provider_browser_auth(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("or paste an API key below"),
+                                        ),
                                 )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.llm.provider_key_input)
-                                            .id("provider-key-input")
-                                            .aria_label("Provider API Key or env:VAR_NAME")
-                                            .text_base(),
-                                    ),
-                                )
-                                .child(
-                                    Button::new("provider-key-reveal")
-                                        .outline()
-                                        .large().h(px(28.)).px_2()
-                                        .label(if self.llm.provider_key_revealed {
-                                            "Hide"
-                                        } else {
-                                            "Show"
-                                        })
-                                        .tooltip("Toggle API key visibility")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.llm.provider_key_revealed =
-                                                !this.llm.provider_key_revealed;
-                                            let masked = !this.llm.provider_key_revealed;
-                                            this.llm.provider_key_input.update(cx, |inp, cx| {
-                                                inp.set_masked(masked, window, cx);
-                                            });
-                                            cx.notify();
-                                        })),
-                                )
-                                .when(edited_console_url.is_some(), |row| {
-                                    row.child(
-                                        Button::new("provider-console-key-btn")
-                                            .ghost()
+                            },
+                        )
+                        .when(edited_prov_obj.protocol != LlmProtocol::Ollama, |el2| {
+                            el2.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(90.))
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child("API Key"),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.llm.provider_key_input)
+                                                .id("provider-key-input")
+                                                .aria_label("Provider API Key")
+                                                .text_base(),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("provider-key-paste-btn")
+                                            .outline()
                                             .large().h(px(28.)).px_2()
-                                            .icon(Icon::new(IconName::ExternalLink))
-                                            .label("Get Key")
-                                            .tooltip("Open this provider's API key console in your browser")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_provider_console_keys(cx);
+                                            .label("Paste")
+                                            .tooltip("Paste API key from clipboard (automatically trims extra spaces/quotes)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some(clip) = cx.read_from_clipboard()
+                                                    && let Some(txt) = clip.text()
+                                                {
+                                                    let clean = txt
+                                                        .trim()
+                                                        .trim_matches(['"', '\''])
+                                                        .to_string();
+                                                    this.llm.provider_key_input.update(cx, |inp, cx| {
+                                                        inp.set_value(clean, window, cx);
+                                                    });
+                                                    cx.notify();
+                                                }
                                             })),
                                     )
-                                }),
-                        )
-                        .when(
-                            matches!(
-                                edited_auth_kind,
-                                BrowserAuthKind::OpenRouterPkce | BrowserAuthKind::GoogleOAuth2Pkce
-                            ),
-                            |el2| {
-                                let is_google =
-                                    matches!(edited_auth_kind, BrowserAuthKind::GoogleOAuth2Pkce);
-                                el2.when(is_google, |el3| {
+                                    .child(
+                                        Button::new("provider-key-reveal")
+                                            .outline()
+                                            .large().h(px(28.)).px_2()
+                                            .label(if self.llm.provider_key_revealed {
+                                                "Hide"
+                                            } else {
+                                                "Show"
+                                            })
+                                            .tooltip("Toggle API key visibility")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.llm.provider_key_revealed =
+                                                    !this.llm.provider_key_revealed;
+                                                let masked = !this.llm.provider_key_revealed;
+                                                this.llm.provider_key_input.update(cx, |inp, cx| {
+                                                    inp.set_masked(masked, window, cx);
+                                                });
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(edited_console_url.is_some(), |row| {
+                                        row.child(
+                                            Button::new("provider-console-key-btn")
+                                                .outline()
+                                                .large().h(px(28.)).px_2()
+                                                .icon(Icon::new(IconName::ExternalLink))
+                                                .label("Get Key")
+                                                .tooltip("Open this provider's API key page in your browser")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_provider_console_keys(cx);
+                                                })),
+                                        )
+                                    }),
+                            )
+                        })
+                        .when_some(key_mismatch, |el2, (target_id, target_name)| {
+                            let move_key = live_key_val.clone();
+                            el2.child(
+                                div()
+                                    .id("provider-key-mismatch-banner")
+                                    .test_support()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded_md()
+                                    .bg(online_amber.opacity(0.14))
+                                    .border_1()
+                                    .border_color(online_amber.opacity(0.6))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(theme.foreground)
+                                            .child(format!(
+                                                "That key looks like {target_name} rather than {}.",
+                                                edited_prov_obj.name
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("provider-key-mismatch-switch")
+                                            .primary()
+                                            .large().h(px(28.)).px_2()
+                                            .label(format!("Move to {target_name}"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.switch_provider_to_suggested_preset(
+                                                    target_id,
+                                                    move_key.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when(standard_cloud, |el2| {
+                            el2.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .id("provider-advanced-toggle")
+                                            .test_support()
+                                            .cursor_pointer()
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .hover(|s| s.text_color(theme.foreground))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.llm.provider_advanced_open =
+                                                        !this.llm.provider_advanced_open;
+                                                    cx.notify();
+                                                    cx.stop_propagation();
+                                                }),
+                                            )
+                                            .child(if show_advanced {
+                                                "▾ Advanced settings (Name, Endpoint, OAuth)"
+                                            } else {
+                                                "▸ Advanced settings (Name, Endpoint, OAuth)"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Keys stay private on this device"),
+                                    ),
+                            )
+                        })
+                        .when(show_advanced, |el2| {
+                            el2.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(90.))
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Name"),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.llm.provider_name_input)
+                                                .id("provider-name-input")
+                                                .aria_label("Provider display name")
+                                                .text_base(),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(90.))
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Protocol"),
+                                    )
+                                    .child(div().flex_1().min_w_0().child(prov_protocol_trigger)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(90.))
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Base URL"),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.llm.provider_url_input)
+                                                .id("provider-url-input")
+                                                .aria_label("Provider Base URL")
+                                                .text_base(),
+                                        ),
+                                    )
+                                    .when(edited_is_local, |row| {
+                                        let subnet_prefix = self
+                                            .llm
+                                            .local_subnet
+                                            .as_ref()
+                                            .map(|s| s.prefix.clone());
+                                        row.child(
+                                            Button::new("provider-host-local-btn")
+                                                .outline()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .label("localhost")
+                                                .tooltip("Set host to 127.0.0.1 while keeping port & path")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.apply_host_to_edited_llm_url(
+                                                        "127.0.0.1",
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .when_some(subnet_prefix, |r, prefix| {
+                                            let lbl = format!("LAN ({prefix}…)");
+                                            r.child(
+                                                Button::new("provider-host-lan-btn")
+                                                    .outline()
+                                                    .large()
+                                                    .h(px(28.))
+                                                    .px_2()
+                                                    .label(lbl)
+                                                    .tooltip(format!(
+                                                        "Prefill your local LAN subnet ({prefix}) while keeping port & path"
+                                                    ))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.apply_host_to_edited_llm_url(
+                                                                &prefix,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        })
+                                    }),
+                            )
+                            .when(
+                                matches!(edited_auth_kind, BrowserAuthKind::GoogleOAuth2Pkce),
+                                |el3| {
                                     el3.child(
                                         div()
                                             .flex()
@@ -1889,89 +2395,202 @@ impl JinraiApp {
                                                 ),
                                             ),
                                     )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(90.))
+                                                    .text_base()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("Browser Auth"),
+                                            )
+                                            .child(
+                                                Button::new("provider-browser-signin-btn")
+                                                    .outline()
+                                                    .large().h(px(28.)).px_2()
+                                                    .icon(Icon::new(if self.llm.provider_oauth_in_flight {
+                                                        IconName::X
+                                                    } else {
+                                                        IconName::Globe
+                                                    }))
+                                                    .label(if self.llm.provider_oauth_in_flight {
+                                                        "Cancel Sign-In"
+                                                    } else if edited_oauth_connected {
+                                                        "Re-authenticate"
+                                                    } else {
+                                                        "Sign in with Google"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.start_provider_browser_auth(cx);
+                                                    })),
+                                            )
+                                            .when(edited_oauth_connected, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.primary)
+                                                        .child("Connected ✓"),
+                                                )
+                                                .child(
+                                                    Button::new("provider-oauth-signout-btn")
+                                                        .ghost()
+                                                        .large().h(px(28.)).px_2()
+                                                        .label("Sign Out")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.sign_out_provider_oauth(cx);
+                                                        })),
+                                                )
+                                            }),
+                                    )
+                                },
+                            )
+                        })
+                        .when_some(self.llm.provider_preflight.clone(), |el2, report| {
+                            let billing_url = report.billing_url;
+                            let console_url = report.console_url;
+                            let install_hint = report.local_install_hint;
+                            let any_failed = report.steps.iter().any(|s| s.ok == Some(false));
+                            let mut card = div()
+                                .id("provider-preflight-card")
+                                .test_support()
+                                .p_2()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(if any_failed {
+                                    theme.danger.opacity(0.55)
+                                } else {
+                                    theme.primary.opacity(0.55)
                                 })
-                                .child(
+                                .flex()
+                                .flex_col()
+                                .gap_1();
+                            for step in report.steps {
+                                let (glyph, col) = match step.ok {
+                                    Some(true) => ("✓", theme.success),
+                                    Some(false) => ("✕", theme.danger),
+                                    None => ("○", theme.muted_foreground),
+                                };
+                                card = card.child(
                                     div()
                                         .flex()
-                                        .items_center()
+                                        .items_start()
                                         .gap_2()
                                         .child(
                                             div()
-                                                .w(px(90.))
+                                                .w(px(14.))
+                                                .flex_shrink_0()
+                                                .font_semibold()
                                                 .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Browser Auth"),
+                                                .text_color(col)
+                                                .child(glyph),
                                         )
                                         .child(
-                                            Button::new("provider-browser-signin-btn")
+                                            div()
+                                                .w(px(160.))
+                                                .flex_shrink_0()
+                                                .font_semibold()
+                                                .text_base()
+                                                .text_color(theme.foreground)
+                                                .child(step.label),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_base()
+                                                .text_color(if step.ok == Some(false) {
+                                                    theme.foreground
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
+                                                .child(step.detail),
+                                        ),
+                                );
+                            }
+                            if report.needs_online_unlock
+                                || (any_failed && (console_url.is_some() || billing_url.is_some() || install_hint.is_some()))
+                            {
+                                let mut actions = div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .pt_1();
+                                if report.needs_online_unlock {
+                                    actions = actions.child(
+                                        Button::new("provider-unlock-and-test-btn")
+                                            .primary()
+                                            .large().h(px(28.)).px_2()
+                                            .icon(Icon::new(IconName::Globe))
+                                            .label("Unlock Global Online & Test")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.unlock_online_and_test_provider(cx);
+                                            })),
+                                    );
+                                } else {
+                                    if let Some(url) = console_url {
+                                        actions = actions.child(
+                                            Button::new("provider-preflight-keys-btn")
                                                 .outline()
                                                 .large().h(px(28.)).px_2()
-                                                .icon(Icon::new(if self.llm.provider_oauth_in_flight {
-                                                    IconName::X
-                                                } else {
-                                                    IconName::Globe
-                                                }))
-                                                .label(if self.llm.provider_oauth_in_flight {
-                                                    "Cancel Sign-In"
-                                                } else if is_google && edited_oauth_connected {
-                                                    "Re-authenticate"
-                                                } else {
-                                                    "Sign in with Browser"
-                                                })
-                                                .tooltip(if is_google {
-                                                    "Google OAuth 2.0 Desktop PKCE (127.0.0.1 callback; stores refresh token in 0600 secrets.toml)"
-                                                } else {
-                                                    "OpenRouter OAuth PKCE (127.0.0.1 callback; saves sk-or-v1 key straight to 0600 secrets.toml)"
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.start_provider_browser_auth(cx);
+                                                .icon(Icon::new(IconName::ExternalLink))
+                                                .label("Open API Keys")
+                                                .on_click(cx.listener(move |_, _, _, _| {
+                                                    open_external_target(url);
                                                 })),
-                                        )
-                                        .when(is_google && edited_oauth_connected, |row| {
-                                            row.child(
-                                                div()
-                                                    .text_base()
-                                                    .font_semibold()
-                                                    .text_color(theme.primary)
-                                                    .child("OAuth Connected ✓"),
-                                            )
-                                            .child(
-                                                Button::new("provider-oauth-signout-btn")
-                                                    .ghost()
-                                                    .large().h(px(28.)).px_2()
-                                                    .label("Sign Out")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.sign_out_provider_oauth(cx);
-                                                    })),
-                                            )
-                                        })
-                                        .when(!(is_google && edited_oauth_connected), |row| {
-                                            row.child(
-                                                div()
-                                                    .text_base()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(if is_google {
-                                                        "OAuth 2.0 PKCE (optional — or use AI Studio key)"
-                                                    } else {
-                                                        "Zero-config PKCE → saves key to 0600 secrets.toml"
-                                                    }),
-                                            )
-                                        }),
+                                        );
+                                    }
+                                    if let Some(url) = billing_url {
+                                        actions = actions.child(
+                                            Button::new("provider-preflight-billing-btn")
+                                                .outline()
+                                                .large().h(px(28.)).px_2()
+                                                .icon(Icon::new(IconName::ExternalLink))
+                                                .label("Open Billing")
+                                                .on_click(cx.listener(move |_, _, _, _| {
+                                                    open_external_target(url);
+                                                })),
+                                        );
+                                    }
+                                    if let Some(url) = install_hint {
+                                        actions = actions.child(
+                                            Button::new("provider-preflight-ollama-btn")
+                                                .outline()
+                                                .large().h(px(28.)).px_2()
+                                                .icon(Icon::new(IconName::ExternalLink))
+                                                .label("Download Ollama")
+                                                .on_click(cx.listener(move |_, _, _, _| {
+                                                    open_external_target(url);
+                                                })),
+                                        );
+                                    }
+                                }
+                                card = card.child(actions);
+                            }
+                            el2.child(card)
+                        })
+                        .when(
+                            self.llm.provider_preflight.is_none()
+                                && !self.llm.provider_test_status.is_empty(),
+                            |el2| {
+                                el2.child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme.secondary)
+                                        .text_base()
+                                        .text_color(theme.foreground)
+                                        .child(self.llm.provider_test_status.clone()),
                                 )
                             },
                         )
-                        .when(!self.llm.provider_test_status.is_empty(), |el2| {
-                            el2.child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(theme.secondary)
-                                    .text_base()
-                                    .text_color(theme.foreground)
-                                    .child(self.llm.provider_test_status.clone()),
-                            )
-                        })
+                        .child(self.render_provider_discovery_card(DiscoveryTargetKind::Llm, cx))
                         .child(
                             div()
                                 .flex()
@@ -2005,34 +2624,6 @@ impl JinraiApp {
                                                     let eid = this.llm.provider_edit_id.clone();
                                                     this.switch_active_session_provider(&eid, cx);
                                                 })),
-                                        )
-                                        .child(
-                                            Button::new("provider-default-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .label("Set Default")
-                                                .tooltip("Save and make this the default LLM provider for new sessions")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.save_current_provider_edit(cx);
-                                                    this.config.providers.default_llm_id =
-                                                        this.llm.provider_edit_id.clone();
-                                                    this.persist_config();
-                                                    this.status_text = SharedString::from(format!(
-                                                        "Default LLM provider: {}",
-                                                        this.llm.provider_edit_id
-                                                    ));
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("provider-delete-btn")
-                                                .outline()
-                                                .xsmall()
-                                                .icon(Icon::new(IconName::Flame))
-                                                .tooltip("Permanently delete this provider profile")
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.delete_edited_provider(window, cx);
-                                                })),
                                         ),
                                 )
                                 .child(
@@ -2049,6 +2640,21 @@ impl JinraiApp {
                         )
                     })
                     .when(!is_llm_tab, |el| {
+                        let comfy_idx = self
+                            .config
+                            .providers
+                            .comfy
+                            .iter()
+                            .position(|p| p.id == self.comfy.edit_id)
+                            .unwrap_or(0);
+                        let comfy_count = self.config.providers.comfy.len();
+                        let is_default_comfy =
+                            self.config.providers.default_comfy_id == self.comfy.edit_id;
+                        let comfy_subnet_prefix = self
+                            .llm
+                            .local_subnet
+                            .as_ref()
+                            .map(|s| s.prefix.clone());
                         el.child(
                             div()
                                 .text_base()
@@ -2059,7 +2665,7 @@ impl JinraiApp {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
                                         .w(px(100.))
@@ -2068,15 +2674,56 @@ impl JinraiApp {
                                         .child("Server"),
                                 )
                                 .child(div().flex_1().min_w_0().child(comfy_profile_trigger))
-                                .child(div().w(px(160.)).child(comfy_add_preset_trigger))
                                 .child(
-                                    Button::new("comfy-delete-btn")
+                                    Button::new("comfy-move-up-btn")
                                         .outline()
                                         .xsmall()
+                                        .disabled(comfy_idx == 0)
+                                        .icon(Icon::new(IconName::ChevronUp))
+                                        .tooltip("Move ComfyUI server up in list")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_edited_comfy_provider(-1, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("comfy-move-down-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .disabled(comfy_idx + 1 >= comfy_count)
+                                        .icon(Icon::new(IconName::ChevronDown))
+                                        .tooltip("Move ComfyUI server down in list")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_edited_comfy_provider(1, cx);
+                                        })),
+                                )
+                                .child({
+                                    let btn = Button::new("comfy-default-btn")
+                                        .xsmall()
+                                        .icon(Icon::new(if is_default_comfy {
+                                            IconName::StarFill
+                                        } else {
+                                            IconName::Star
+                                        }))
+                                        .tooltip(if is_default_comfy {
+                                            "Default ComfyUI server for new sessions"
+                                        } else {
+                                            "Set as default ComfyUI server for new sessions"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_edited_comfy_as_default(cx);
+                                        }));
+                                    if is_default_comfy { btn.primary() } else { btn.outline() }
+                                })
+                                .child(div().w(px(144.)).child(comfy_add_preset_trigger))
+                                .child(
+                                    Button::new("comfy-delete-btn")
+                                        .danger()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Flame))
+                                        .label("Delete")
                                         .tooltip("Permanently delete this ComfyUI server preset")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.delete_edited_comfy_profile(window, cx);
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.request_delete_edited_comfy_profile(cx);
                                         })),
                                 ),
                         )
@@ -2152,6 +2799,55 @@ impl JinraiApp {
                                         })),
                                 ),
                         )
+                        .when(comfy_url_is_local, |el2| {
+                            el2.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .pl(px(108.))
+                                    .child(
+                                        Button::new("comfy-host-local-btn")
+                                            .outline()
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .label("localhost")
+                                            .tooltip("Set host to 127.0.0.1 while keeping port")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.apply_host_to_edited_comfy_url(
+                                                    "127.0.0.1",
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .when_some(comfy_subnet_prefix.clone(), |row, prefix| {
+                                        let lbl = format!("LAN ({prefix}…)");
+                                        row.child(
+                                            Button::new("comfy-host-lan-btn")
+                                                .outline()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .label(lbl)
+                                                .tooltip(format!(
+                                                    "Prefill your local LAN subnet ({prefix}) while keeping port"
+                                                ))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.apply_host_to_edited_comfy_url(
+                                                            &prefix,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    }),
+                            )
+                        })
+                        .child(self.render_provider_discovery_card(DiscoveryTargetKind::ComfyUi, cx))
                         .child(
                             div()
                                 .flex()
@@ -2307,11 +3003,40 @@ impl JinraiApp {
                                         ),
                                 )
                                 .child(
+                                    Button::new("comfy-wf-import-btn")
+                                        .outline()
+                                        .large().h(px(28.)).px_2()
+                                        .icon(Icon::new(IconName::FilePlus))
+                                        .label("Import…")
+                                        .tooltip("Import one or more ComfyUI API workflow .json files")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.import_comfy_workflow_json(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("comfy-wf-open-folder-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ExternalLink))
+                                        .tooltip("Open ComfyUI workflows folder in system file manager")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Ok(dir) = default_comfy_workflows_dir() {
+                                                let _ = std::fs::create_dir_all(&dir);
+                                                open_external_target(&dir.to_string_lossy());
+                                                this.status_text = SharedString::from(format!(
+                                                    "Opened {}",
+                                                    dir.display()
+                                                ));
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
                                     Button::new("comfy-wf-reload")
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::RefreshCw))
-                                        .tooltip("Reload workflows from ~/.config/jinrai/comfy-workflows")
+                                        .tooltip("Reload ComfyUI workflows")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.reload_comfy_workflows(cx);
                                         })),
@@ -2359,6 +3084,23 @@ impl JinraiApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.browse_comfy_output_dir(window, cx);
                                         })),
+                                )
+                                .child(
+                                    Button::new("comfy-out-open-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ExternalLink))
+                                        .tooltip("Open ComfyUI renders folder in system file manager")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let dir = expand_tilde_path(&this.config.comfyui.output_dir);
+                                            let _ = std::fs::create_dir_all(&dir);
+                                            open_external_target(&dir.to_string_lossy());
+                                            this.status_text = SharedString::from(format!(
+                                                "Opened {}",
+                                                dir.display()
+                                            ));
+                                            cx.notify();
+                                        })),
                                 ),
                         )
                         .child(
@@ -2382,97 +3124,585 @@ impl JinraiApp {
                         )
                     })
                     .test_support(),
+                    cx,
+                ),
             )
     }
 
+    fn render_provider_discovery_card(
+        &self,
+        kind: DiscoveryTargetKind,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let id_prefix = match kind {
+            DiscoveryTargetKind::Llm => "provider",
+            DiscoveryTargetKind::ComfyUi => "comfy",
+        };
+        let subnet_label = self
+            .llm
+            .local_subnet
+            .as_ref()
+            .map(|s| format!("Subnet: {}", s.cidr))
+            .unwrap_or_else(|| "Localhost only".to_string());
+        let has_lan = self.llm.local_subnet.is_some();
+        let busy = self.llm.discovery_busy && self.llm.discovery_kind == kind;
+        let status = if self.llm.discovery_kind == kind {
+            self.llm.discovery_status.clone()
+        } else {
+            SharedString::default()
+        };
+        let results: Vec<DiscoveredServer> = if self.llm.discovery_kind == kind {
+            self.llm.discovery_results.clone()
+        } else {
+            Vec::new()
+        };
 
-    /// Clean floating Skills Manager Modal (Alt+K): auto-enabled bundled skills + checkable user skills.
+        let is_already_configured = |url: &str| -> bool {
+            let norm = url.trim().trim_end_matches('/');
+            match kind {
+                DiscoveryTargetKind::Llm => self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .any(|p| p.base_url.trim().trim_end_matches('/') == norm),
+                DiscoveryTargetKind::ComfyUi => self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .any(|p| p.url.trim().trim_end_matches('/') == norm),
+            }
+        };
+
+        let mut card = div()
+            .id(SharedString::from(format!("{id_prefix}-discovery-card")))
+            .test_support()
+            .p_2()
+            .rounded_md()
+            .bg(theme.secondary.opacity(0.45))
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Compass)
+                                    .small()
+                                    .text_color(theme.primary),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child("Local & LAN Discovery"),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .h(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child(subnet_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(busy, |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!(
+                                        "{id_prefix}-scan-stop-btn"
+                                    )))
+                                    .danger()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .icon(Icon::new(IconName::Square))
+                                    .label("Stop")
+                                    .tooltip("Stop active local/LAN server scan")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stop_provider_discovery(cx);
+                                    })),
+                                )
+                            })
+                            .when(!busy, |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!(
+                                        "{id_prefix}-scan-local-btn"
+                                    )))
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .label("Check Local")
+                                    .tooltip("Probe localhost default ports (<150 ms, offline)")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.start_provider_discovery(kind, false, cx);
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "{id_prefix}-scan-lan-btn"
+                                    )))
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .disabled(!has_lan)
+                                    .icon(Icon::new(IconName::Compass))
+                                    .label("Scan LAN")
+                                    .tooltip("Scan your local /24 LAN subnet for running servers (100% offline)")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.start_provider_discovery(kind, true, cx);
+                                    })),
+                                )
+                            }),
+                    ),
+            );
+
+        if !status.is_empty() {
+            card = card.child(
+                div()
+                    .text_base()
+                    .text_color(theme.muted_foreground)
+                    .child(status),
+            );
+        }
+
+        if !results.is_empty() {
+            let mut list = div()
+                .id(SharedString::from(format!("{id_prefix}-disc-list")))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_h(px(148.))
+                .overflow_y_scroll()
+                .track_scroll(&self.llm.discovery_scroll)
+                .pr_3();
+            for (idx, srv) in results.into_iter().enumerate() {
+                let saved = is_already_configured(&srv.base_url);
+                let srv_for_use = srv.clone();
+                let srv_for_add = srv.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-disc-row-{idx}")))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border.opacity(0.8))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .h(px(22.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded_full()
+                                        .bg(theme.primary.opacity(0.14))
+                                        .border_1()
+                                        .border_color(theme.primary.opacity(0.4))
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.primary)
+                                        .child(srv.server_kind.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_medium()
+                                        .text_color(theme.foreground)
+                                        .child(srv.base_url.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("· {}", srv.detail)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .when(saved, |row| {
+                                    row.child(
+                                        div()
+                                            .px_2()
+                                            .h(px(22.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_full()
+                                            .bg(theme.secondary)
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child("✓ Saved"),
+                                    )
+                                })
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "{id_prefix}-disc-use-{idx}"
+                                    )))
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .label("Use URL")
+                                    .tooltip("Apply this server's URL & protocol to the currently selected profile")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.apply_discovered_server(
+                                            srv_for_use.clone(),
+                                            false,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                                )
+                                .when(!saved, |row| {
+                                    row.child(
+                                        Button::new(SharedString::from(format!(
+                                            "{id_prefix}-disc-add-{idx}"
+                                        )))
+                                        .primary()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .icon(Icon::new(IconName::Plus))
+                                        .label("Add")
+                                        .tooltip("Add this discovered server as a new profile and test connection")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.apply_discovered_server(
+                                                srv_for_add.clone(),
+                                                true,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                }),
+                        ),
+                );
+            }
+            card = card.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.llm.discovery_scroll)),
+            );
+        }
+
+        card
+    }
+
+
+    /// Clean floating Skills Manager Modal (Alt+K): compact auto-skill strip + searchable full-width bordered checkbox list.
     pub(crate) fn render_skills_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let auto_skills = auto_feature_skills(
             self.llm.online_enabled,
             self.comfy.diffusion_enabled,
             self.workspace.dir.is_some(),
         );
 
-        let mut auto_list = div().flex().flex_col().gap_1();
-        if auto_skills.is_empty() {
-            auto_list = auto_list.child(
+        let filter_raw = self.overlays.skills_filter_input.read(cx).value().to_string();
+        let filter_q = filter_raw.trim().to_ascii_lowercase();
+
+        let active_manual_skills: Vec<(usize, &SkillEntry)> = self
+            .overlays
+            .discovered_skills
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                let p = s.path.to_string_lossy();
+                self.overlays.manual_skills.iter().any(|m| m.as_str() == p.as_ref())
+            })
+            .collect();
+        let selected_count = active_manual_skills.len();
+        let selected_tokens: usize = active_manual_skills.iter().map(|(_, s)| s.est_tokens).sum();
+        let auto_tokens: usize = auto_skills.iter().map(|s| s.est_tokens).sum();
+        let total_active_count = auto_skills.len() + selected_count;
+        let total_active_tokens = auto_tokens + selected_tokens;
+
+        // Compact horizontal Active pill strip (auto-bundled + checked user skills)
+        let mut auto_strip = div()
+            .id("skills-active-strip")
+            .test_support()
+            .px_2p5()
+            .py_1p5()
+            .rounded_md()
+            .bg(theme.secondary.opacity(0.45))
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child("Active:"),
+            );
+        if auto_skills.is_empty() && active_manual_skills.is_empty() {
+            auto_strip = auto_strip.child(
                 div()
                     .text_base()
                     .text_color(theme.muted_foreground)
-                    .child("None auto-active (enable Workspace, Diffusion, or Online toggles to auto-attach bundled skills)."),
+                    .child("None (check skills below or enable Diffusion, Workspace, or Search)"),
             );
         } else {
             for s in &auto_skills {
                 let feat = s.auto_feature.as_deref().unwrap_or("Auto");
-                auto_list = auto_list.child(
+                auto_strip = auto_strip.child(
                     div()
                         .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme.secondary)
+                        .h(px(24.))
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap_1()
+                        .rounded_full()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_base()
                         .child(
                             div()
-                                .text_base()
                                 .font_medium()
                                 .text_color(theme.foreground)
-                                .child(format!(
-                                    "{} (~{} tk)",
-                                    s.name,
-                                    format_compact_tokens(s.est_tokens)
-                                )),
+                                .child(format!("Auto · {feat}")),
                         )
                         .child(
                             div()
-                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("~{} tk", format_compact_tokens(s.est_tokens))),
+                        ),
+                );
+            }
+            for (orig_idx, skill) in &active_manual_skills {
+                let path_for_remove = skill.path.to_string_lossy().to_string();
+                auto_strip = auto_strip.child(
+                    div()
+                        .id(SharedString::from(format!("skill-active-pill-{orig_idx}")))
+                        .test_support()
+                        .px_2()
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .rounded_full()
+                        .bg(theme.primary.opacity(0.14))
+                        .border_1()
+                        .border_color(theme.primary.opacity(0.5))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.primary.opacity(0.24)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_manual_skill(path_for_remove.clone(), cx);
+                        }))
+                        .text_base()
+                        .child(
+                            div()
+                                .font_medium()
                                 .text_color(theme.primary)
-                                .child(format!("Auto • {feat}")),
+                                .child(skill.name.clone()),
+                        )
+                        .child(
+                            Icon::new(IconName::X)
+                                .xsmall()
+                                .text_color(theme.primary),
                         ),
                 );
             }
         }
 
+        // Filtered full-width structured bordered checkbox list (active/checked skills pinned to top)
+        let mut filtered_skills: Vec<(usize, &SkillEntry)> = self
+            .overlays
+            .discovered_skills
+            .iter()
+            .enumerate()
+            .filter(|(_, skill)| {
+                if filter_q.is_empty() {
+                    return true;
+                }
+                skill.name.to_ascii_lowercase().contains(&filter_q)
+                    || skill.description.to_ascii_lowercase().contains(&filter_q)
+            })
+            .collect();
+        filtered_skills.sort_by_key(|(orig_idx, skill)| {
+            let p = skill.path.to_string_lossy();
+            let is_on = self
+                .overlays
+                .manual_skills
+                .iter()
+                .any(|m| m.as_str() == p.as_ref());
+            (!is_on, *orig_idx)
+        });
+
+        let skills_resized_h = self.modal_rect(ModalKind::Skills).height.is_some();
         let mut user_list = div()
             .id("skills-modal-users")
+            .w_full()
             .flex()
             .flex_col()
-            .gap_1()
-            .max_h(px(240.))
-            .overflow_y_scroll();
+            .when(skills_resized_h, |d| d.size_full())
+            .when(!skills_resized_h, |d| d.max_h(px(340.)))
+            .overflow_y_scroll()
+            .track_scroll(&self.overlays.skills_scroll)
+            .pr_2p5();
+
         if self.overlays.discovered_skills.is_empty() {
             user_list = user_list.child(
                 div()
+                    .p_3()
                     .text_base()
                     .text_color(theme.muted_foreground)
-                    .child("Drop SKILL.md files into ~/.config/jinrai/skills/ or ~/.agents/skills/ to attach per session."),
+                    .child("No user skills found yet. Drop SKILL.md folders into ~/.config/jinrai/skills/ or ~/.agents/skills/ and reopen."),
+            );
+        } else if filtered_skills.is_empty() {
+            user_list = user_list.child(
+                div()
+                    .p_3()
+                    .text_base()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("No skills matching '{filter_raw}'.")),
             );
         } else {
-            for (idx, skill) in self.overlays.discovered_skills.iter().take(24).enumerate() {
+            let total_rows = filtered_skills.len();
+            for (row_pos, (orig_idx, skill)) in filtered_skills.into_iter().enumerate() {
                 let path_str = skill.path.to_string_lossy().to_string();
                 let is_on = self.overlays.manual_skills.iter().any(|p| p == &path_str);
                 let path_for_click = path_str.clone();
-                let btn = Button::new(SharedString::from(format!("skill-toggle-{idx}")))
-                    .large().h(px(28.)).px_2()
+                let desc = skill.description.trim().to_string();
+                let is_last = row_pos + 1 == total_rows;
+
+                let mut row = div()
+                    .id(SharedString::from(format!("skill-toggle-{orig_idx}")))
+                    .test_support()
                     .w_full()
-                    .icon(Icon::new(if is_on {
-                        IconName::Check
-                    } else {
-                        IconName::Plus
-                    }))
-                    .label(format!(
-                        "{} (~{} tk)",
-                        skill.name,
-                        format_compact_tokens(skill.est_tokens)
-                    ))
-                    .tooltip(skill.description.clone())
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .cursor_pointer()
+                    .when(!is_last, |r| {
+                        r.border_b_1().border_color(theme.border.opacity(0.6))
+                    })
+                    .when(is_on, |r| r.bg(theme.primary.opacity(0.08)))
+                    .hover(|s| s.bg(theme.secondary.opacity(0.55)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_manual_skill(path_for_click.clone(), cx);
-                    }));
-                user_list = user_list.child(if is_on { btn.primary() } else { btn.ghost() });
+                    }))
+                    .child(
+                        // Crisp bordered checkbox
+                        div()
+                            .w(px(18.))
+                            .h(px(18.))
+                            .flex_shrink_0()
+                            .rounded_sm()
+                            .border_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(is_on, |b| {
+                                b.bg(theme.primary)
+                                    .border_color(theme.primary)
+                                    .child(
+                                        Icon::new(IconName::Check)
+                                            .xsmall()
+                                            .text_color(theme.primary_foreground),
+                                    )
+                            })
+                            .when(!is_on, |b| {
+                                b.bg(theme.background)
+                                    .border_color(theme.muted_foreground.opacity(0.6))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .truncate()
+                                    .child(skill.name.clone()),
+                            )
+                            .when(!desc.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .truncate()
+                                        .child(desc),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("~{} tk", format_compact_tokens(skill.est_tokens))),
+                    );
+                if is_on {
+                    row = row.border_l_2().border_color(theme.primary);
+                }
+                user_list = user_list.child(row);
             }
         }
 
@@ -2495,47 +3725,64 @@ impl JinraiApp {
                 }),
             )
             .child(
-                div()
-                    .id("jinrai-skills-panel")
-                    .w(px(540.))
-                    .max_w(px(620.))
-                    .p_4()
-                    .gap_3()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::Puzzle)
-                                            .small()
-                                            .text_color(theme.primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child(format!(
-                                                "Session Skills — {}",
-                                                self.active_session_name()
-                                            )),
-                                    ),
+                self.decorate_movable_resizable_modal(
+                    ModalKind::Skills,
+                    div()
+                        .id("jinrai-skills-panel")
+                        .p_4()
+                        .gap_3()
+                        .flex()
+                        .flex_col()
+                        .rounded_lg()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    self.modal_drag_title_wrap(ModalKind::Skills, cx)
+                                        .child(
+                                            Icon::new(IconName::Puzzle)
+                                                .small()
+                                                .text_color(theme.primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(format!(
+                                                    "Session Skills — {}",
+                                                    self.active_session_name()
+                                                )),
+                                        )
+                                    .when(total_active_count > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_2()
+                                                .h(px(22.))
+                                                .flex()
+                                                .items_center()
+                                                .rounded_full()
+                                                .bg(theme.primary.opacity(0.14))
+                                                .border_1()
+                                                .border_color(theme.primary.opacity(0.4))
+                                                .text_base()
+                                                .font_medium()
+                                                .text_color(theme.primary)
+                                                .child(format!(
+                                                    "{total_active_count} active · ~{} tk",
+                                                    format_compact_tokens(total_active_tokens)
+                                                )),
+                                        )
+                                    }),
                             )
                             .child(
                                 Button::new("skills-modal-close")
@@ -2550,23 +3797,73 @@ impl JinraiApp {
                                     })),
                             ),
                     )
+                    .child(auto_strip)
                     .child(
                         div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child("Auto-Enabled Bundled Skills"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.overlays.skills_filter_input)
+                                        .id("skills-filter-input")
+                                        .aria_label("Filter skills")
+                                        .text_base(),
+                                ),
+                            )
+                            .when(!self.overlays.manual_skills.is_empty(), |row| {
+                                row.child(
+                                    Button::new("skills-clear-btn")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Clear")
+                                        .tooltip("Uncheck all manual skills for this session")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_manual_skills(cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("skills-open-folder-btn")
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .icon(Icon::new(IconName::FolderOpen))
+                                    .label("Folder")
+                                    .tooltip("Open user skills folder (~/.config/jinrai/skills)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Ok(cfg_dir) = JinraiConfig::default_config_dir() {
+                                            let dir = cfg_dir.join("skills");
+                                            let _ = std::fs::create_dir_all(&dir);
+                                            open_external_target(&dir.to_string_lossy());
+                                            this.status_text = SharedString::from(format!(
+                                                "Opened skills folder: {}",
+                                                dir.display()
+                                            ));
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
                     )
-                    .child(auto_list)
                     .child(
                         div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child("User Skills (~/.config/jinrai/skills & ~/.agents/skills)"),
+                            .relative()
+                            .w_full()
+                            .when(skills_resized_h, |d| d.flex_1().min_h_0())
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .overflow_hidden()
+                            .child(user_list)
+                            .child(Scrollbar::vertical(&self.overlays.skills_scroll)),
                     )
-                    .child(user_list)
                     .test_support(),
+                    cx,
+                ),
             )
     }
 
@@ -2626,33 +3923,28 @@ impl JinraiApp {
                 }),
             )
             .child(
-                div()
-                    .id("jinrai-font-panel")
-                    .w(px(620.))
-                    .max_w(px(680.))
-                    .p_4()
-                    .gap_3()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
+                self.decorate_movable_resizable_modal(
+                    ModalKind::Fonts,
+                    div()
+                        .id("jinrai-font-panel")
+                        .p_4()
+                        .gap_3()
+                        .flex()
+                        .flex_col()
+                        .rounded_lg()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    self.modal_drag_title_wrap(ModalKind::Fonts, cx)
+                                        .child(
                                         Icon::new(IconName::ALargeSmall)
                                             .small()
                                             .text_color(theme.primary),
@@ -2975,6 +4267,8 @@ impl JinraiApp {
                             ),
                     )
                     .test_support(),
+                    cx,
+                ),
             )
     }
 
@@ -3478,6 +4772,8 @@ impl JinraiApp {
                 list.into_any_element()
             }
         } else if kind == HelpModalKind::Guides {
+            let success_col = cx.theme().success;
+            let primary_fg = cx.theme().primary_foreground;
             let render_playbook_card = |pb: &'static Playbook, cx: &mut Context<Self>| {
                 let mut steps_col = div().flex().flex_col().gap_1();
                 for (si, step) in pb.steps.iter().enumerate() {
@@ -3519,7 +4815,7 @@ impl JinraiApp {
                             .text_base()
                             .font_family(mono_font.clone())
                             .text_color(fg)
-                            .child(sc),
+                            .child(crate::keybindings::format_platform_combo(sc)),
                     );
                 }
                 for &cmd in pb.commands {
@@ -3592,6 +4888,22 @@ impl JinraiApp {
                     );
                 }
 
+                let (stage_fg, stage_bg, stage_bd) = match pb.stage {
+                    GuideStage::Beginner => (
+                        success_col,
+                        success_col.opacity(0.14),
+                        success_col.opacity(0.45),
+                    ),
+                    GuideStage::Intermediate => (
+                        accent,
+                        accent.opacity(0.14),
+                        accent.opacity(0.45),
+                    ),
+                    GuideStage::Advanced => {
+                        let amber: Hsla = rgb(0xf59e0b).into();
+                        (amber, amber.opacity(0.14), amber.opacity(0.45))
+                    }
+                };
                 div()
                     .id(SharedString::from(format!("help-guide-card-{}", pb.id)))
                     .test_support()
@@ -3622,15 +4934,34 @@ impl JinraiApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded_sm()
-                                    .bg(bg)
-                                    .border_1()
-                                    .border_color(border)
-                                    .text_base()
-                                    .text_color(muted_fg)
-                                    .child(pb.category),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py(px(1.))
+                                            .rounded_sm()
+                                            .bg(stage_bg)
+                                            .border_1()
+                                            .border_color(stage_bd)
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(stage_fg)
+                                            .child(pb.stage.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py(px(1.))
+                                            .rounded_sm()
+                                            .bg(bg)
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_base()
+                                            .text_color(muted_fg)
+                                            .child(pb.category),
+                                    ),
                             ),
                     )
                     .child(
@@ -3640,21 +4971,37 @@ impl JinraiApp {
                             .child(pb.goal),
                     )
                     .child(steps_col)
+                    .when(!pb.next_step.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_base()
+                                .text_color(muted_fg)
+                                .child(format!("Next → {}", pb.next_step)),
+                        )
+                    })
                     .when(!pb.shortcuts.is_empty() || !pb.commands.is_empty(), |el| {
                         el.child(badges_row)
                     })
                     .when(!pb.actions.is_empty(), |el| el.child(actions_row))
             };
 
-            let matched_playbooks: Vec<&'static Playbook> = if has_query {
+            let active_journey = self.overlays.help_guide_journey;
+            let mut matched_playbooks: Vec<&'static Playbook> = if has_query {
                 guide_hits
                     .iter()
                     .filter(|h| h.kind == GuideEntryKind::Playbook)
                     .filter_map(|h| PLAYBOOKS.iter().find(|p| p.id == h.id))
+                    .filter(|p| active_journey == GuideJourney::All || p.journey == active_journey)
                     .collect()
             } else {
-                PLAYBOOKS.iter().collect()
+                PLAYBOOKS
+                    .iter()
+                    .filter(|p| active_journey == GuideJourney::All || p.journey == active_journey)
+                    .collect()
             };
+            if !has_query && active_journey != GuideJourney::All {
+                matched_playbooks.sort_by_key(|p| p.stage.rank());
+            }
             let matched_other_hits: Vec<&GuideSearchHit> = if has_query {
                 guide_hits
                     .iter()
@@ -3664,43 +5011,112 @@ impl JinraiApp {
                 Vec::new()
             };
 
+            let mut journey_bar = div()
+                .id("help-guide-journey-bar")
+                .test_support()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .pb_1();
+            let mut pills = div().flex().flex_wrap().items_center().gap_1p5();
+            for j in GuideJourney::ALL {
+                let is_active = j == active_journey;
+                let j_count = if j == GuideJourney::All {
+                    PLAYBOOKS.len()
+                } else {
+                    PLAYBOOKS.iter().filter(|p| p.journey == j).count()
+                };
+                pills = pills.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "help-guide-journey-{}",
+                            j.id_slug()
+                        )))
+                        .test_support()
+                        .cursor_pointer()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_sm()
+                        .border_1()
+                        .when(is_active, |el| {
+                            el.bg(accent)
+                                .border_color(accent)
+                                .text_color(primary_fg)
+                        })
+                        .when(!is_active, |el| {
+                            el.bg(panel)
+                                .border_color(border)
+                                .text_color(fg)
+                                .hover(|s| s.border_color(accent))
+                        })
+                        .text_base()
+                        .font_semibold()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.overlays.help_guide_journey = j;
+                                cx.notify();
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(format!("{} ({j_count})", j.label())),
+                );
+            }
+            journey_bar = journey_bar.child(pills).child(
+                div()
+                    .text_base()
+                    .text_color(muted_fg)
+                    .child(active_journey.tagline()),
+            );
+
             if matched_playbooks.is_empty() && matched_other_hits.is_empty() {
                 div()
-                    .id("jinrai-help-empty")
-                    .test_support()
                     .w_full()
-                    .py_8()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
                     .gap_2()
+                    .child(journey_bar)
                     .child(
                         div()
-                            .text_base()
-                            .text_color(muted_fg)
-                            .child(format!(
-                                "No matching guides for \"{query}\". Try `/guide {query}` in Prompt for an AI walkthrough."
-                            )),
+                            .id("jinrai-help-empty")
+                            .test_support()
+                            .w_full()
+                            .py_8()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child(format!(
+                                        "No matching guides for \"{query}\". Try `/guide {query}` in Prompt for an AI walkthrough."
+                                    )),
+                            )
+                            .when(other_matched > 0, |el| {
+                                el.child(
+                                    Button::new("help-empty-switch")
+                                        .primary()
+                                        .large().h(px(28.)).px_2()
+                                        .icon(Icon::new(IconName::Terminal))
+                                        .label(format!(
+                                            "Show {other_matched} match{} in {other_tab_name}",
+                                            if other_matched == 1 { "" } else { "es" }
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.overlays.help_modal = Some(switch_target);
+                                            this.overlays.help_search_input
+                                                .update(cx, |inp, cx| inp.focus(window, cx));
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     )
-                    .when(other_matched > 0, |el| {
-                        el.child(
-                            Button::new("help-empty-switch")
-                                .primary()
-                                .large().h(px(28.)).px_2()
-                                .icon(Icon::new(IconName::Terminal))
-                                .label(format!(
-                                    "Show {other_matched} match{} in {other_tab_name}",
-                                    if other_matched == 1 { "" } else { "es" }
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.overlays.help_modal = Some(switch_target);
-                                    this.overlays.help_search_input
-                                        .update(cx, |inp, cx| inp.focus(window, cx));
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .into_any_element()
             } else {
                 let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap_2();
@@ -3718,12 +5134,10 @@ impl JinraiApp {
                     .id("help-guides-scroll")
                     .test_support()
                     .w_full()
-                    .max_h(px(620.))
-                    .overflow_y_scroll()
-                    .pr_2()
                     .flex()
                     .flex_col()
-                    .gap_2p5();
+                    .gap_2p5()
+                    .child(journey_bar);
 
                 if !matched_playbooks.is_empty() {
                     scroll_inner = scroll_inner.child(
@@ -3968,40 +5382,32 @@ impl JinraiApp {
                 }),
             )
             .child(
-                div()
-                    .id("jinrai-help-panel")
-                    .key_context("HelpModal")
-                    .w(gpui_kit::relative(0.95))
-                    .max_w(px(1480.))
-                    .max_h(gpui_kit::relative(0.92))
-                    .p_2p5()
-                    .gap_1p5()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .pb_1p5()
-                            .border_b_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(match icon {
+                self.decorate_movable_resizable_modal(
+                    ModalKind::Help,
+                    div()
+                        .id("jinrai-help-panel")
+                        .key_context("HelpModal")
+                        .p_2p5()
+                        .gap_1p5()
+                        .flex()
+                        .flex_col()
+                        .rounded_lg()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .pb_1p5()
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    self.modal_drag_title_wrap(ModalKind::Help, cx)
+                                        .child(match icon {
                                         Some(ic) => Icon::new(ic)
                                             .small()
                                             .text_color(accent)
@@ -4147,11 +5553,20 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .id("jinrai-help-body-scroll")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .child(body_el),
+                            .w_full()
+                            .child(
+                                div()
+                                    .id("jinrai-help-body-scroll")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.overlays.help_scroll)
+                                    .pr_3()
+                                    .child(body_el),
+                            )
+                            .child(Scrollbar::vertical(&self.overlays.help_scroll)),
                     )
                     .child(
                         div()
@@ -4254,6 +5669,8 @@ impl JinraiApp {
                             ),
                     )
                     .test_support(),
+                    cx,
+                ),
             )
     }
 
@@ -4454,37 +5871,117 @@ impl JinraiApp {
             )
     }
 
+    pub(crate) fn render_delete_provider_modal(
+        &self,
+        tab: ProvidersModalTab,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let (title, body) = match tab {
+            ProvidersModalTab::Llm => (
+                format!("Delete Provider \"{name}\"?"),
+                "Permanently deletes this provider profile and removes any saved API key or sign-in tokens from this device. This cannot be undone.",
+            ),
+            ProvidersModalTab::ComfyUi => (
+                format!("Delete ComfyUI Server \"{name}\"?"),
+                "Permanently deletes this ComfyUI server profile and removes its saved auth token from this device. Saved workflows and rendered images are NOT deleted. This cannot be undone.",
+            ),
+        };
+        div()
+            .id("jinrai-del-provider-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.overlays.pending_delete_provider = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("jinrai-del-provider-panel")
+                    .w(px(420.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::Flame).small().text_color(theme.danger))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(title),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(body),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("del-provider-cancel")
+                                    .outline()
+                                    .large().h(px(28.)).px_2()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.overlays.pending_delete_provider = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("del-provider-confirm")
+                                    .danger()
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(IconName::Flame))
+                                    .label("Delete")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_delete_provider(window, cx);
+                                    })),
+                            ),
+                    )
+                    .test_support(),
+            )
+    }
+
     /// Floating Inline AI Command Drawer (`Ctrl+I`) — works over both Zen Mode and Normal Mode.
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let has_reply = !self.ai_drawer.reply_raw.trim().is_empty();
-        let active_doc = self
-            .doc.active_table_editor
-            .as_ref()
-            .map(|te| te.rel_path.clone())
-            .or_else(|| self.workspace.editing_file.clone())
-            .or_else(|| self.workspace.active_doc.clone());
-        let ctx_tag = if let Some(te) = self.doc.active_table_editor.as_ref()
-            && let Some(sh) = self
-                .doc.active_table
-                .as_ref()
-                .and_then(|wb| wb.sheets.get(te.sheet_idx))
-        {
-            format!("Live Grid • {} ({})", te.rel_path, te.coord_label(sh))
-        } else if let Some(ref rel) = active_doc {
-            if self
-                .workspace.manuscript_stats
-                .as_ref()
-                .map(|m| m.is_structured)
-                .unwrap_or(false)
-            {
-                format!("Context Pack • {rel}")
-            } else {
-                rel.clone()
-            }
-        } else {
-            "Active Draft".to_string()
-        };
+        let resolved_target = self.resolve_ai_drawer_target(cx);
+        let ctx_tag = format!("Target: {}", resolved_target.label);
+        let can_cycle_target = resolved_target.available.len() > 1;
         let is_session_mode = self.ai_drawer.mode == AiDrawerMode::Session;
         let live_drawer_val = self.ai_drawer.input.read(cx).value().to_string();
         let slash_matches = filter_slash_commands(&live_drawer_val);
@@ -4494,35 +5991,17 @@ impl JinraiApp {
 
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
+        let weak_for_copy = cx.weak_entity();
 
         let bottom_clearance = if self.layout.zen_mode {
             96.0
         } else {
             (self.layout.prompt_height + 28.0).clamp(160.0, 340.0)
         };
-
-        let drawer_w = self.ai_drawer.width;
-        let drawer_h = self.ai_drawer.height;
-        let start_drawer_drag = |edge: LexiconResizeEdge| {
-            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                if ev.click_count >= 2 {
-                    this.ai_drawer.width = 720.0;
-                    this.ai_drawer.height = 460.0;
-                    this.overlays.popover_resize_drag = None;
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                this.overlays.popover_resize_drag = Some((
-                    PopoverResizeKind::AiDrawer,
-                    edge,
-                    ev.position,
-                    this.ai_drawer.width,
-                    this.ai_drawer.height,
-                ));
-                cx.stop_propagation();
-            })
-        };
+        let drawer_h = self
+            .modal_rect(ModalKind::AiDrawer)
+            .height
+            .unwrap_or(460.0);
 
         div()
             .id("jinrai-ai-drawer-backdrop")
@@ -4530,17 +6009,6 @@ impl JinraiApp {
             .inset_0()
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.handle_popover_resize_move(ev, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.finish_popover_resize(cx);
-                }),
-            )
             .bg(gpui_kit::black().opacity(0.28))
             .flex()
             .items_end()
@@ -4558,66 +6026,76 @@ impl JinraiApp {
                 }),
             )
             .child(
-                div()
-                    .id("jinrai-ai-drawer-panel")
-                    .test_support()
-                    .relative()
-                    .w(px(drawer_w))
-                    .max_h(px(drawer_h))
-                    .p_3()
-                    .gap_2()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.primary)
-                    .shadow_xl()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(
-                                        Icon::new(IconName::MessageSquareText)
-                                            .small()
-                                            .text_color(theme.primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child("Command & AI Popup"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .bg(theme.secondary)
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .truncate()
-                                            .child(ctx_tag),
-                                    ),
-                            )
+                self.decorate_movable_resizable_modal(
+                    ModalKind::AiDrawer,
+                    div()
+                        .id("jinrai-ai-drawer-panel")
+                        .test_support()
+                        .p_3()
+                        .gap_2()
+                        .flex()
+                        .flex_col()
+                        .rounded_lg()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.primary)
+                        .shadow_xl()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            self.modal_drag_title_wrap(ModalKind::AiDrawer, cx)
+                                                .child(
+                                                    Icon::new(IconName::MessageSquareText)
+                                                        .small()
+                                                        .text_color(theme.primary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.foreground)
+                                                        .truncate()
+                                                        .child("Command & AI Popup"),
+                                                ),
+                                        )
+                                        .child(if can_cycle_target {
+                                            Button::new("ai-drawer-target-pill")
+                                                .outline()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .label(ctx_tag)
+                                                .tooltip("Click to switch command target (Selection / Prompt / Document)")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cycle_ai_drawer_target(cx);
+                                                }))
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .id("ai-drawer-target-pill")
+                                                .test_support()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(theme.secondary)
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .truncate()
+                                                .child(ctx_tag)
+                                                .into_any_element()
+                                        }),
+                                )
                             .child(
                                 div()
                                     .flex()
@@ -4856,7 +6334,11 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::X))
                                                 .label("Reject (Alt+N)")
-                                                .tooltip("Reject pending Workspace file edit (Alt+N)")
+                                                .tooltip(if pending.is_prompt_draft() {
+                                                    "Reject suggested prompt revision (Alt+N)"
+                                                } else {
+                                                    "Reject pending Workspace file edit (Alt+N)"
+                                                })
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.resolve_pending_ws_approval(
                                                         false,
@@ -4871,7 +6353,11 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::Check))
                                                 .label("Approve (Alt+Y)")
-                                                .tooltip("Apply pending Workspace file edit to disk (Alt+Y)")
+                                                .tooltip(if pending.is_prompt_draft() {
+                                                    "Apply suggested revision to prompt (Alt+Y)"
+                                                } else {
+                                                    "Apply pending Workspace file edit to disk (Alt+Y)"
+                                                })
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.resolve_pending_ws_approval(
                                                         true,
@@ -4921,12 +6407,21 @@ impl JinraiApp {
                                                 .style(compact_markdown_table_style(
                                                     self.config.ui.font_size,
                                                     None,
+                                                    cx,
                                                 ))
                                                 .image_source(move |uri| {
                                                     resolve_markdown_image_source(
                                                         uri,
                                                         &thumbs_dir,
                                                         thumb_px,
+                                                    )
+                                                })
+                                                .code_block_actions(move |block, _, cx| {
+                                                    build_code_block_action_bar(
+                                                        weak_for_copy.clone(),
+                                                        block.lang(),
+                                                        block.code(),
+                                                        cx,
                                                     )
                                                 })
                                                 .selectable(true)
@@ -5014,52 +6509,9 @@ impl JinraiApp {
                                         })),
                                 ),
                         )
-                    })
-                    .child(
-                        div()
-                            .id("ai-drawer-resize-top")
-                            .test_support()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right(px(12.))
-                            .h(px(6.))
-                            .cursor_row_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                start_drawer_drag(LexiconResizeEdge::Top),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("ai-drawer-resize-right")
-                            .test_support()
-                            .absolute()
-                            .top(px(12.))
-                            .bottom_0()
-                            .right_0()
-                            .w(px(6.))
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                start_drawer_drag(LexiconResizeEdge::Right),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("ai-drawer-resize-tr")
-                            .test_support()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .w(px(12.))
-                            .h(px(12.))
-                            .cursor_nesw_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                start_drawer_drag(LexiconResizeEdge::TopRight),
-                            ),
-                    ),
+                    }),
+                    cx,
+                ),
             )
     }
 
@@ -5093,36 +6545,31 @@ impl JinraiApp {
                 }),
             )
             .child(
-                div()
-                    .id("jinrai-about-modal")
-                    .test_support()
-                    .w(px(460.))
-                    .max_w(px(520.))
-                    .p_5()
-                    .rounded_lg()
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(img(self.brand_logo.clone()).w(px(36.)).h(px(36.)))
+                self.decorate_movable_resizable_modal(
+                    ModalKind::About,
+                    div()
+                        .id("jinrai-about-modal")
+                        .test_support()
+                        .p_5()
+                        .rounded_lg()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    self.modal_drag_title_wrap(ModalKind::About, cx)
+                                        .gap_3()
+                                        .child(img(self.brand_logo.clone()).w(px(36.)).h(px(36.)))
                                     .child(
                                         div()
                                             .flex()
@@ -5291,6 +6738,8 @@ impl JinraiApp {
                                     })),
                             ),
                     ),
+                    cx,
+                ),
             )
     }
 
@@ -5892,7 +7341,7 @@ impl JinraiApp {
                 .child(
                     make_row(
                         "img-ctx-yank",
-                        Icon::new(IconName::HandGrab)
+                        Icon::new(IconName::Hand)
                             .small()
                             .text_color(muted_fg),
                         "Yank Prompt".to_string(),
@@ -6522,7 +7971,7 @@ impl JinraiApp {
             .child(
                 make_row(
                     "spark-ctx-yank",
-                    Icon::new(IconName::HandGrab)
+                    Icon::new(IconName::Hand)
                         .small()
                         .text_color(muted_fg),
                     "Yank Card into Prompt".to_string(),
@@ -6748,7 +8197,7 @@ impl JinraiApp {
                     card = card.child(
                         make_row(
                             "tl-ctx-restore-prompt",
-                            Icon::new(IconName::HandGrab)
+                            Icon::new(IconName::Hand)
                                 .small()
                                 .text_color(muted_fg),
                             "Restore Prompt & Settings".to_string(),
@@ -6884,7 +8333,7 @@ impl JinraiApp {
                     .child(
                         make_row(
                             "tl-ctx-q-yank",
-                            Icon::new(IconName::HandGrab)
+                            Icon::new(IconName::Hand)
                                 .small()
                                 .text_color(muted_fg),
                             "Yank Prompt into Editor".to_string(),
