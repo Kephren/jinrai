@@ -4389,6 +4389,7 @@ mod tests {
         assert!(verified[1].gloss.contains("nostalgia"));
         assert_eq!(verified[2].word, "ribbit");
         assert_eq!(verified[2].source, "ai-verified");
+        drop(ro);
 
         // 4. macOS smart-quote apostrophe handling in `word_span_at_cursor` + cross-platform atomic replace
         let smart = "The frog’s ribbit echoed";
