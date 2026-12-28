@@ -5009,7 +5009,9 @@ impl JinraiApp {
             cx.stop_propagation();
             return true;
         }
-        if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && !ks.modifiers.shift {
+        let tab_mod = (ks.modifiers.control && !ks.modifiers.platform)
+            || (cfg!(target_os = "macos") && ks.modifiers.platform && !ks.modifiers.control);
+        if tab_mod && !ks.modifiers.alt && !ks.modifiers.shift {
             match ks.key.as_str() {
                 "1" => {
                     self.lexicon.help_open = false;

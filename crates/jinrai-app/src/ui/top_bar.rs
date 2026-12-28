@@ -33,6 +33,8 @@ impl JinraiApp {
         let on_toggle = Rc::new(on_toggle);
         let on_toggle_sw = on_toggle.clone();
         let on_toggle_lbl = on_toggle;
+        let tip_str: SharedString = sc_hint(tooltip).into();
+        let tip_for_lbl = tip_str.clone();
 
         div()
             .flex()
@@ -43,7 +45,7 @@ impl JinraiApp {
                     .xsmall()
                     .checked(checked)
                     .disabled(disabled)
-                    .tooltip(tooltip)
+                    .tooltip(tip_str)
                     .accessibility_label(label)
                     .on_click(cx.listener(move |this, next, window, cx| {
                         (on_toggle_sw)(this, next, window, cx);
@@ -57,7 +59,8 @@ impl JinraiApp {
                     .items_center()
                     .gap_1p5()
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(tip_for_lbl.clone())
+                            .build(window, cx)
                     })
                     .when(!disabled, |el| {
                         el.cursor_pointer().on_click(cx.listener(
@@ -107,7 +110,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::PanelLeft))
-                            .tooltip(control_tooltip("toggle-sidebar"))
+                            .tooltip(sc_hint(control_tooltip("toggle-sidebar")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_sidebar(cx);
                             }));
@@ -231,7 +234,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::PlugZap))
                             .label("Providers")
-                            .tooltip(control_tooltip("providers-btn"))
+                            .tooltip(sc_hint(control_tooltip("providers-btn")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.comfy.modal_open {
                                     this.save_comfy_settings(true, cx);
@@ -266,7 +269,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Puzzle))
                             .label(skills_lbl)
-                            .tooltip(control_tooltip("skills-btn"))
+                            .tooltip(sc_hint(control_tooltip("skills-btn")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_skills_modal_in_window(Some(window), cx);
                             }));
@@ -281,7 +284,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Folder))
                             .label("Workspace")
-                            .tooltip(control_tooltip("workspace-btn"))
+                            .tooltip(sc_hint(control_tooltip("workspace-btn")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_workspace_panel(cx);
                             }));
@@ -303,7 +306,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::ALargeSmall))
                             .label("Font")
-                            .tooltip(control_tooltip("font-modal-btn"))
+                            .tooltip(sc_hint(control_tooltip("font-modal-btn")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_font_modal(cx);
                             }));
@@ -323,7 +326,7 @@ impl JinraiApp {
                                 IconName::Moon
                             }))
                             .label(if self.layout.dark_mode { "Light" } else { "Dark" })
-                            .tooltip("Toggle Dark / Light theme (Ctrl+Shift+L)")
+                            .tooltip(sc_hint("Toggle Dark / Light theme (Ctrl+Shift+L)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_theme_mode(window, cx);
                             })),
@@ -338,11 +341,11 @@ impl JinraiApp {
                             } else {
                                 IconName::Leaf
                             }))
-                            .tooltip(if self.layout.zen_mode {
+                            .tooltip(sc_hint(if self.layout.zen_mode {
                                 "Return from Zen Mode (Ctrl+Shift+Z / F11)"
                             } else {
                                 "Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)"
-                            })
+                            }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_zen_mode(window, cx);
                             }));
@@ -350,7 +353,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::PanelRight))
-                            .tooltip(control_tooltip("toggle-doc"))
+                            .tooltip(sc_hint(control_tooltip("toggle-doc")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_doc_column(cx);
                             }));
@@ -358,7 +361,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::Grid2x2))
-                            .tooltip(control_tooltip("toggle-collage-btn"))
+                            .tooltip(sc_hint(control_tooltip("toggle-collage-btn")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_collage_layout(cx);
                             }));
@@ -460,16 +463,16 @@ impl JinraiApp {
         let is_locked_offline = is_online_trigger && !self.config.providers.global_online;
         let online_amber: Hsla = rgb(0xf59e0b).into();
 
-        let tip: SharedString = if is_locked_offline {
-            SharedString::from(format!(
+        let tip: SharedString = SharedString::from(sc_hint(&if is_locked_offline {
+            format!(
                 "{} — Online-only (toggle Global Online ON at top-left to use)",
                 kind.tooltip()
-            ))
+            )
         } else if is_online_trigger {
-            SharedString::from(format!("{} — Online-only cloud model / server", kind.tooltip()))
+            format!("{} — Online-only cloud model / server", kind.tooltip())
         } else {
-            SharedString::from(kind.tooltip())
-        };
+            kind.tooltip().to_string()
+        }));
         div()
             .id(trigger_id)
             .test_support()
@@ -526,7 +529,7 @@ impl JinraiApp {
                         theme.foreground
                     })
                     .child(if is_empty {
-                        SharedString::from(placeholder)
+                        SharedString::from(sc_hint(placeholder))
                     } else {
                         label
                     }),
@@ -576,20 +579,20 @@ impl JinraiApp {
             .outline()
             .xsmall()
             .icon(Icon::new(IconName::Database))
-            .tooltip("Context size / num_ctx (Alt+C, saved per model) — click or Alt+Shift+C to reset to Auto (✦)")
+            .tooltip(sc_hint("Context size / num_ctx (Alt+C, saved per model) — click or Alt+Shift+C to reset to Auto (✦)"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_ctx(cx);
             }));
 
         let fam_hint = model_family_hint(&self.llm.selected_model);
-        let temp_tip = if let Some(ref h) = fam_hint {
+        let temp_tip = sc_hint(&if let Some(ref h) = fam_hint {
             format!(
                 "Temperature (Alt+T, saved per model) — Auto (✦) uses {} default {:.1} (click or Alt+Shift+T to reset)",
                 h.family, h.recommended_temp
             )
         } else {
             "Temperature (Alt+T, saved per model) — click or Alt+Shift+T to reset to Auto (✦)".to_string()
-        };
+        });
         let temp_auto_btn = Button::new("temp-auto-btn")
             .outline()
             .xsmall()
@@ -600,7 +603,7 @@ impl JinraiApp {
             }));
 
         let rep_warn = repeat_penalty_warning(&self.llm.selected_model, self.llm.repeat_penalty);
-        let rep_tip = if let Some(ref w) = rep_warn {
+        let rep_tip = sc_hint(&if let Some(ref w) = rep_warn {
             format!("⚠ {w}")
         } else if let Some(ref h) = fam_hint {
             format!(
@@ -611,7 +614,7 @@ impl JinraiApp {
             )
         } else {
             "Repeat penalty (Alt+R, saved per model) — click or Alt+Shift+R to reset to Auto (✦)".to_string()
-        };
+        });
         let rep_auto_btn = Button::new("rep-auto-btn")
             .outline()
             .xsmall()
@@ -637,7 +640,7 @@ impl JinraiApp {
                 .outline()
                 .xsmall()
                 .icon(Icon::new(IconName::ArrowLeftRight))
-                .tooltip(tip)
+                .tooltip(sc_hint(tip))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_config_bar_mode(window, cx);
                 }))
@@ -645,12 +648,12 @@ impl JinraiApp {
 
         if is_comfy_bar {
             let active_comfy = self.config.providers.active_comfy(&self.comfy.edit_id);
-            let comfy_srv_tip = format!(
+            let comfy_srv_tip = sc_hint(&format!(
                 "ComfyUI server: {} [{}]\n{} (configure: Alt+G)",
                 active_comfy.name,
                 active_comfy.scope_badge(),
                 active_comfy.url
-            );
+            ));
             let wf_tip = self
                 .active_comfy_workflow_summary()
                 .map(|w| format!("Workflow defaults ({AUTO_SYMBOL}): {}", w.info.summary_line()))
@@ -684,7 +687,10 @@ impl JinraiApp {
                                 .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .tooltip("Reload ComfyUI workflows from ~/.config/jinrai/comfy-workflows")
+                                .tooltip(format!(
+                                    "Reload ComfyUI workflows from {}",
+                                    display_config_subpath("comfy-workflows")
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.reload_comfy_workflows(cx);
                                 })),
@@ -977,7 +983,7 @@ impl JinraiApp {
                             let btn = Button::new("comfy-neg-btn")
                                 .xsmall()
                                 .icon(Icon::new(IconName::CircleMinus))
-                                .tooltip(neg_tip)
+                                .tooltip(sc_hint(&neg_tip))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_negative_prompt_popover(
                                         NegativePromptScope::Workflow,
@@ -1048,7 +1054,7 @@ impl JinraiApp {
                                 .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Microchip))
-                                .tooltip("Preload selected model into VRAM (Alt+P — uses current Ctx)")
+                                .tooltip(sc_hint("Preload selected model into VRAM (Alt+P — uses current Ctx)"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.preload_model(cx);
                                 })),
@@ -1091,7 +1097,7 @@ impl JinraiApp {
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Context window size in tokens (Alt+C cycle • Alt+Shift+C Auto)",
+                                                sc_hint("Context window size in tokens (Alt+C cycle • Alt+Shift+C Auto)"),
                                             )
                                             .build(window, cx)
                                         })
@@ -1120,7 +1126,7 @@ impl JinraiApp {
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Sampling temperature (Alt+T cycle • Alt+Shift+T Auto)",
+                                                sc_hint("Sampling temperature (Alt+T cycle • Alt+Shift+T Auto)"),
                                             )
                                             .build(window, cx)
                                         })
@@ -1149,7 +1155,7 @@ impl JinraiApp {
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Repeat penalty (Alt+R cycle • Alt+Shift+R Auto)",
+                                                sc_hint("Repeat penalty (Alt+R cycle • Alt+Shift+R Auto)"),
                                             )
                                             .build(window, cx)
                                         })
@@ -1198,7 +1204,7 @@ impl JinraiApp {
             .outline()
             .xsmall()
             .icon(Icon::new(IconName::Search))
-            .tooltip(control_tooltip("toggle-find"))
+            .tooltip(sc_hint(control_tooltip("toggle-find")))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_find_bar(cx);
             }));
@@ -1259,21 +1265,21 @@ impl JinraiApp {
             Some(c) => format!("{tok_str}/{c} tk"),
             None => format!("{tok_str} tk"),
         };
-        let ctx_tip = match effective_ctx {
+        let ctx_tip = sc_hint(&match effective_ctx {
             Some(c) => format!(
                 "Estimated context usage: ~{est_tokens} / {c} tk (Alt+C window • Ctrl+Shift+K compact)"
             ),
             None => format!(
                 "Estimated context usage: ~{est_tokens} tk (Alt+C window • Ctrl+Shift+K compact)"
             ),
-        };
+        });
 
         let compact_btn = Button::new("compact-session-btn")
             .outline()
             .xsmall()
             .icon(Icon::new(IconName::Archive))
             .disabled(self.llm.busy || self.turns.len() < 6)
-            .tooltip(control_tooltip("compact-session-btn"))
+            .tooltip(sc_hint(control_tooltip("compact-session-btn")))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.compact_session(cx);
             }));
@@ -1570,7 +1576,7 @@ impl JinraiApp {
                                             .flex_shrink_0()
                                             .tooltip(|window, cx| {
                                                 gpui_kit::component::tooltip::Tooltip::new(
-                                                    "Switch Deck view: Gallery • Inspect • Compare • Matrix • Word-Web • Spark (Alt+Shift+[ / Alt+Shift+])",
+                                                    sc_hint("Switch Deck view: Gallery • Inspect • Compare • Matrix • Word-Web • Spark (Alt+Shift+[ / Alt+Shift+])"),
                                                 )
                                                 .build(window, cx)
                                             })
@@ -1783,7 +1789,7 @@ impl JinraiApp {
                     } else {
                         IconName::Pin
                     }))
-                    .tooltip(tip)
+                    .tooltip(sc_hint(tip))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_workspace_pin(pin.clone(), cx);
                     }));
@@ -1856,7 +1862,7 @@ impl JinraiApp {
                     .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::FilePen))
-                    .tooltip(tip)
+                    .tooltip(sc_hint(tip))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_file_in_prompt(None, window, cx);
                     }));
@@ -1914,7 +1920,7 @@ impl JinraiApp {
                         .outline()
                         .xsmall()
                         .icon(Icon::new(IconName::X))
-                        .tooltip("Hide Document (Alt+D)")
+                        .tooltip(sc_hint("Hide Document (Alt+D)"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_doc_column(cx);
                         })),
@@ -2603,7 +2609,7 @@ impl JinraiApp {
             let btn = Button::new("session-sort-name-btn")
                 .xsmall()
                 .icon(Icon::new(icon))
-                .tooltip(tip)
+                .tooltip(sc_hint(tip))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_session_sort(SessionSortBy::Name, cx);
                 }));
@@ -2632,7 +2638,7 @@ impl JinraiApp {
             let btn = Button::new("session-sort-recent-btn")
                 .xsmall()
                 .icon(Icon::new(icon))
-                .tooltip(tip)
+                .tooltip(sc_hint(tip))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_session_sort(SessionSortBy::Recent, cx);
                 }));
@@ -2775,7 +2781,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::ArrowUp))
-                                        .tooltip("Move active session up (Alt+Shift+↑)")
+                                        .tooltip(sc_hint("Move active session up (Alt+Shift+↑)"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.move_active_session(-1, cx);
                                         })),
@@ -2788,7 +2794,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::ArrowDown))
-                                        .tooltip("Move active session down (Alt+Shift+↓)")
+                                        .tooltip(sc_hint("Move active session down (Alt+Shift+↓)"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.move_active_session(1, cx);
                                         })),
@@ -2820,7 +2826,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Plus))
-                                        .tooltip("Create new session (Ctrl+Shift+N)")
+                                        .tooltip(sc_hint("Create new session (Ctrl+Shift+N)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.create_new_session(window, cx);
                                         })),
@@ -2833,7 +2839,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Copy))
-                                        .tooltip("Duplicate active session (Ctrl+Shift+D)")
+                                        .tooltip(sc_hint("Duplicate active session (Ctrl+Shift+D)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.duplicate_active_session(window, cx);
                                         })),
@@ -2846,7 +2852,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Flame))
-                                        .tooltip("Permanently delete active session (Ctrl+Shift+Backspace)")
+                                        .tooltip(sc_hint("Permanently delete active session (Ctrl+Shift+Backspace)"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.request_delete_active_session(cx);
                                         })),

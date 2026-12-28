@@ -1220,8 +1220,10 @@ impl JinraiApp {
                                 let active =
                                     self.comfy.active_workflow.as_deref().unwrap_or("(none)");
                                 self.status_text = SharedString::from(if names.is_empty() {
-                                    "No ComfyUI workflows in ~/.config/jinrai/comfy-workflows"
-                                        .to_string()
+                                    format!(
+                                        "No ComfyUI workflows in {}",
+                                        display_config_subpath("comfy-workflows")
+                                    )
                                 } else {
                                     format!(
                                         "Active workflow: {active} • Available: {}",

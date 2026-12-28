@@ -388,6 +388,16 @@ pub struct OmarchyPalette {
 }
 
 impl JinraiConfig {
+    /// Returns the OS-native config directory path without creating it on disk.
+    pub fn config_dir_path_no_create() -> Option<PathBuf> {
+        ProjectDirs::from("ai", "jinr", "jinrai").map(|p| p.config_dir().to_path_buf())
+    }
+
+    /// Returns the OS-native local data directory path without creating it on disk.
+    pub fn data_dir_path_no_create() -> Option<PathBuf> {
+        ProjectDirs::from("ai", "jinr", "jinrai").map(|p| p.data_local_dir().to_path_buf())
+    }
+
     pub fn default_config_dir() -> Result<PathBuf> {
         let proj = ProjectDirs::from("ai", "jinr", "jinrai")
             .ok_or_else(|| anyhow!("could not resolve OS config directory for jinrai"))?;

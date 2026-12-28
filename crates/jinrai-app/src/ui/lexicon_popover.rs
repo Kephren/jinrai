@@ -824,7 +824,7 @@ impl JinraiApp {
                                         .w(px(124.))
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Filter synonyms by Register: Prose • Ideation • Literary • Technical (Ctrl+Tab)",
+                                                sc_hint("Filter synonyms by Register: Prose • Ideation • Literary • Technical (Ctrl+Tab)"),
                                             )
                                             .build(window, cx)
                                         })

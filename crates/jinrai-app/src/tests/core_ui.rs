@@ -2585,6 +2585,42 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
         crate::keybindings::format_combo_for_platform("Alt + Enter", true),
         "⌥Enter"
     );
+    // Inline tooltip/label/status shortcut localization (Linux/Windows passthrough, macOS glyphs)
+    assert_eq!(
+        crate::keybindings::localize_shortcut_hint_for_platform(
+            "Send prompt (Ctrl+Enter)",
+            false
+        ),
+        "Send prompt (Ctrl+Enter)"
+    );
+    assert_eq!(
+        crate::keybindings::localize_shortcut_hint_for_platform(
+            "Send prompt (Ctrl+Enter)",
+            true
+        ),
+        "Send prompt (⌘Enter)"
+    );
+    assert_eq!(
+        crate::keybindings::localize_shortcut_hint_for_platform(
+            "Toggle Dark / Light theme (Ctrl+Shift+L)",
+            true
+        ),
+        "Toggle Dark / Light theme (⌘⇧L)"
+    );
+    assert_eq!(
+        crate::keybindings::localize_shortcut_hint_for_platform(
+            "Direct ComfyUI (Alt+Enter) • Negative (Alt+Shift+N) • Fix (Ctrl+Space) • History (Ctrl+R)",
+            true
+        ),
+        "Direct ComfyUI (⌥Enter) • Negative (⌘⌥⇧N) • Fix (⌥Esc / ⌃Space) • History (⌘R / ⌃R)"
+    );
+    assert_eq!(
+        crate::keybindings::localize_shortcut_hint_for_platform(
+            "Open Command & AI Popup (Alt+I • macOS: Cmd+Opt+I)",
+            true
+        ),
+        "Open Command & AI Popup (⌘⌥I)"
+    );
 
     let _ = cx.update(|cx| {
         gpui_kit::init(cx);

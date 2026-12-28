@@ -8,6 +8,64 @@ pub(crate) const DEFAULT_OLLAMA_TEMP: &str = "0.8";
 
 pub(crate) const DEFAULT_OLLAMA_REP: &str = "1.1";
 
+/// Formats a filesystem path with `~` replacing the user's home directory when applicable.
+pub(crate) fn display_tilde_path(path: &std::path::Path) -> String {
+    let raw = path.display().to_string();
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home_str = PathBuf::from(home).display().to_string();
+        if !home_str.is_empty() && raw.starts_with(&home_str) {
+            let rest = &raw[home_str.len()..];
+            if rest.is_empty() {
+                return "~".to_string();
+            }
+            if rest.starts_with('/') || rest.starts_with('\\') {
+                return format!("~{rest}");
+            }
+        }
+    }
+    raw
+}
+
+/// Returns the OS-native, `~`-abbreviated config path for UI labels/tooltips (read-only).
+/// - macOS: `~/Library/Application Support/ai.jinr.jinrai/<rel>`
+/// - Linux: `~/.config/jinrai/<rel>` (respecting `XDG_CONFIG_HOME`)
+pub(crate) fn display_config_subpath(rel: &str) -> String {
+    if let Some(dir) = JinraiConfig::config_dir_path_no_create() {
+        let p = if rel.is_empty() { dir } else { dir.join(rel) };
+        return display_tilde_path(&p);
+    }
+    let base = if cfg!(target_os = "macos") {
+        "~/Library/Application Support/ai.jinr.jinrai"
+    } else {
+        "~/.config/jinrai"
+    };
+    if rel.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}/{rel}")
+    }
+}
+
+/// Returns the OS-native, `~`-abbreviated local data path for UI labels/tooltips (read-only).
+/// - macOS: `~/Library/Application Support/ai.jinr.jinrai/<rel>`
+/// - Linux: `~/.local/share/jinrai/<rel>` (respecting `XDG_DATA_HOME`)
+pub(crate) fn display_data_subpath(rel: &str) -> String {
+    if let Some(dir) = JinraiConfig::data_dir_path_no_create() {
+        let p = if rel.is_empty() { dir } else { dir.join(rel) };
+        return display_tilde_path(&p);
+    }
+    let base = if cfg!(target_os = "macos") {
+        "~/Library/Application Support/ai.jinr.jinrai"
+    } else {
+        "~/.local/share/jinrai"
+    };
+    if rel.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}/{rel}")
+    }
+}
+
 
 pub(crate) fn is_auto_dropdown_label(s: &str) -> bool {
     let t = s.trim();

@@ -2079,7 +2079,7 @@ pub fn materialize_markdown_diagrams(
                     if let Some(rsvg) = rendered
                         && let Ok(png_path) = ensure_cached_diagram_png(&rsvg.svg, cache_dir, 1.5)
                     {
-                        let uri = format!("file://{}", png_path.to_string_lossy());
+                        let uri = crate::thumbs::path_to_file_uri(&png_path);
                         let _ = writeln!(out, "\n![{}]({})\n", rsvg.title, uri);
                         i = j + 1;
                         continue;

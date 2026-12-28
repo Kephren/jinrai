@@ -474,10 +474,10 @@ impl JinraiApp {
         }
         let next = self.deck.view.cycle(delta);
         self.set_deck_view(next, cx);
-        self.status_text = SharedString::from(format!(
+        self.status_text = SharedString::from(sc_hint(&format!(
             "Deck: {} (Alt+Shift+[ / Alt+Shift+])",
             next.label()
-        ));
+        )));
         cx.notify();
     }
 
@@ -715,7 +715,7 @@ impl JinraiApp {
     ) {
         let Some(root) = self.workspace.dir.clone() else {
             self.status_text = SharedString::from(
-                "Attach a Workspace folder first (Alt+W) to save visuals to moodboard.md",
+                sc_hint("Attach a Workspace folder first (Alt+W) to save visuals to moodboard.md"),
             );
             cx.notify();
             return;
@@ -1062,7 +1062,7 @@ impl JinraiApp {
                                 .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::CircleQuestionMark))
-                                .tooltip("Deck & Creative Views Guide (F1 • Alt+Shift+[ / Alt+Shift+])")
+                                .tooltip(sc_hint("Deck & Creative Views Guide (F1 • Alt+Shift+[ / Alt+Shift+])"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_deck_help_doc(window, cx);
                                 })),
@@ -1650,7 +1650,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_2()
                                     .label("← Gallery")
-                                    .tooltip("Return to Deck Gallery (i • Alt+Shift+[ / Alt+Shift+])")
+                                    .tooltip(sc_hint("Return to Deck Gallery (i • Alt+Shift+[ / Alt+Shift+])"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_deck_view(DeckViewMode::Grid, cx);
                                     })),
@@ -3279,7 +3279,7 @@ impl JinraiApp {
                         div()
                             .text_base()
                             .text_color(muted_fg)
-                            .child("Press Alt+L to install the Core or Full dictionary pack and unlock Word-Web."),
+                            .child(sc_hint("Press Alt+L to install the Core or Full dictionary pack and unlock Word-Web.")),
                     ),
             );
         }
@@ -3916,7 +3916,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::CircleQuestionMark))
-                            .tooltip("Deck & Word-Web Guide (F1 • Alt+Shift+[ / Alt+Shift+])")
+                            .tooltip(sc_hint("Deck & Word-Web Guide (F1 • Alt+Shift+[ / Alt+Shift+])"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_deck_help_doc(window, cx);
                             })),

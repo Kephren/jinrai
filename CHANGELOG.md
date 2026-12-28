@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.254] — 2026-12-27
+
+### Highlights
+- **macOS Native Polish & Platform Reliability Release:** Clean app quit (`⌘Q`, red close button, and Dock Quit without Force-Quit), native macOS `Edit` menu for `⌘C`/`⌘V`/`⌘X`/`⌘A` inside file panels, percent-encoded `file://` URIs for paths with spaces (such as `~/Library/Application Support/...` and iCloud Drive), collision-free macOS shortcuts (`⌘R`, `⌃⌥↑/↓`, `⌥Esc`), real OS config/data paths in UI hints, `NSLocalNetworkUsageDescription` for macOS Sequoia/Sonoma LAN access, and macOS-native `⌘`/`⌥`/`⌃`/`⇧` tooltips and status messages across the entire app.
+
+### Fixed
+- **Clean macOS & Cross-Platform App Quit (No More Force-Quit):** Registered a global `Quit` action handler (`cx.on_action`), added a native macOS **Jinr.ai → Quit Jinr.ai (`⌘Q`)** application menu (`cx.set_menus`), wired `cx.on_window_closed` to call `cx.quit()` when the last window closes (so clicking the red close button exits cleanly instead of leaving a zombie Dock app), activated the app on launch, and bounded Tokio runtime shutdown (`shutdown_timeout(250ms)` + `exit(0)`) so background tasks can never stall exit.
+- **Native macOS `Edit` Menu for System File Dialogs:** Added standard `Edit` menu items (`Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `Select All`) wired to GPUI's native `OsAction` hooks so `⌘C`, `⌘V`, `⌘X`, and `⌘A` work inside macOS `NSOpenPanel` / `NSSavePanel` dialogs (e.g. pasting paths or naming exported files).
+- **Spaces & Special Characters in `file://` Markdown Image URIs:** Added `path_to_file_uri()` and `percent_decode_file_path()` across ComfyUI renders, materialized diagrams, Moodboards, table charts, thumbnail extraction, and HTML/PDF exports so local images under `~/Library/Application Support/ai.jinr.jinrai/...`, iCloud Drive (`Mobile Documents/com~apple~CloudDocs`), or any folder containing spaces, `#`, `?`, or parentheses render and export cleanly instead of breaking Markdown image links.
+- **macOS System Shortcut Collisions & Lexicon `⌘1`/`⌘2`/`⌘3`:** Added collision-free macOS bindings `⌘R` (History Search), `⌃⌥↑`/`⌃⌥↓` (Prompt History prev/next, avoiding Mission Control `⌃↑` / Application Windows `⌃↓`), and `⌥Esc` / `⌘⌥Space` (Predictive & Quick-Fix menu, avoiding macOS Input Source switcher `⌃Space`), and enabled `⌘1`/`⌘2`/`⌘3` alongside `⌃1`/`⌃2`/`⌃3` for Lexicon tab switching.
+- **macOS App Bundle Metadata & Local Network Privacy Prompt (`Info.plist` / `bundle-macos.sh`):** Added `NSLocalNetworkUsageDescription` (so macOS Sequoia/Sonoma cleanly requests LAN permission for local Ollama, LM Studio, llama-server, and ComfyUI discovery instead of silently blocking sockets), added `LSApplicationCategoryType` (`public.app-category.productivity`), and fixed `CFBundleVersion` in `bundle-macos.sh` to stay a valid dot-separated numeric version (`1.0.254`) per Apple's `Info.plist` spec.
+- **OS-Native Config & Data Paths in UI Hints:** Replaced hardcoded `~/.config/jinrai/...` and `~/.local/share/jinrai/...` strings in the welcome card, Providers/Secrets hints, Skills modal, Typography settings, ComfyUI workflow tooltips, and slash command messages with real OS-resolved `~`-abbreviated paths (`~/Library/Application Support/ai.jinr.jinrai/...` on macOS).
+- **Consistent macOS Shortcut Glyphs (`⌘` / `⌥` / `⌃` / `⇧`) Across All Tooltips & Status Hints:** Centralized inline shortcut localization (`sc_hint`) across the top bar, picker triggers, toggle switches, prompt rail, Zen workspace, Document panel, Deck, modals, and live status bars so macOS users see native `⌘`/`⌥`/`⌃`/`⇧` chords everywhere instead of Linux `Ctrl+`/`Alt+` labels.
+
 ## [1.0.253] — 2026-12-27
 
 ### Highlights

@@ -950,7 +950,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .outline()
                             .label("Paste")
-                            .tooltip("Paste any delimited data (TSV, CSV, |, ;, Markdown table) starting at active cell (Ctrl+V)")
+                            .tooltip(sc_hint("Paste any delimited data (TSV, CSV, |, ;, Markdown table) starting at active cell (Ctrl+V)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.table_editor_paste_delimited(window, cx);
                             })),
@@ -960,7 +960,7 @@ impl JinraiApp {
                             .xsmall()
                             .outline()
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip("Copy active cell (Ctrl+C)")
+                            .tooltip(sc_hint("Copy active cell (Ctrl+C)"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.table_editor_copy_selection(false, cx);
                             })),
@@ -975,7 +975,7 @@ impl JinraiApp {
                             } else {
                                 "Undo".to_string()
                             })
-                            .tooltip("Undo last grid edit (Ctrl+Z)")
+                            .tooltip(sc_hint("Undo last grid edit (Ctrl+Z)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.table_editor_undo(Some(window), cx);
                             })),
@@ -985,8 +985,8 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .outline()
                             .icon(Icon::new(IconName::MessageSquareText))
-                            .label("AI (Alt+I)")
-                            .tooltip("Open Command & AI Popup while keeping your table grid open (Alt+I • macOS: Cmd+Opt+I)")
+                            .label(sc_hint("AI (Alt+I)"))
+                            .tooltip(sc_hint("Open Command & AI Popup while keeping your table grid open (Alt+I)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_ai_drawer(window, cx);
                             })),
@@ -1012,7 +1012,7 @@ impl JinraiApp {
                             .primary()
                             .icon(Icon::new(IconName::Save))
                             .label("Save")
-                            .tooltip("Commit table edits to disk & return to chat (Ctrl+Enter • Ctrl+S saves in place)")
+                            .tooltip(sc_hint("Commit table edits to disk & return to chat (Ctrl+Enter • Ctrl+S saves in place)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_table_editor_to_disk(true, Some(window), cx);
                             })),
@@ -1022,7 +1022,7 @@ impl JinraiApp {
                             .xsmall()
                             .outline()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Discard unsaved table edits & exit (Ctrl+L)")
+                            .tooltip(sc_hint("Discard unsaved table edits & exit (Ctrl+L)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cancel_table_editor(Some(window), cx);
                             })),
@@ -2407,7 +2407,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::ListFilter))
-                                    .tooltip(control_tooltip("table-filter-toggle-btn"))
+                                    .tooltip(sc_hint(control_tooltip("table-filter-toggle-btn")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_table_filter_bar(Some(window), cx);
                                     }));
@@ -2415,7 +2415,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::ChartColumn))
-                                    .tooltip(control_tooltip("table-chart-toggle-btn"))
+                                    .tooltip(sc_hint(control_tooltip("table-chart-toggle-btn")))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_table_chart_panel(cx);
                                     }));
@@ -2435,7 +2435,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::RotateCcw))
-                                    .tooltip(control_tooltip("ws-doc-history-btn"))
+                                    .tooltip(sc_hint(control_tooltip("ws-doc-history-btn")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if this.doc.history_open {
                                             this.close_doc_history(cx);
@@ -2459,7 +2459,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Download))
-                                        .tooltip(control_tooltip("ws-doc-export-btn"))
+                                        .tooltip(sc_hint(control_tooltip("ws-doc-export-btn")))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_picker(PickerKind::ExportDoc, window, cx);
                                         }));
@@ -2642,11 +2642,11 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::X))
                                         .label("Reject")
-                                        .tooltip(if is_prompt_rev {
+                                        .tooltip(sc_hint(if is_prompt_rev {
                                             "Reject suggested prompt revision (Alt+N)"
                                         } else {
                                             "Reject proposed workspace edit (Alt+N)"
-                                        })
+                                        }))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(false, Some(window), cx);
                                         })),
@@ -2657,11 +2657,11 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
                                         .label("Approve")
-                                        .tooltip(if is_prompt_rev {
+                                        .tooltip(sc_hint(if is_prompt_rev {
                                             "Apply suggested revision to prompt (Alt+Y)"
                                         } else {
                                             "Approve & write to disk (Alt+Y)"
-                                        })
+                                        }))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(true, Some(window), cx);
                                         })),
@@ -2672,9 +2672,9 @@ impl JinraiApp {
                                             .primary()
                                             .large().h(px(28.)).px_2()
                                             .label(format!("All ({total})"))
-                                            .tooltip(
+                                            .tooltip(sc_hint(
                                                 "Approve & write all queued files (Alt+Shift+Y)",
-                                            )
+                                            ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.approve_all_pending_ws_approvals(
                                                     Some(window),
@@ -3243,7 +3243,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::CircleQuestionMark))
-                                    .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
+                                    .tooltip(sc_hint("Help & Shortcuts (F1 • Ctrl+/)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_shortcuts_doc(window, cx);
                                     })),

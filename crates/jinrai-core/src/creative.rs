@@ -800,9 +800,7 @@ pub fn append_moodboard_visual(
     caption: &str,
     prompt_excerpt: &str,
 ) -> Result<PathBuf> {
-    let encoded = image_path
-        .to_string_lossy()
-        .replace(' ', "%20");
+    let file_uri = crate::thumbs::path_to_file_uri(image_path);
     let cap = if caption.trim().is_empty() {
         image_path
             .file_name()
@@ -811,7 +809,7 @@ pub fn append_moodboard_visual(
     } else {
         caption.trim()
     };
-    let mut block = format!("![{cap}](file://{encoded})\n*{cap}*");
+    let mut block = format!("![{cap}]({file_uri})\n*{cap}*");
     let excerpt = prompt_excerpt.trim();
     if !excerpt.is_empty() {
         let clipped: String = excerpt.chars().take(220).collect();

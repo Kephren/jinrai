@@ -1831,8 +1831,7 @@ pub fn format_rendered_images_markdown(images: &[RenderedImage], prompt: &str) -
     let img_links: Vec<String> = images
         .iter()
         .map(|img| {
-            let abs = img.path.to_string_lossy();
-            let file_uri = format!("file://{abs}");
+            let file_uri = crate::thumbs::path_to_file_uri(&img.path);
             format!("[![{}]({})]({})", img.filename, file_uri, file_uri)
         })
         .collect();

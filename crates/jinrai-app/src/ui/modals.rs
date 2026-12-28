@@ -1321,7 +1321,7 @@ impl JinraiApp {
             .large().h(px(28.)).px_2()
             .icon(Icon::new(IconName::ShieldCheck))
             .label("Approval / Diff")
-            .tooltip("Review inline diff before writing LLM edits (Alt+Y / Alt+N)")
+            .tooltip(sc_hint("Review inline diff before writing LLM edits (Alt+Y / Alt+N)"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.set_workspace_mode(WorkspaceMode::Approval, cx);
             }));
@@ -1420,7 +1420,7 @@ impl JinraiApp {
                                 .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::FilePen))
-                                .tooltip("Yank document into Prompt (Alt+E)")
+                                .tooltip(sc_hint("Yank document into Prompt (Alt+E)"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.workspace.panel_open = false;
                                     this.start_edit_ws_file_in_prompt(
@@ -1651,7 +1651,7 @@ impl JinraiApp {
             ext_list.push(format!("ComfyUI ({})", self.config.comfyui.url));
         }
         let configured_summary = if ext_list.is_empty() {
-            "No external providers configured yet — you can add OpenAI, OpenRouter, Anthropic, Gemini, or remote ComfyUI in Providers (Alt+A).".to_string()
+            sc_hint("No external providers configured yet — you can add OpenAI, OpenRouter, Anthropic, Gemini, or remote ComfyUI in Providers (Alt+A).")
         } else {
             format!("Configured external endpoints: {}", ext_list.join(" • "))
         };
@@ -1821,8 +1821,8 @@ impl JinraiApp {
         let wf_dir_label = self
             .comfy.workflows_dir
             .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "~/.config/jinrai/comfy-workflows".to_string());
+            .map(|p| display_tilde_path(p))
+            .unwrap_or_else(|| display_config_subpath("comfy-workflows"));
 
         let edited_prov_live = {
             let mut p = self
@@ -1849,8 +1849,8 @@ impl JinraiApp {
         let secrets_hint = self
             .llm.secrets_path
             .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "~/.config/jinrai/secrets.toml".to_string());
+            .map(|p| display_tilde_path(p))
+            .unwrap_or_else(|| display_config_subpath("secrets.toml"));
 
         div()
             .id("jinrai-comfy-backdrop")
@@ -1953,7 +1953,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::PlugZap))
                                     .label("LLM Providers")
-                                    .tooltip("Configure Ollama, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)")
+                                    .tooltip(sc_hint("Configure Ollama, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.llm.providers_modal_tab = ProvidersModalTab::Llm;
                                         let eid = this.llm.provider_edit_id.clone();
@@ -1967,7 +1967,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Paintbrush))
                                     .label("ComfyUI / Diffusion")
-                                    .tooltip("Configure ComfyUI servers, workflows, steps & aspect ratios (Alt+G)")
+                                    .tooltip(sc_hint("Configure ComfyUI servers, workflows, steps & aspect ratios (Alt+G)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
                                         this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
@@ -3659,7 +3659,10 @@ impl JinraiApp {
                     .p_3()
                     .text_base()
                     .text_color(theme.muted_foreground)
-                    .child("No user skills found yet. Drop SKILL.md folders into ~/.config/jinrai/skills/ or ~/.agents/skills/ and reopen."),
+                    .child(format!(
+                        "No user skills found yet. Drop SKILL.md folders into {}/ or ~/.agents/skills/ and reopen.",
+                        display_config_subpath("skills")
+                    )),
             );
         } else if filtered_skills.is_empty() {
             user_list = user_list.child(
@@ -3895,7 +3898,10 @@ impl JinraiApp {
                                     .px_2()
                                     .icon(Icon::new(IconName::FolderOpen))
                                     .label("Folder")
-                                    .tooltip("Open user skills folder (~/.config/jinrai/skills)")
+                                    .tooltip(format!(
+                                        "Open user skills folder ({})",
+                                        display_config_subpath("skills")
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Ok(cfg_dir) = JinraiConfig::default_config_dir() {
                                             let dir = cfg_dir.join("skills");
@@ -4217,7 +4223,7 @@ impl JinraiApp {
                                 div()
                                     .text_base()
                                     .text_color(theme.muted_foreground)
-                                    .child("Scale All (Ctrl+= / − / 0)"),
+                                    .child(sc_hint("Scale All (Ctrl+= / − / 0)")),
                             )
                             .child(
                                 div()
@@ -4231,7 +4237,7 @@ impl JinraiApp {
                                             .h(px(28.))
                                             .px_2()
                                             .label("− All")
-                                            .tooltip("Decrease UI, Prompt & Document sizes (Ctrl+-)")
+                                            .tooltip(sc_hint("Decrease UI, Prompt & Document sizes (Ctrl+-)"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.adjust_font_size(Some(-1.0), window, cx);
                                             })),
@@ -4243,7 +4249,7 @@ impl JinraiApp {
                                             .h(px(28.))
                                             .px_2()
                                             .label("+ All")
-                                            .tooltip("Increase UI, Prompt & Document sizes (Ctrl+=)")
+                                            .tooltip(sc_hint("Increase UI, Prompt & Document sizes (Ctrl+=)"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.adjust_font_size(Some(1.0), window, cx);
                                             })),
@@ -4255,7 +4261,7 @@ impl JinraiApp {
                                             .h(px(28.))
                                             .px_2()
                                             .label("Reset 14px")
-                                            .tooltip("Reset all three sizes to 14px (Ctrl+0)")
+                                            .tooltip(sc_hint("Reset all three sizes to 14px (Ctrl+0)"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.adjust_font_size(None, window, cx);
                                             })),
@@ -4295,9 +4301,9 @@ impl JinraiApp {
                                     .font_family(theme.mono_font_family.clone())
                                     .text_size(px(prompt_px))
                                     .text_color(theme.foreground.opacity(0.88))
-                                    .child(format!(
+                                    .child(sc_hint(&format!(
                                         "Prompt {prompt_px:.0}px — /pin spec.md::Security • Ctrl+Enter send"
-                                    )),
+                                    ))),
                             ),
                     )
                     .child(
@@ -4310,7 +4316,10 @@ impl JinraiApp {
                                 div()
                                     .text_base()
                                     .text_color(theme.muted_foreground)
-                                    .child("Saved automatically to ~/.config/jinrai/config.toml"),
+                                    .child(format!(
+                                        "Saved automatically to {}",
+                                        display_config_subpath("config.toml")
+                                    )),
                             )
                             .child(
                                 Button::new("font-modal-done")
@@ -6243,7 +6252,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Square))
                                     .label("Stop")
-                                    .tooltip("Stop AI Drawer generation (Ctrl+. • Esc)")
+                                    .tooltip(sc_hint("Stop AI Drawer generation (Ctrl+. • Esc)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stop_ai_drawer(cx);
                                     }))
@@ -6395,12 +6404,12 @@ impl JinraiApp {
                                                 .outline()
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::X))
-                                                .label("Reject (Alt+N)")
-                                                .tooltip(if pending.is_prompt_draft() {
+                                                .label(sc_hint("Reject (Alt+N)"))
+                                                .tooltip(sc_hint(if pending.is_prompt_draft() {
                                                     "Reject suggested prompt revision (Alt+N)"
                                                 } else {
                                                     "Reject pending Workspace file edit (Alt+N)"
-                                                })
+                                                }))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.resolve_pending_ws_approval(
                                                         false,
@@ -6414,12 +6423,12 @@ impl JinraiApp {
                                                 .primary()
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::Check))
-                                                .label("Approve (Alt+Y)")
-                                                .tooltip(if pending.is_prompt_draft() {
+                                                .label(sc_hint("Approve (Alt+Y)"))
+                                                .tooltip(sc_hint(if pending.is_prompt_draft() {
                                                     "Apply suggested revision to prompt (Alt+Y)"
                                                 } else {
                                                     "Apply pending Workspace file edit to disk (Alt+Y)"
-                                                })
+                                                }))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.resolve_pending_ws_approval(
                                                         true,
@@ -6434,7 +6443,7 @@ impl JinraiApp {
                                                     .primary()
                                                     .large().h(px(28.)).px_2()
                                                     .label(format!("All ({total})"))
-                                                    .tooltip("Approve and apply all queued Workspace file edits (Alt+Shift+Y)")
+                                                    .tooltip(sc_hint("Approve and apply all queued Workspace file edits (Alt+Shift+Y)"))
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.approve_all_pending_ws_approvals(
                                                             Some(window),
@@ -6537,7 +6546,7 @@ impl JinraiApp {
                                                 .outline()
                                                 .xsmall()
                                                 .icon(Icon::new(IconName::CircleQuestionMark))
-                                                .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
+                                                .tooltip(sc_hint("Help & Shortcuts (F1 • Ctrl+/)"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.ai_drawer.open = false;
                                                     this.show_shortcuts_doc(window, cx);
@@ -6564,7 +6573,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::CircleQuestionMark))
-                                        .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
+                                        .tooltip(sc_hint("Help & Shortcuts (F1 • Ctrl+/)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.ai_drawer.open = false;
                                             this.show_shortcuts_doc(window, cx);
@@ -6758,7 +6767,7 @@ impl JinraiApp {
                                                     cx.stop_propagation();
                                                 }),
                                             )
-                                            .child("Shortcuts (Ctrl+/)"),
+                                            .child(sc_hint("Shortcuts (Ctrl+/)")),
                                     )
                                     .child(
                                         div()
@@ -7154,7 +7163,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::ZoomOut))
-                                            .tooltip("Zoom Out (Scroll Down • Ctrl+-)")
+                                            .tooltip(sc_hint("Zoom Out (Scroll Down • Ctrl+-)"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.lightbox_zoom_at(1.0 / 1.25, None, cx);
                                             })),
@@ -7164,7 +7173,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::ZoomIn))
-                                            .tooltip("Zoom In (Scroll Up • Ctrl+=)")
+                                            .tooltip(sc_hint("Zoom In (Scroll Up • Ctrl+=)"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.lightbox_zoom_at(1.25, None, cx);
                                             })),
@@ -7174,7 +7183,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Frame))
-                                            .tooltip("Fit to Frame (Double-click • Ctrl+0)")
+                                            .tooltip(sc_hint("Fit to Frame (Double-click • Ctrl+0)"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.lightbox_reset_fit(cx);
                                             })),
@@ -8873,7 +8882,7 @@ impl JinraiApp {
                                     .px_2()
                                     .icon(Icon::new(IconName::Check))
                                     .label("Save")
-                                    .tooltip("Save negative prompt & close (Ctrl+Enter)")
+                                    .tooltip(sc_hint("Save negative prompt & close (Ctrl+Enter)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_negative_prompt_from_popover(true, window, cx);
                                     })),

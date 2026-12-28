@@ -226,6 +226,7 @@ pub use tables::{
 };
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
+    path_to_file_uri, percent_decode_file_path,
 };
 pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use workspace::{

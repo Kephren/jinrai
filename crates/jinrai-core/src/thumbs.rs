@@ -80,6 +80,58 @@ pub fn lookup_cached_thumbnail(src: &Path, cache_dir: &Path, max_px: u32) -> Opt
     dst.is_file().then_some(dst)
 }
 
+/// Converts an absolute filesystem path into a CommonMark-safe `file://` URI, percent-encoding
+/// characters that break Markdown image/link parsing (spaces in macOS `Application Support` or
+/// iCloud Drive, parentheses, brackets, `#`, `?`, `%`) while leaving normal path chars untouched.
+pub fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len() + 16);
+    out.push_str("file://");
+    for ch in raw.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '[' => out.push_str("%5B"),
+            ']' => out.push_str("%5D"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Decodes `%XX` percent-escapes in a `file://` path (UTF-8 safe) back into a filesystem path.
+pub fn percent_decode_file_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Extracts local `file://` image paths from a Markdown transcript so they can be pre-thumbnailed in background.
 pub fn extract_local_file_paths(markdown: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -89,14 +141,14 @@ pub fn extract_local_file_paths(markdown: &str) -> Vec<PathBuf> {
         let end = after
             .find(|c: char| matches!(c, ')' | ']' | '"' | '\'' | ' ' | '\n' | '\r' | '\t'))
             .unwrap_or(after.len());
-        let raw_path = &after[..end];
-        let low = raw_path.to_ascii_lowercase();
+        let decoded = percent_decode_file_path(&after[..end]);
+        let low = decoded.to_ascii_lowercase();
         if low.ends_with(".png")
             || low.ends_with(".jpg")
             || low.ends_with(".jpeg")
             || low.ends_with(".webp")
         {
-            let p = PathBuf::from(raw_path);
+            let p = PathBuf::from(decoded);
             if !out.contains(&p) {
                 out.push(p);
             }
@@ -136,5 +188,18 @@ mod tests {
         let md = "[![a](file:///tmp/x.png)](file:///tmp/x.png) [folder](file:///tmp) ![b](file:///tmp/y.webp)";
         let paths = extract_local_file_paths(md);
         assert_eq!(paths, vec![PathBuf::from("/tmp/x.png"), PathBuf::from("/tmp/y.webp")]);
+    }
+
+    #[test]
+    fn file_uri_roundtrips_macos_application_support_and_icloud_spaces() {
+        let p = Path::new("/Users/alice/Library/Application Support/ai.jinr.jinrai/My Project (1)/shot #2.png");
+        let uri = path_to_file_uri(p);
+        assert_eq!(
+            uri,
+            "file:///Users/alice/Library/Application%20Support/ai.jinr.jinrai/My%20Project%20%281%29/shot%20%232.png"
+        );
+        let md = format!("[![shot]({uri})]({uri})");
+        let extracted = extract_local_file_paths(&md);
+        assert_eq!(extracted, vec![p.to_path_buf()]);
     }
 }

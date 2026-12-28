@@ -3786,8 +3786,11 @@ impl JinraiApp {
             && self.llm.streaming_thinking.is_empty()
         {
             let active_prov = self.active_llm_provider();
+            let cfg_display = display_config_subpath("config.toml");
+            let db_display = display_data_subpath("jinrai.db");
+            let help_key = if cfg!(target_os = "macos") { "⌘/" } else { "Ctrl+/" };
             return format!(
-                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`)\n- **Model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** `~/.local/share/jinrai/jinrai.db`\n- Click **`jinr.ai`** (top-right) or press **`Ctrl+/`** to view keyboard shortcuts.\n",
+                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`)\n- **Model:** `{}`\n- **Config:** `{cfg_display}` • **Sessions:** `{db_display}`\n- Click **`jinr.ai`** (top-right) or press **`{help_key}`** to view keyboard shortcuts.\n",
                 active_prov.name,
                 active_prov.base_url,
                 if self.llm.selected_model.is_empty() {

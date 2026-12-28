@@ -1378,7 +1378,7 @@ impl JinraiApp {
                     .px_3()
                     .text_base()
                     .text_color(muted_fg)
-                    .child("Queue is empty — trigger Alt+Enter, Re-render, Matrix, or Spark while rendering to queue jobs."),
+                    .child(sc_hint("Queue is empty — trigger Alt+Enter, Re-render, Matrix, or Spark while rendering to queue jobs.")),
             );
         } else {
             let fallback_wf = self

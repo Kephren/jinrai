@@ -86,7 +86,7 @@ impl JinraiApp {
                     .outline()
                     .large().h(px(28.)).px_2()
                     .label("All Sessions")
-                    .tooltip("Search across all sessions (Ctrl+Shift+F)")
+                    .tooltip(sc_hint("Search across all sessions (Ctrl+Shift+F)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let cur = this.results.find_input.read(cx).value().to_string();
                         this.results.find_bar_open = false;
@@ -1128,7 +1128,7 @@ impl JinraiApp {
                                         .primary()
                                         .small()
                                         .icon(Icon::new(IconName::ArrowDownToLine))
-                                        .tooltip("Jump to most recent entry & resume autoscroll (Ctrl+Shift+↓)")
+                                        .tooltip(sc_hint("Jump to most recent entry & resume autoscroll (Ctrl+Shift+↓)"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.jump_results_to_bottom(cx);
                                         })),
@@ -1627,7 +1627,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::X))
-                                        .tooltip("Discard unsaved edits & exit (Ctrl+L / :q!)")
+                                        .tooltip(sc_hint("Discard unsaved edits & exit (Ctrl+L / :q!)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.cancel_edit_ws_file(window, cx);
                                         })),
@@ -1853,7 +1853,7 @@ impl JinraiApp {
                     "● Comfy Session".to_string()
                 };
                 let preview = if active_text.is_empty() {
-                    "No active prompt yet — type & pin, or run Alt+Enter / /draw".to_string()
+                    sc_hint("No active prompt yet — type & pin, or run Alt+Enter / /draw")
                 } else {
                     let one_line: String = active_text
                         .split_whitespace()
@@ -1888,7 +1888,7 @@ impl JinraiApp {
                 } else if let Some(ref neg) = eff_neg {
                     format!("Session Negative Prompt ({neg_src}): {neg}")
                 } else {
-                    "Set session negative prompt override (Alt+Shift+N • inherits workflow baseline)".to_string()
+                    sc_hint("Set session negative prompt override (Alt+Shift+N • inherits workflow baseline)")
                 };
                 let has_active_prompt = self.comfy.active_prompt.is_some();
                 let neg_btn = {
@@ -2047,12 +2047,19 @@ impl JinraiApp {
                                 if this.handle_lexicon_prompt_keydown(ev, window, cx) {
                                     return;
                                 }
-                                if ks.modifiers.control
+                                let is_completion_chord = (ks.modifiers.control
                                     && !ks.modifiers.alt
                                     && !ks.modifiers.platform
                                     && !ks.modifiers.shift
-                                    && (ks.key == "space" || ks.key == " ")
-                                {
+                                    && (ks.key == "space" || ks.key == " "))
+                                    || (cfg!(target_os = "macos")
+                                        && !ks.modifiers.control
+                                        && !ks.modifiers.shift
+                                        && ks.modifiers.alt
+                                        && ((!ks.modifiers.platform && ks.key == "escape")
+                                            || (ks.modifiers.platform
+                                                && (ks.key == "space" || ks.key == " "))));
+                                if is_completion_chord {
                                     this.open_floating_completions(window, cx);
                                     cx.stop_propagation();
                                     return;
@@ -2111,7 +2118,7 @@ impl JinraiApp {
                                             }
                                             if issue.rule_name == RULE_WORD_ECHO {
                                                 menu = menu.menu(
-                                                    "Echo: Synonyms in Lexicon (Alt+L)",
+                                                    sc_hint("Echo: Synonyms in Lexicon (Alt+L)"),
                                                     Box::new(OpenLexicon),
                                                 );
                                             }
@@ -2129,7 +2136,7 @@ impl JinraiApp {
                                                 .separator();
                                         }
                                         menu.menu(
-                                            "Define & Synonyms (Alt+L)",
+                                            sc_hint("Define & Synonyms (Alt+L)"),
                                             Box::new(OpenLexicon),
                                         )
                                         .separator()
@@ -2401,7 +2408,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Clock))
-                                    .tooltip("Reverse prompt history search — active session (Ctrl+R)")
+                                    .tooltip(sc_hint("Reverse prompt history search — active session (Ctrl+R)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_history_search(window, cx);
                                     }));
@@ -2625,8 +2632,8 @@ impl JinraiApp {
                                     )
                                     .truncate()
                                     .test_support()
-                                    .aria_label(self.status_text.clone())
-                                    .child(self.status_text.clone()),
+                                    .aria_label(sc_hint(&self.status_text))
+                                    .child(sc_hint(&self.status_text)),
                             )
                             .when(self.prompt.grammar_enabled, |row| {
                                 let cnt = self.prompt.grammar_issues.len();
@@ -2661,7 +2668,7 @@ impl JinraiApp {
                                         .hover(|s| s.border_color(cx.theme().primary))
                                         .tooltip(move |window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Quiet Grammar active — click to jump to next note • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle",
+                                                sc_hint("Quiet Grammar active — click to jump to next note • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle"),
                                             )
                                             .build(window, cx)
                                         })
@@ -2691,7 +2698,7 @@ impl JinraiApp {
                             .gap_1p5()
                             .when(busy || self.comfy.busy || !self.comfy.queue.is_empty(), |el| {
                                 let comfy_only = !busy && (self.comfy.busy || !self.comfy.queue.is_empty());
-                                let stop_tip = if comfy_only && !self.comfy.queue.is_empty() {
+                                let stop_tip = sc_hint(&if comfy_only && !self.comfy.queue.is_empty() {
                                     format!(
                                         "Stop active ComfyUI render & clear {} queued (Ctrl+.)",
                                         self.comfy.queue.len()
@@ -2700,7 +2707,7 @@ impl JinraiApp {
                                     "Stop active ComfyUI render (Ctrl+.)".to_string()
                                 } else {
                                     "Stop LLM generation or ComfyUI render (Ctrl+.)".to_string()
-                                };
+                                });
                                 el.child(
                                     Button::new("stop-btn")
                                         .danger()
@@ -2756,11 +2763,11 @@ impl JinraiApp {
                                     let btn = Button::new("direct-comfy-btn")
                                         .xsmall()
                                         .icon(Icon::new(IconName::Paintbrush))
-                                        .tooltip(if comfy_busy {
+                                        .tooltip(sc_hint(if comfy_busy {
                                             "Queue exact prompt for ComfyUI — runs after current render (Alt+Enter)"
                                         } else {
                                             "Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)"
-                                        })
+                                        }))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.send_direct_comfy_from_prompt(window, cx);
                                         }));
@@ -2775,7 +2782,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Compass))
-                                            .tooltip("Direct web search + AI summary (Ctrl+Shift+Enter)")
+                                            .tooltip(sc_hint("Direct web search + AI summary (Ctrl+Shift+Enter)"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.send_direct_search_from_prompt(window, cx);
                                             })),
@@ -2880,7 +2887,7 @@ impl JinraiApp {
                                     } else {
                                         "Send"
                                     })
-                                    .tooltip(if alt_comfy {
+                                    .tooltip(sc_hint(if alt_comfy {
                                         if comfy_busy {
                                             "Queue exact prompt for ComfyUI — runs after current render (Alt+Enter)"
                                         } else {
@@ -2892,7 +2899,7 @@ impl JinraiApp {
                                         "Update entry in place and re-run (Ctrl+Enter)"
                                     } else {
                                         "Send prompt (Ctrl+Enter)"
-                                    })
+                                    }))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if alt_comfy {
                                             this.send_direct_comfy_from_prompt(window, cx);
@@ -2907,7 +2914,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::CircleQuestionMark))
-                                        .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
+                                        .tooltip(sc_hint("Help & Shortcuts (F1 • Ctrl+/)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.show_shortcuts_doc(window, cx);
                                         })),
@@ -3596,7 +3603,7 @@ impl JinraiApp {
                         }
                         if issue.rule_name == RULE_WORD_ECHO {
                             menu = menu.menu(
-                                "Echo: Synonyms in Lexicon (Alt+L)",
+                                sc_hint("Echo: Synonyms in Lexicon (Alt+L)"),
                                 Box::new(OpenLexicon),
                             );
                         }
@@ -3611,7 +3618,7 @@ impl JinraiApp {
                             )
                             .separator();
                     }
-                    menu.menu("Define & Synonyms (Alt+L)", Box::new(OpenLexicon))
+                    menu.menu(sc_hint("Define & Synonyms (Alt+L)"), Box::new(OpenLexicon))
                         .separator()
                         .menu("Cut", Box::new(InputCut))
                         .menu("Copy", Box::new(InputCopy))
@@ -3636,12 +3643,18 @@ impl JinraiApp {
                 if this.handle_lexicon_prompt_keydown(ev, window, cx) {
                     return;
                 }
-                if ks.modifiers.control
+                let is_completion_chord = (ks.modifiers.control
                     && !ks.modifiers.alt
                     && !ks.modifiers.platform
                     && !ks.modifiers.shift
-                    && (ks.key == "space" || ks.key == " ")
-                {
+                    && (ks.key == "space" || ks.key == " "))
+                    || (cfg!(target_os = "macos")
+                        && !ks.modifiers.control
+                        && !ks.modifiers.shift
+                        && ks.modifiers.alt
+                        && ((!ks.modifiers.platform && ks.key == "escape")
+                            || (ks.modifiers.platform && (ks.key == "space" || ks.key == " "))));
+                if is_completion_chord {
                     this.open_floating_completions(window, cx);
                     cx.stop_propagation();
                     return;
@@ -3771,7 +3784,7 @@ impl JinraiApp {
                 .outline()
                 .xsmall()
                 .icon(Icon::new(IconName::Columns2))
-                .tooltip("Toggle Reference & Preview pane (Alt+D • Alt+Shift+P picks ref)")
+                .tooltip(sc_hint("Toggle Reference & Preview pane (Alt+D • Alt+Shift+P picks ref)"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.layout.zen_preview_open = !this.layout.zen_preview_open;
                     if this.layout.zen_preview_open {
@@ -3795,7 +3808,7 @@ impl JinraiApp {
             } else {
                 IconName::Moon
             }))
-            .tooltip("Toggle Dark / Light theme (Ctrl+Shift+L)")
+            .tooltip(sc_hint("Toggle Dark / Light theme (Ctrl+Shift+L)"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_theme_mode(window, cx);
             }));
@@ -3805,7 +3818,7 @@ impl JinraiApp {
                 .outline()
                 .xsmall()
                 .icon(Icon::new(IconName::BookOpen))
-                .tooltip("Dictionary & Thesaurus for word at cursor (Alt+L • Vim: K)")
+                .tooltip(sc_hint("Dictionary & Thesaurus for word at cursor (Alt+L • Vim: K)"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_lexicon_at_cursor(window, cx);
                 }));
@@ -3817,7 +3830,7 @@ impl JinraiApp {
                 .outline()
                 .xsmall()
                 .icon(Icon::new(IconName::MessageSquareText))
-                .tooltip("Toggle docked AI Writing Companion & Creative tools (Alt+I)")
+                .tooltip(sc_hint("Toggle docked AI Writing Companion & Creative tools (Alt+I)"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_ai_drawer(window, cx);
                 }));
@@ -4104,7 +4117,7 @@ impl JinraiApp {
                                         .bg(theme.warning)
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Unsaved changes — press Ctrl+S or :w to save",
+                                                sc_hint("Unsaved changes — press Ctrl+S or :w to save"),
                                             )
                                             .build(window, cx)
                                         }),
@@ -4116,7 +4129,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Save))
-                                        .tooltip("Save in place (Ctrl+S / :w)")
+                                        .tooltip(sc_hint("Save in place (Ctrl+S / :w)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_active_doc_shortcut(window, cx);
                                         }));
@@ -4143,7 +4156,7 @@ impl JinraiApp {
                                     .primary()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Minimize2))
-                                    .tooltip("Return from Zen Mode (Ctrl+Shift+Z / F11)")
+                                    .tooltip(sc_hint("Return from Zen Mode (Ctrl+Shift+Z / F11)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_zen_mode(window, cx);
                                     })),
@@ -4197,8 +4210,8 @@ impl JinraiApp {
                                         .outline()
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::X))
-                                        .label("Reject (Alt+N)")
-                                        .tooltip("Reject pending Workspace file edit (Alt+N)")
+                                        .label(sc_hint("Reject (Alt+N)"))
+                                        .tooltip(sc_hint("Reject pending Workspace file edit (Alt+N)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(
                                                 false,
@@ -4212,8 +4225,8 @@ impl JinraiApp {
                                         .primary()
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
-                                        .label("Approve (Alt+Y)")
-                                        .tooltip("Apply pending Workspace file edit to disk (Alt+Y)")
+                                        .label(sc_hint("Approve (Alt+Y)"))
+                                        .tooltip(sc_hint("Apply pending Workspace file edit to disk (Alt+Y)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(
                                                 true,
@@ -4228,7 +4241,7 @@ impl JinraiApp {
                                             .primary()
                                             .large().h(px(28.)).px_2()
                                             .label(format!("Approve All ({total})"))
-                                            .tooltip("Approve and apply all queued Workspace file edits (Alt+Shift+Y)")
+                                            .tooltip(sc_hint("Approve and apply all queued Workspace file edits (Alt+Shift+Y)"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.approve_all_pending_ws_approvals(
                                                     Some(window),
@@ -4307,7 +4320,7 @@ impl JinraiApp {
                                     .text_base()
                                     .text_color(fg.opacity(0.84))
                                     .truncate()
-                                    .child(self.status_text.clone()),
+                                    .child(sc_hint(&self.status_text)),
                             ),
                     )
                     .child(
@@ -4338,7 +4351,7 @@ impl JinraiApp {
                                         .hover(|s| s.border_color(primary))
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Spelling & grammar notes — click or F8 next • right-click or Shift+F8 prev • Ctrl+Space fix (Vim: ]s / [s / z= / zg)",
+                                                sc_hint("Spelling & grammar notes — click or F8 next • right-click or Shift+F8 prev • Ctrl+Space fix (Vim: ]s / [s / z= / zg)"),
                                             )
                                             .build(window, cx)
                                         })
@@ -4376,7 +4389,7 @@ impl JinraiApp {
                                         .hover(|s| s.border_color(primary))
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Grammar mode — click or Alt+Shift+M to cycle (Light • Standard • Strict)",
+                                                sc_hint("Grammar mode — click or Alt+Shift+M to cycle (Light • Standard • Strict)"),
                                             )
                                             .build(window, cx)
                                         })
@@ -4402,7 +4415,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Terminal))
-                                    .tooltip("Toggle Prompt Vim mode (Alt+Shift+V • ]s/[s issues • z= fix • zg learn • K Lexicon)")
+                                    .tooltip(sc_hint("Toggle Prompt Vim mode (Alt+Shift+V • ]s/[s issues • z= fix • zg learn • K Lexicon)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_vim_mode(window, cx);
                                     }));
@@ -4417,7 +4430,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::SpellCheck))
-                                    .tooltip("Toggle live Hunspell spellcheck (Alt+Shift+S • F8 jump • Ctrl+Space fix)")
+                                    .tooltip(sc_hint("Toggle live Hunspell spellcheck (Alt+Shift+S • F8 jump • Ctrl+Space fix)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_spellcheck(cx);
                                     }));
@@ -4428,7 +4441,7 @@ impl JinraiApp {
                                 }
                             })
                             .child({
-                                let g_tip = if self.prompt.grammar_enabled {
+                                let g_tip = sc_hint(&if self.prompt.grammar_enabled {
                                     format!(
                                         "Grammar ON ({} • {}) — Alt+Shift+G toggle • Alt+Shift+M cycle mode",
                                         self.prompt.grammar_mode.label(),
@@ -4439,7 +4452,7 @@ impl JinraiApp {
                                         "Toggle quiet local Grammar check (OFF • mode: {} • Alt+Shift+G • Alt+Shift+M)",
                                         self.prompt.grammar_mode.label()
                                     )
-                                };
+                                });
                                 let btn = Button::new("zen-grammar-btn")
                                     .outline()
                                     .xsmall()
@@ -4480,7 +4493,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::CircleQuestionMark))
-                                    .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
+                                    .tooltip(sc_hint("Help & Shortcuts (F1 • Ctrl+/)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_shortcuts_doc(window, cx);
                                     })),
@@ -4610,11 +4623,11 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::RefreshCw))
-                            .tooltip(if active_ref.is_some() {
+                            .tooltip(sc_hint(if active_ref.is_some() {
                                 "Reload reference document from disk"
                             } else {
                                 "Refresh preview snapshot from editor (Ctrl+S also refreshes)"
-                            })
+                            }))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_active_zen_reference(cx);
                             })),
@@ -4645,7 +4658,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Close Reference & Preview pane (Alt+D)")
+                            .tooltip(sc_hint("Close Reference & Preview pane (Alt+D)"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.layout.maximized_pane == Some(MaximizedPane::ZenReference) {
                                     this.layout.maximized_pane = None;
@@ -4711,7 +4724,7 @@ impl JinraiApp {
                         .h(px(26.))
                         .px_2()
                         .label(label)
-                        .tooltip(tip)
+                        .tooltip(sc_hint(tip))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_zen_reference_tab(Some(idx), cx);
                         }));
@@ -4740,7 +4753,7 @@ impl JinraiApp {
                     .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::Plus))
-                    .tooltip("Add Reference document (Alt+Shift+P)")
+                    .tooltip(sc_hint("Add Reference document (Alt+Shift+P)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_picker(PickerKind::ZenReferenceDoc, window, cx);
                     })),
@@ -4888,7 +4901,7 @@ impl JinraiApp {
                 .h(px(26.))
                 .px_2()
                 .label(label)
-                .tooltip(tip)
+                .tooltip(sc_hint(tip))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.switch_zen_companion_tab(tab, window, cx);
                 }));
@@ -5011,7 +5024,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Close Companion pane (Alt+I while focused here)")
+                            .tooltip(sc_hint("Close Companion pane (Alt+I while focused here)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.layout.maximized_pane == Some(MaximizedPane::ZenCompanion) {
                                     this.layout.maximized_pane = None;
@@ -5739,7 +5752,7 @@ impl JinraiApp {
                             .primary()
                             .xsmall()
                             .icon(Icon::new(IconName::Check))
-                            .tooltip("Accept focused suggestion (Enter / Alt+Y)")
+                            .tooltip(sc_hint("Accept focused suggestion (Enter / Alt+Y)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.resolve_zen_redline_active(true, window, cx);
                             })),
@@ -5749,7 +5762,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Reject focused suggestion (Backspace / Alt+N)")
+                            .tooltip(sc_hint("Reject focused suggestion (Backspace / Alt+N)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.resolve_zen_redline_active(false, window, cx);
                             })),
@@ -5759,7 +5772,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::ShieldCheck))
-                            .tooltip("Accept all remaining suggestions into draft buffer (Alt+Shift+Y)")
+                            .tooltip(sc_hint("Accept all remaining suggestions into draft buffer (Alt+Shift+Y)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.accept_all_zen_redline(window, cx);
                             })),
@@ -5903,7 +5916,7 @@ impl JinraiApp {
                                     .primary()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Check))
-                                    .tooltip("Accept suggestion (Enter / Alt+Y)")
+                                    .tooltip(sc_hint("Accept suggestion (Enter / Alt+Y)"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.resolve_zen_redline_change(active_id, true, window, cx);
                                     })),
@@ -5913,7 +5926,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
-                                    .tooltip("Reject suggestion (Backspace / Alt+N)")
+                                    .tooltip(sc_hint("Reject suggestion (Backspace / Alt+N)"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.resolve_zen_redline_change(active_id, false, window, cx);
                                     })),
@@ -5999,11 +6012,11 @@ impl JinraiApp {
                 GrammarSeverity::Style => format!("Style ({})", self.prompt.grammar_mode.label()),
             },
         };
-        let footer_hint = if issue.rule_name == RULE_WORD_ECHO {
+        let footer_hint = sc_hint(if issue.rule_name == RULE_WORD_ECHO {
             "Right-click, Ctrl+Space, or Alt+L for Lexicon synonyms"
         } else {
             "Right-click or Ctrl+Space to fix"
-        };
+        });
         let suggestion_line = issue
             .suggestions
             .first()

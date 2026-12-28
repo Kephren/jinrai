@@ -388,7 +388,10 @@ impl JinraiApp {
         let Some(found) = resolve_comfy_workflow(&self.comfy.workflows, workflow_req) else {
             let names: Vec<&str> = self.comfy.workflows.iter().map(|w| w.stem.as_str()).collect();
             self.status_text = SharedString::from(if names.is_empty() {
-                "No ComfyUI workflows found in ~/.config/jinrai/comfy-workflows".to_string()
+                format!(
+                    "No ComfyUI workflows found in {}",
+                    display_config_subpath("comfy-workflows")
+                )
             } else {
                 format!(
                     "Workflow '{}' not found. Available: {}",
@@ -1043,11 +1046,14 @@ impl JinraiApp {
             let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, wf_req)
                 .or_else(|| resolve_comfy_workflow(&self.comfy.workflows, active_wf_req))
             else {
-                let err_msg =
-                    "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)";
+                let err_msg = format!(
+                    "No ComfyUI workflow JSON found in {} ({})",
+                    display_config_subpath("comfy-workflows"),
+                    if cfg!(target_os = "macos") { "⌘⌥G" } else { "Alt+G" }
+                );
                 if let Ok(turn) =
                     self.store
-                        .append_turn(&session_id, "error", err_msg, "", "ComfyUI")
+                        .append_turn(&session_id, "error", &err_msg, "", "ComfyUI")
                     && self.active_session_id == session_id
                 {
                     self.turns.push(turn);
@@ -1480,19 +1486,22 @@ impl JinraiApp {
             .or(active_workflow.as_deref())
             .unwrap_or("");
         let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, wf_req) else {
-            let err_msg =
-                "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)";
+            let err_msg = format!(
+                "No ComfyUI workflow JSON found in {} ({})",
+                display_config_subpath("comfy-workflows"),
+                if cfg!(target_os = "macos") { "⌘⌥G" } else { "Alt+G" }
+            );
             let is_active = self.active_session_id == session_id;
             if let Some(ref uid) = in_place_user_turn_id {
                 let _ = self
                     .store
-                    .replace_error_note_for_user_turn(&session_id, uid, err_msg, "ComfyUI");
+                    .replace_error_note_for_user_turn(&session_id, uid, &err_msg, "ComfyUI");
                 if is_active {
                     self.turns = self.store.list_turns(&session_id).unwrap_or_default();
                 }
             } else if let Ok(turn) =
                 self.store
-                    .append_turn(&session_id, "error", err_msg, "", "ComfyUI")
+                    .append_turn(&session_id, "error", &err_msg, "", "ComfyUI")
                 && is_active
             {
                 self.turns.push(turn);
@@ -2030,9 +2039,11 @@ impl JinraiApp {
         match spec.axis {
             MatrixAxis::Seeds => {
                 let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, active_wf_req) else {
-                    self.status_text = SharedString::from(
-                        "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
-                    );
+                    self.status_text = SharedString::from(format!(
+                        "No ComfyUI workflow JSON found in {} ({})",
+                        display_config_subpath("comfy-workflows"),
+                        if cfg!(target_os = "macos") { "⌘⌥G" } else { "Alt+G" }
+                    ));
                     cx.notify();
                     return;
                 };
@@ -2051,18 +2062,21 @@ impl JinraiApp {
                     }
                 }
                 if jobs.is_empty() {
-                    self.status_text = SharedString::from(
-                        "None of the requested workflows matched ~/.config/jinrai/comfy-workflows",
-                    );
+                    self.status_text = SharedString::from(format!(
+                        "None of the requested workflows matched {}",
+                        display_config_subpath("comfy-workflows")
+                    ));
                     cx.notify();
                     return;
                 }
             }
             MatrixAxis::AspectRatios => {
                 let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, active_wf_req) else {
-                    self.status_text = SharedString::from(
-                        "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
-                    );
+                    self.status_text = SharedString::from(format!(
+                        "No ComfyUI workflow JSON found in {} ({})",
+                        display_config_subpath("comfy-workflows"),
+                        if cfg!(target_os = "macos") { "⌘⌥G" } else { "Alt+G" }
+                    ));
                     cx.notify();
                     return;
                 };
@@ -2332,9 +2346,11 @@ impl JinraiApp {
     ) {
         let active_wf_req = active_workflow.as_deref().unwrap_or("");
         let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, active_wf_req) else {
-            self.status_text = SharedString::from(
-                "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
-            );
+            self.status_text = SharedString::from(format!(
+                "No ComfyUI workflow JSON found in {} ({})",
+                display_config_subpath("comfy-workflows"),
+                if cfg!(target_os = "macos") { "⌘⌥G" } else { "Alt+G" }
+            ));
             cx.notify();
             self.drain_comfy_queue(cx);
             return;

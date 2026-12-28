@@ -71,10 +71,10 @@ cp "$ROOT_DIR/packaging/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT_DIR/assets/jinrai.png" "$APP_DIR/Contents/Resources/jinrai.png"
 cp -R "$ROOT_DIR/skills/." "$APP_DIR/Contents/Resources/skills/"
 
-# Stamp bundle version dynamically from Cargo.toml & release tag
+# Stamp bundle version dynamically from Cargo.toml (CFBundleVersion must remain numeric dot-separated per Apple spec)
 if command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${PKG_VER}" "$APP_DIR/Contents/Info.plist" || true
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${RELEASE_TAG}" "$APP_DIR/Contents/Info.plist" || true
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${PKG_VER}" "$APP_DIR/Contents/Info.plist" || true
 fi
 
 # Build a native Retina .icns app icon on macOS using built-in sips + iconutil

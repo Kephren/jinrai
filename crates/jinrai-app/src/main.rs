@@ -25,8 +25,8 @@ use gpui_kit::{
             Delete as InputDelete, Editor, EditorState, Enter as InputEnter, Escape as InputEscape,
             GutterStyle, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft,
             MovePageDown, MovePageUp, MoveRight, MoveUp,
-            Paste as InputPaste, SelectAll as InputSelectAll, SpellChecker, Textarea,
-            TextareaState, spelling_context_menu,
+            Paste as InputPaste, Redo as InputRedo, SelectAll as InputSelectAll, SpellChecker,
+            Textarea, TextareaState, Undo as InputUndo, spelling_context_menu,
         },
         scroll::Scrollbar,
         select::{SearchableVec, Select, SelectEvent, SelectState},
@@ -141,6 +141,7 @@ use jinrai_core::{
     parse_html_document, parse_image_prompt_update, parse_mood_args, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
+    path_to_file_uri,
     probe_provider_model_thinking, probe_provider_models_batch, provider_browser_auth_kind,
     provider_capabilities_with_probe, provider_console_key_url, provider_setup_guide, rasterize_svg_to_png_bytes, read_style_guide,
     read_workspace_file,
@@ -182,7 +183,7 @@ mod workspace;
 mod tests;
 
 pub(crate) use helpers::*;
-pub(crate) use keybindings::bind_keys;
+pub(crate) use keybindings::{bind_keys, sc_hint};
 pub(crate) use slash_commands::SlashPromptPrep;
 pub(crate) use state::*;
 
@@ -1853,6 +1854,7 @@ fn main() {
         .map(|(c, p)| (c, Some(p)))
         .unwrap_or_else(|_| (JinraiConfig::default(), None));
 
+    let rt_for_run = rt.clone();
     gpui_kit::application()
         .with_assets(AllAssets)
         .run(move |cx| {
@@ -1876,13 +1878,70 @@ fn main() {
             );
             bind_keys(cx);
 
+            // Global Quit handler + native macOS Application menu + quit-on-last-window-close
+            // so closing the window (red X), pressing Cmd+Q / Ctrl+Q, or clicking Quit in the
+            // macOS menu bar / Dock ALWAYS exits Jinr.ai cleanly instead of leaving a zombie app.
+            cx.on_action(|_: &Quit, cx| {
+                cx.quit();
+            });
+            cx.set_menus(vec![
+                gpui_kit::gpui::Menu::new("Jinr.ai").items(vec![
+                    gpui_kit::gpui::MenuItem::os_submenu(
+                        "Services",
+                        gpui_kit::gpui::SystemMenuType::Services,
+                    ),
+                    gpui_kit::gpui::MenuItem::separator(),
+                    gpui_kit::gpui::MenuItem::action("Quit Jinr.ai", Quit),
+                ]),
+                gpui_kit::gpui::Menu::new("Edit").items(vec![
+                    gpui_kit::gpui::MenuItem::os_action(
+                        "Undo",
+                        InputUndo,
+                        gpui_kit::gpui::OsAction::Undo,
+                    ),
+                    gpui_kit::gpui::MenuItem::os_action(
+                        "Redo",
+                        InputRedo,
+                        gpui_kit::gpui::OsAction::Redo,
+                    ),
+                    gpui_kit::gpui::MenuItem::separator(),
+                    gpui_kit::gpui::MenuItem::os_action(
+                        "Cut",
+                        InputCut,
+                        gpui_kit::gpui::OsAction::Cut,
+                    ),
+                    gpui_kit::gpui::MenuItem::os_action(
+                        "Copy",
+                        InputCopy,
+                        gpui_kit::gpui::OsAction::Copy,
+                    ),
+                    gpui_kit::gpui::MenuItem::os_action(
+                        "Paste",
+                        InputPaste,
+                        gpui_kit::gpui::OsAction::Paste,
+                    ),
+                    gpui_kit::gpui::MenuItem::os_action(
+                        "Select All",
+                        InputSelectAll,
+                        gpui_kit::gpui::OsAction::SelectAll,
+                    ),
+                ]),
+            ]);
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+
             let bounds = WindowBounds::centered(None, size(px(1280.), px(820.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(bounds),
                 ..WindowOptions::default()
             };
 
-            let rt_win = rt.clone();
+            let rt_win = rt_for_run.clone();
             let cfg_win = config.clone();
             let cfg_path_win = config_path.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
@@ -1891,4 +1950,11 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
+
+    // Bound Tokio shutdown so background blocking tasks (e.g. disk watcher / HTTP keepalives)
+    // can never hang process exit on macOS, Linux, or Windows.
+    if let Ok(runtime) = Arc::try_unwrap(rt) {
+        runtime.shutdown_timeout(Duration::from_millis(250));
+    }
+    std::process::exit(0);
 }

@@ -8,6 +8,32 @@ pub(crate) fn format_platform_combo(combo: &str) -> String {
     format_combo_for_platform(combo, cfg!(target_os = "macos"))
 }
 
+/// Rewrites inline shortcut hints inside tooltips, labels, and status messages
+/// (e.g. `"Send prompt (Ctrl+Enter)"`, `"Toggle theme (Ctrl+Shift+L)"`, `"Approve (Alt+Y)"`)
+/// into native macOS modifier glyphs (`⌘`, `⌥`, `⌃`, `⇧`) on macOS while leaving
+/// Linux and Windows strings unchanged.
+pub(crate) fn sc_hint(text: impl AsRef<str>) -> String {
+    localize_shortcut_hint_for_platform(text.as_ref(), cfg!(target_os = "macos"))
+}
+
+pub(crate) fn localize_shortcut_hint_for_platform(text: &str, is_macos: bool) -> String {
+    if !is_macos || (!text.contains("Ctrl+") && !text.contains("Alt+")) {
+        return text.to_string();
+    }
+    text.replace(" • macOS: Cmd+Opt+I", "")
+        .replace("Alt+Shift+Enter", "⌥⇧Enter")
+        .replace("Alt+Enter", "⌥Enter")
+        .replace("Alt+Shift+", "⌘⌥⇧")
+        .replace("Alt+", "⌘⌥")
+        .replace("Ctrl+Space", "⌥Esc / ⌃Space")
+        .replace("Ctrl+Tab", "⌃Tab")
+        .replace("Ctrl+PgUp", "⌃PgUp")
+        .replace("Ctrl+PgDn", "⌃PgDn")
+        .replace("Ctrl+R", "⌘R / ⌃R")
+        .replace("Ctrl+Shift+", "⌘⇧")
+        .replace("Ctrl+", "⌘")
+}
+
 pub(crate) fn format_combo_for_platform(combo: &str, is_macos: bool) -> String {
     if !is_macos {
         return combo.to_string();
@@ -80,9 +106,9 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Ctrl + L", "Clear prompt (twice restores; :q! edit)"),
                 ("Ctrl + W", "Delete previous word (Insert mode)"),
                 ("Ctrl + U", "Delete to start of line (Insert mode)"),
-                ("Ctrl + R", "History search (Insert) / Redo (Vim Normal)"),
-                ("Ctrl + ↑ / ↓", "Recall previous / next prompt in history"),
-                ("Ctrl + Space", "Predictive menu & Spelling/Grammar Quick-Fix"),
+                ("Ctrl + R", "History search (Insert • macOS: ⌘R) / Redo (Vim Normal)"),
+                ("Ctrl + ↑ / ↓", "Recall previous / next prompt in history (macOS: ⌃⌥↑/↓)"),
+                ("Ctrl + Space", "Predictive menu & Spelling/Grammar Quick-Fix (macOS: ⌥Esc)"),
                 ("F8 / Shift + F8", "Jump to next / previous Spelling or Grammar note"),
                 ("Ctrl + J / K", "Next / prev item in active popup or search"),
                 ("Tab / →", "Accept ghost, slash, or predictive item"),
@@ -513,6 +539,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-k", CompactSession, None),
         KeyBinding::new("cmd-f", OpenFindBar, None),
         KeyBinding::new("cmd-shift-f", OpenGlobalSearch, None),
+        KeyBinding::new("cmd-r", OpenHistorySearch, None),
+        KeyBinding::new("ctrl-alt-up", HistoryPrev, None),
+        KeyBinding::new("ctrl-alt-down", HistoryNext, None),
+        KeyBinding::new("alt-escape", OpenPredictive, None),
+        KeyBinding::new("cmd-alt-space", OpenPredictive, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-b", ToggleTimeline, None),
         KeyBinding::new("cmd-p", OpenWorkspaceFiles, None),

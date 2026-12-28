@@ -1291,8 +1291,9 @@ fn resolve_image_data_uri(src: &str, workspace_dir: Option<&Path>) -> Option<Str
 }
 
 fn resolve_local_image_path(src: &str, workspace_dir: Option<&Path>) -> Option<PathBuf> {
-    let cleaned = src.trim().strip_prefix("file://").unwrap_or(src.trim());
-    let candidate = Path::new(cleaned);
+    let raw = src.trim().strip_prefix("file://").unwrap_or(src.trim());
+    let cleaned = crate::thumbs::percent_decode_file_path(raw);
+    let candidate = Path::new(&cleaned);
     if candidate.is_absolute() {
         return candidate.is_file().then(|| candidate.to_path_buf());
     }

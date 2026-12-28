@@ -1135,7 +1135,7 @@ impl JinraiApp {
         if let Ok(png_path) =
             ensure_cached_diagram_png(&rsvg.svg, &default_diagrams_cache_dir(), 1.5)
         {
-            let uri = format!("file://{}", png_path.to_string_lossy());
+            let uri = path_to_file_uri(&png_path);
             let body = format!(
                 "### {} ({})\n\n![{}]({uri})\n",
                 ds.title,
