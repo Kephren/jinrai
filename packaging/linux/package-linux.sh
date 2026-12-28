@@ -37,6 +37,7 @@ mkdir -p "$PAYLOAD_DIR/assets" "$PAYLOAD_DIR/packaging/linux"
 cp "$BIN_SRC" "$PAYLOAD_DIR/jinrai"
 chmod 755 "$PAYLOAD_DIR/jinrai"
 cp -R "$ROOT_DIR/skills" "$PAYLOAD_DIR/skills"
+cp -R "$ROOT_DIR/comfy-workflows" "$PAYLOAD_DIR/comfy-workflows"
 cp "$ROOT_DIR/assets/jinrai-64.png" "$PAYLOAD_DIR/assets/jinrai-64.png"
 cp "$ROOT_DIR/assets/jinrai-256.png" "$PAYLOAD_DIR/assets/jinrai-256.png"
 cp "$ROOT_DIR/assets/jinrai.png" "$PAYLOAD_DIR/assets/jinrai.png"
@@ -70,7 +71,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       echo "Usage: $0 [--prefix DIR] [--system] [--uninstall]"
-      echo "  Default installs to ~/.local (bin, desktop entry, icons, bundled skills)."
+      echo "  Default installs to ~/.local (bin, desktop entry, icons, bundled skills & sample workflows)."
       exit 0
       ;;
     *)
@@ -88,7 +89,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         "$SHARE_DIR/applications/jinrai.desktop" \
         "$SHARE_DIR/icons/hicolor/256x256/apps/jinrai.png" \
         "$SHARE_DIR/icons/hicolor/64x64/apps/jinrai.png"
-  rm -rf "$SHARE_DIR/jinrai/skills"
+  rm -rf "$SHARE_DIR/jinrai/skills" "$SHARE_DIR/jinrai/comfy-workflows"
   echo "Uninstalled Jinr.ai from $PREFIX"
   exit 0
 fi
@@ -103,8 +104,9 @@ install -m 755 "$SRC_DIR/jinrai" "$BIN_DIR/jinrai"
 install -m 644 "$SRC_DIR/packaging/linux/jinrai.desktop" "$SHARE_DIR/applications/jinrai.desktop"
 install -m 644 "$SRC_DIR/assets/jinrai-256.png" "$SHARE_DIR/icons/hicolor/256x256/apps/jinrai.png"
 install -m 644 "$SRC_DIR/assets/jinrai-64.png" "$SHARE_DIR/icons/hicolor/64x64/apps/jinrai.png"
-rm -rf "$SHARE_DIR/jinrai/skills"
+rm -rf "$SHARE_DIR/jinrai/skills" "$SHARE_DIR/jinrai/comfy-workflows"
 cp -R "$SRC_DIR/skills" "$SHARE_DIR/jinrai/skills"
+cp -R "$SRC_DIR/comfy-workflows" "$SHARE_DIR/jinrai/comfy-workflows"
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$SHARE_DIR/icons/hicolor" >/dev/null 2>&1 || true
@@ -166,6 +168,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 644 "$ROOT_DIR/assets/jinrai-256.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/jinrai.png"
   install -m 644 "$ROOT_DIR/assets/jinrai-64.png" "$DEB_ROOT/usr/share/icons/hicolor/64x64/apps/jinrai.png"
   cp -R "$ROOT_DIR/skills" "$DEB_ROOT/usr/share/jinrai/skills"
+  cp -R "$ROOT_DIR/comfy-workflows" "$DEB_ROOT/usr/share/jinrai/comfy-workflows"
   install -m 644 "$ROOT_DIR/LICENSE" "$DEB_ROOT/usr/share/doc/jinrai/copyright"
 
   INSTALLED_KB="$(du -sk "$DEB_ROOT/usr" | awk '{print $1}')"
@@ -206,6 +209,7 @@ if command -v zstd >/dev/null 2>&1; then
   install -m 644 "$ROOT_DIR/assets/jinrai-256.png" "$ARCH_PKG_ROOT/usr/share/icons/hicolor/256x256/apps/jinrai.png"
   install -m 644 "$ROOT_DIR/assets/jinrai-64.png" "$ARCH_PKG_ROOT/usr/share/icons/hicolor/64x64/apps/jinrai.png"
   cp -R "$ROOT_DIR/skills" "$ARCH_PKG_ROOT/usr/share/jinrai/skills"
+  cp -R "$ROOT_DIR/comfy-workflows" "$ARCH_PKG_ROOT/usr/share/jinrai/comfy-workflows"
   install -m 644 "$ROOT_DIR/LICENSE" "$ARCH_PKG_ROOT/usr/share/licenses/jinrai/LICENSE"
 
   PKG_BYTES="$(du -sb "$ARCH_PKG_ROOT/usr" | awk '{print $1}')"

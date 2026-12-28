@@ -255,6 +255,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\$target\release\jinrai.exe" $stage\
           Copy-Item -Recurse skills $stage\
+          Copy-Item -Recurse comfy-workflows $stage\
           Copy-Item LICENSE, README.md, CHANGELOG.md $stage\
           Set-Content -Path "$stage\VERSION" -Value $tag
           Compress-Archive -Path $stage -DestinationPath "target\release\bundle\${tag}-windows-x86_64.zip" -Force

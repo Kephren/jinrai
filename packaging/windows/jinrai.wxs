@@ -1,5 +1,5 @@
 <?ifndef Version?>
-  <?define Version = "1.0.257"?>
+  <?define Version = "1.0.258"?>
 <?endif?>
 <?ifndef RepoRoot?>
   <?define RepoRoot = "."?>
@@ -21,6 +21,7 @@
           <File Id="LicenseTxt" Source="$(var.RepoRoot)\LICENSE" KeyPath="yes" />
         </Component>
         <Directory Id="SKILLSDIR" Name="skills" />
+        <Directory Id="WORKFLOWSDIR" Name="comfy-workflows" />
       </Directory>
     </StandardDirectory>
 
@@ -52,6 +53,7 @@
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
       <Files Directory="SKILLSDIR" Include="$(var.RepoRoot)\skills\**" />
+      <Files Directory="WORKFLOWSDIR" Include="$(var.RepoRoot)\comfy-workflows\**" />
     </Feature>
   </Package>
 </Wix>

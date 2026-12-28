@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.258] — 2026-12-27
+
+### Highlights
+- **Pre-Bundled Sample MOSS-Image & Qwen-Image ComfyUI Workflows:** Fresh installs on Linux, macOS, and Windows now ship with four ready-to-use ComfyUI API-format workflow templates (`moss-quality`, `moss-turbo`, `qwen-quality`, `qwen-turbo`) seeded automatically on first run and restorable anytime with one click (`✦`) in **Providers → ComfyUI (`Alt+G`)**.
+
+### Added
+- **Bundled Sample ComfyUI Workflow Templates (`MOSS-Image` & `Qwen-Image`):** Shipped four sanitized ComfyUI API-format workflow templates (`moss-quality.json`, `moss-turbo.json`, `qwen-quality.json`, `qwen-turbo.json` + `comfy-workflows/README.md`) in the repository, embedded inside the binary, and bundled in every Linux (`.deb`, `.pkg.tar.zst`, `.run`, `.tar.gz`), macOS (`.dmg`, `.tar.gz`), and Windows (`.msi`, `.zip`) installer. Fresh installs automatically seed `comfy-workflows/` on first launch without ever overwriting existing user files, and **Providers → ComfyUI (`Alt+G`)** includes a 1-click **Install Sample Templates (`✦`)** button beside **Import…** to restore any missing templates anytime.
+
 ## [1.0.257] — 2026-12-27
 
 ### Highlights

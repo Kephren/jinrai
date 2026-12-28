@@ -96,7 +96,7 @@ use jinrai_core::{
     create_empty_workspace_files, create_session_starter_workspace_in, decode_guide_uri_component,
     default_chart_columns, default_session_workspace_dir, default_workspaces_root,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
-    default_thumbs_cache_dir, detect_api_key_provider_mismatch,
+    default_thumbs_cache_dir, detect_api_key_provider_mismatch, install_sample_comfy_workflows,
     detect_image_prompt_context_intent, detect_local_ipv4_subnet,
     detect_natural_rollback_intent, detect_natural_web_search_intent, detect_style_guide_register,
     detect_workspace_write_intent,

@@ -64,12 +64,13 @@ mkdir -p "$OUT_DIR"
 APP_DIR="$OUT_DIR/Jinr.ai.app"
 
 rm -rf "$APP_DIR"
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/skills"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/skills" "$APP_DIR/Contents/Resources/comfy-workflows"
 cp "$BIN_SRC" "$APP_DIR/Contents/MacOS/jinrai"
 chmod 755 "$APP_DIR/Contents/MacOS/jinrai"
 cp "$ROOT_DIR/packaging/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT_DIR/assets/jinrai.png" "$APP_DIR/Contents/Resources/jinrai.png"
 cp -R "$ROOT_DIR/skills/." "$APP_DIR/Contents/Resources/skills/"
+cp -R "$ROOT_DIR/comfy-workflows/." "$APP_DIR/Contents/Resources/comfy-workflows/"
 
 # Stamp bundle version dynamically from Cargo.toml (CFBundleVersion must remain numeric dot-separated per Apple spec)
 if command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
@@ -116,6 +117,7 @@ mkdir -p "$TAR_STAGE/jinrai"
 cp "$BIN_SRC" "$TAR_STAGE/jinrai/jinrai"
 chmod 755 "$TAR_STAGE/jinrai/jinrai"
 cp -R "$ROOT_DIR/skills" "$TAR_STAGE/jinrai/skills"
+cp -R "$ROOT_DIR/comfy-workflows" "$TAR_STAGE/jinrai/comfy-workflows"
 cp "$ROOT_DIR/LICENSE" "$TAR_STAGE/jinrai/LICENSE"
 cp "$ROOT_DIR/README.md" "$TAR_STAGE/jinrai/README.md"
 cp "$ROOT_DIR/CHANGELOG.md" "$TAR_STAGE/jinrai/CHANGELOG.md"

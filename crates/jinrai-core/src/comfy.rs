@@ -283,10 +283,51 @@ pub struct RenderedImage {
     pub aspect_ratio: Option<String>,
 }
 
+/// Sample/template ComfyUI API-format workflows bundled with Jinr.ai for MOSS-Image and Qwen-Image.
+pub const SAMPLE_COMFY_WORKFLOWS: &[(&str, &str)] = &[
+    (
+        "moss-quality.json",
+        include_str!("../../../comfy-workflows/moss-quality.json"),
+    ),
+    (
+        "moss-turbo.json",
+        include_str!("../../../comfy-workflows/moss-turbo.json"),
+    ),
+    (
+        "qwen-quality.json",
+        include_str!("../../../comfy-workflows/qwen-quality.json"),
+    ),
+    (
+        "qwen-turbo.json",
+        include_str!("../../../comfy-workflows/qwen-turbo.json"),
+    ),
+];
+
+/// Installs any missing bundled sample ComfyUI workflow templates into `dir`.
+/// Never overwrites existing files so user-customized workflows are always preserved.
+pub fn install_sample_comfy_workflows(dir: &Path) -> Result<usize> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("failed to create ComfyUI workflows dir {}", dir.display()))?;
+    let mut installed = 0usize;
+    for &(name, contents) in SAMPLE_COMFY_WORKFLOWS {
+        let dest = dir.join(name);
+        if !dest.exists() {
+            std::fs::write(&dest, contents)
+                .with_context(|| format!("failed to write sample workflow {}", dest.display()))?;
+            installed += 1;
+        }
+    }
+    Ok(installed)
+}
+
 pub fn default_comfy_workflows_dir() -> Result<PathBuf> {
     let dir = JinraiConfig::default_config_dir()?.join("comfy-workflows");
+    let is_fresh = !dir.exists();
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("failed to create ComfyUI workflows dir {}", dir.display()))?;
+    if is_fresh {
+        let _ = install_sample_comfy_workflows(&dir);
+    }
     Ok(dir)
 }
 
@@ -3721,5 +3762,80 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
                 "expected LLM routing for {needs_llm:?}"
             );
         }
+    }
+
+    #[test]
+    fn embedded_sample_workflows_inspect_cleanly_and_install_non_destructively() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(SAMPLE_COMFY_WORKFLOWS.len(), 4);
+
+        let installed = install_sample_comfy_workflows(dir.path()).unwrap();
+        assert_eq!(installed, 4);
+
+        let listed = list_comfy_workflows(dir.path());
+        assert_eq!(listed.len(), 4);
+        let stems: Vec<&str> = listed.iter().map(|w| w.stem.as_str()).collect();
+        assert_eq!(
+            stems,
+            vec!["moss-quality", "moss-turbo", "qwen-quality", "qwen-turbo"]
+        );
+
+        for wf in &listed {
+            assert!(
+                wf.info.positive_id.is_some(),
+                "{} must detect positive prompt node",
+                wf.stem
+            );
+            assert!(
+                wf.info.negative_id.is_some(),
+                "{} must detect negative prompt node",
+                wf.stem
+            );
+            assert!(
+                wf.info.seed_id.is_some(),
+                "{} must detect seed node",
+                wf.stem
+            );
+            assert!(
+                wf.info.sampler_id.is_some(),
+                "{} must detect KSampler node",
+                wf.stem
+            );
+            assert!(
+                wf.info.resolution_id.is_some(),
+                "{} must detect ResolutionSelector node",
+                wf.stem
+            );
+            assert!(
+                wf.info.latent_id.is_some(),
+                "{} must detect latent image node",
+                wf.stem
+            );
+            assert!(
+                !wf.info.cache_cleaner_ids.is_empty(),
+                "{} must detect CacheCleaner node",
+                wf.stem
+            );
+        }
+
+        // Customize one file and verify re-installing NEVER overwrites user edits
+        let custom_path = dir.path().join("moss-quality.json");
+        std::fs::write(&custom_path, "{\"custom\": true}").unwrap();
+        let second = install_sample_comfy_workflows(dir.path()).unwrap();
+        assert_eq!(second, 0);
+        assert_eq!(
+            std::fs::read_to_string(&custom_path).unwrap(),
+            "{\"custom\": true}"
+        );
+
+        // Removing one template restores ONLY the missing template
+        std::fs::remove_file(dir.path().join("qwen-turbo.json")).unwrap();
+        let restored = install_sample_comfy_workflows(dir.path()).unwrap();
+        assert_eq!(restored, 1);
+        assert!(dir.path().join("qwen-turbo.json").is_file());
+        assert_eq!(
+            std::fs::read_to_string(&custom_path).unwrap(),
+            "{\"custom\": true}"
+        );
     }
 }

@@ -66,7 +66,7 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 
 ### 3. Optional Add-Ons *(30 Seconds Each)*
 - **Documents & Workspaces:** No setup needed — run `/new notes.md`, `/scaffold business`, or `/scaffold novel` to auto-create `<Documents>/jinrai/<session>/`, or press **`Alt+W` (`⌘⌥W`)** to attach any existing folder.
-- **ComfyUI Image Generation:** Open **Providers → ComfyUI / Diffusion** (`Alt+G` / `⌘⌥G`), click **Scan LAN** or enter your ComfyUI URL, set **Timeout** if needed, and click **Import…** to add any ComfyUI workflow exported via **File → Export (API)**. Swap the top bar with **`Alt+X` (`⌘⌥X`)** and render directly with **`Alt+Enter` (`⌥Enter`)**.
+- **ComfyUI Image Generation:** Open **Providers → ComfyUI / Diffusion** (`Alt+G` / `⌘⌥G`), click **Scan LAN** or enter your ComfyUI URL, and set **Timeout** if needed. Four sample **MOSS-Image** and **Qwen-Image** workflow templates (`moss-quality`, `moss-turbo`, `qwen-quality`, `qwen-turbo` in `comfy-workflows/`) are pre-seeded automatically on first launch (or restore anytime with **`✦`** beside **Import…**), and you can click **Import…** to add any ComfyUI workflow exported via **File → Export (API)**. Swap the top bar with **`Alt+X` (`⌘⌥X`)** and render directly with **`Alt+Enter` (`⌥Enter`)**.
 - **Offline Dictionary, Synonyms & Reverse Lookup:** Press **`Alt+L` (`⌘⌥L`)** inside the Prompt and click **Install Core Pack** (~22 MB one-time download; works completely offline afterward).
 
 ### 4. First 5 Shortcuts to Remember

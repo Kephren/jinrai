@@ -3216,6 +3216,46 @@ impl JinraiApp {
                                         })),
                                 )
                                 .child(
+                                    Button::new("comfy-wf-samples-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Sparkles))
+                                        .tooltip("Install sample MOSS & Qwen ComfyUI workflow templates (never overwrites existing files)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let dir_res = this
+                                                .comfy
+                                                .workflows_dir
+                                                .clone()
+                                                .ok_or_else(|| anyhow::anyhow!("missing dir"))
+                                                .or_else(|_| default_comfy_workflows_dir());
+                                            match dir_res.and_then(|d| {
+                                                let n = install_sample_comfy_workflows(&d)?;
+                                                Ok((d, n))
+                                            }) {
+                                                Ok((dir, n)) => {
+                                                    this.comfy.workflows_dir = Some(dir.clone());
+                                                    this.reload_comfy_workflows(cx);
+                                                    this.status_text = SharedString::from(if n > 0 {
+                                                        format!(
+                                                            "Installed {n} sample ComfyUI workflow template{} in {}",
+                                                            if n == 1 { "" } else { "s" },
+                                                            dir.display()
+                                                        )
+                                                    } else {
+                                                        "All sample MOSS & Qwen ComfyUI workflow templates are already installed".to_string()
+                                                    });
+                                                    cx.notify();
+                                                }
+                                                Err(e) => {
+                                                    this.status_text = SharedString::from(format!(
+                                                        "Failed to install sample workflows: {e}"
+                                                    ));
+                                                    cx.notify();
+                                                }
+                                            }
+                                        })),
+                                )
+                                .child(
                                     Button::new("comfy-wf-open-folder-btn")
                                         .outline()
                                         .xsmall()

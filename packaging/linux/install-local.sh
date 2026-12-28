@@ -21,7 +21,9 @@ install -m 644 "$ROOT_DIR/packaging/linux/jinrai.desktop" "$HOME/.local/share/ap
 rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/jinrai.svg"
 install -m 644 "$ROOT_DIR/assets/jinrai-256.png" "$HOME/.local/share/icons/hicolor/256x256/apps/jinrai.png"
 install -m 644 "$ROOT_DIR/assets/jinrai-64.png" "$HOME/.local/share/icons/hicolor/64x64/apps/jinrai.png"
+rm -rf "$HOME/.local/share/jinrai/skills" "$HOME/.local/share/jinrai/comfy-workflows"
 cp -r "$ROOT_DIR/skills" "$HOME/.local/share/jinrai/"
+cp -r "$ROOT_DIR/comfy-workflows" "$HOME/.local/share/jinrai/"
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true

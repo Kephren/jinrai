@@ -1,6 +1,6 @@
 # Maintainer: Kephren <kephren@jinr.ai>
 pkgname=jinrai
-pkgver=1.0.257
+pkgver=1.0.258
 pkgrel=1
 pkgdesc="Jinr.ai (迅雷) — Lightning-fast, local-first native Rust + GPUI workstation for Ollama, Workspaces, and ComfyUI"
 arch=('x86_64' 'aarch64')
@@ -29,6 +29,7 @@ package() {
   install -Dm644 "assets/jinrai-256.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/jinrai.png"
   install -Dm644 "assets/jinrai-64.png" "$pkgdir/usr/share/icons/hicolor/64x64/apps/jinrai.png"
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -dm755 "$pkgdir/usr/share/jinrai/skills"
+  install -dm755 "$pkgdir/usr/share/jinrai/skills" "$pkgdir/usr/share/jinrai/comfy-workflows"
   cp -a skills/. "$pkgdir/usr/share/jinrai/skills/"
+  cp -a comfy-workflows/. "$pkgdir/usr/share/jinrai/comfy-workflows/"
 }

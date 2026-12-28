@@ -57,6 +57,21 @@ while IFS= read -r -d '' sdir; do
   SKILL_DIRS_XML="${SKILL_DIRS_XML}          </Directory>\n"
 done < <(find "$ROOT_DIR/skills" -mindepth 1 -maxdepth 1 -type d -print0 | sort -z)
 
+WF_FILES_XML=""
+WF_REFS_XML=""
+wf_idx=0
+while IFS= read -r -d '' wfile; do
+  fname="$(basename "$wfile")"
+  wf_idx=$((wf_idx + 1))
+  cid="WorkflowComp_${wf_idx}"
+  fid="WorkflowFile_${wf_idx}"
+  guid="$(gen_guid "comfy-workflows/${fname}")"
+  WF_FILES_XML="${WF_FILES_XML}            <Component Id=\"${cid}\" Guid=\"${guid}\" Win64=\"yes\">\n"
+  WF_FILES_XML="${WF_FILES_XML}              <File Id=\"${fid}\" Name=\"${fname}\" Source=\"${wfile}\" KeyPath=\"yes\" />\n"
+  WF_FILES_XML="${WF_FILES_XML}            </Component>\n"
+  WF_REFS_XML="${WF_REFS_XML}      <ComponentRef Id=\"${cid}\" />\n"
+done < <(find "$ROOT_DIR/comfy-workflows" -maxdepth 1 -type f -print0 | sort -z)
+
 cat > "$WXS_FILE" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
@@ -85,6 +100,8 @@ cat > "$WXS_FILE" <<EOF
           </Component>
           <Directory Id="SKILLSDIR" Name="skills">
 $(printf '%b' "$SKILL_DIRS_XML")          </Directory>
+          <Directory Id="WORKFLOWSDIR" Name="comfy-workflows">
+$(printf '%b' "$WF_FILES_XML")          </Directory>
         </Directory>
       </Directory>
 
@@ -116,7 +133,7 @@ $(printf '%b' "$SKILL_DIRS_XML")          </Directory>
       <ComponentRef Id="LicenseFile" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
-$(printf '%b' "$SKILL_REFS_XML")    </Feature>
+$(printf '%b' "$SKILL_REFS_XML")$(printf '%b' "$WF_REFS_XML")    </Feature>
   </Product>
 </Wix>
 EOF
@@ -131,6 +148,7 @@ STAGE="$WORK_DIR/stage/jinrai"
 mkdir -p "$STAGE"
 cp "$BIN_ABS" "$STAGE/jinrai.exe"
 cp -R "$ROOT_DIR/skills" "$STAGE/"
+cp -R "$ROOT_DIR/comfy-workflows" "$STAGE/"
 cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/README.md" "$ROOT_DIR/CHANGELOG.md" "$STAGE/"
 printf '%s\n' "$TAG" > "$STAGE/VERSION"
 rm -f "$ZIP_OUT"

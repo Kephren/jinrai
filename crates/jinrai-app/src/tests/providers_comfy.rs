@@ -5619,6 +5619,93 @@ fn deck_gallery_session_switch_favorites_trash_and_rename_isolation(cx: &mut Tes
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn comfy_modal_installs_bundled_sample_workflows_without_overwriting_existing(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-sample-wf-ui-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.workflows.is_empty());
+
+        // Real click on the Install Sample Templates button installs all 4 bundled templates
+        window.click("comfy-wf-samples-btn", cx);
+        window.render_frame(cx);
+        let stems: Vec<String> = app_entity
+            .read(cx)
+            .comfy
+            .workflows
+            .iter()
+            .map(|w| w.stem.clone())
+            .collect();
+        assert_eq!(
+            stems,
+            vec!["moss-quality", "moss-turbo", "qwen-quality", "qwen-turbo"]
+        );
+
+        // Second click reports already installed and never overwrites a customized file
+        let custom_file = wf_dir.join("moss-turbo.json");
+        let custom_body = std::fs::read_to_string(&custom_file)
+            .unwrap()
+            .replace("\"steps\": 4", "\"steps\": 7");
+        std::fs::write(&custom_file, &custom_body).unwrap();
+        window.click("comfy-wf-samples-btn", cx);
+        window.render_frame(cx);
+        assert!(
+            std::fs::read_to_string(&custom_file)
+                .unwrap()
+                .contains("\"steps\": 7"),
+            "Install Sample Templates must never overwrite customized user workflows"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 
 
