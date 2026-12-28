@@ -2246,11 +2246,13 @@ pub struct ComfyClient {
     http: reqwest::Client,
     auth_header: Option<(String, String)>,
     is_remote: bool,
+    /// Optional per-server render & request timeout in seconds (`None` = Auto, `Some(0)` = Unlimited).
+    timeout_override: Option<u64>,
 }
 
 impl ComfyClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self> {
-        Self::with_auth(base_url, None, true)
+        Self::with_auth_and_timeout(base_url, None, true, None)
     }
 
     /// Constructs a `ComfyClient` enforcing the Phase 16 Global Online gate (blocking external
@@ -2259,6 +2261,15 @@ impl ComfyClient {
         base_url: impl Into<String>,
         auth_header: Option<(String, String)>,
         global_online: bool,
+    ) -> Result<Self> {
+        Self::with_auth_and_timeout(base_url, auth_header, global_online, None)
+    }
+
+    pub fn with_auth_and_timeout(
+        base_url: impl Into<String>,
+        auth_header: Option<(String, String)>,
+        global_online: bool,
+        timeout_secs: Option<u64>,
     ) -> Result<Self> {
         let raw = base_url.into();
         let trimmed = raw.trim().trim_end_matches('/');
@@ -2280,9 +2291,22 @@ impl ComfyClient {
         }
         crate::providers::enforce_global_online_gate(&base, global_online, "ComfyUI")?;
         let is_remote = !crate::providers::is_local_or_lan_url(&base);
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(if is_remote { 15 } else { 6 }))
-            .timeout(Duration::from_secs(if is_remote { 180 } else { 30 }));
+        let timeout_override = timeout_secs.map(|v| if v == 0 { 0 } else { v.clamp(10, 86_400) });
+        let connect_dur = match timeout_override {
+            Some(0) => Duration::from_secs(60),
+            Some(n) => Duration::from_secs((n / 3).clamp(5, 60).min(n)),
+            None => Duration::from_secs(if is_remote { 15 } else { 6 }),
+        };
+        let mut builder = reqwest::Client::builder().connect_timeout(connect_dur);
+        match timeout_override {
+            Some(0) => {} // Unlimited
+            Some(n) => {
+                builder = builder.timeout(Duration::from_secs(n));
+            }
+            None => {
+                builder = builder.timeout(Duration::from_secs(if is_remote { 180 } else { 30 }));
+            }
+        }
         if let Some((ref k, ref v)) = auth_header {
             let mut hdrs = reqwest::header::HeaderMap::new();
             if let (Ok(name), Ok(val)) = (
@@ -2301,6 +2325,7 @@ impl ComfyClient {
             http,
             auth_header,
             is_remote,
+            timeout_override,
         })
     }
 
@@ -2313,11 +2338,25 @@ impl ComfyClient {
     }
 
     fn request_timeout(&self, local_secs: u64, remote_secs: u64) -> Duration {
-        Duration::from_secs(if self.is_remote {
-            remote_secs
-        } else {
-            local_secs
-        })
+        match self.timeout_override {
+            Some(0) => Duration::from_secs(86_400),
+            Some(n) => Duration::from_secs(n),
+            None => Duration::from_secs(if self.is_remote {
+                remote_secs
+            } else {
+                local_secs
+            }),
+        }
+    }
+
+    fn render_deadline(&self, started: Instant) -> Option<Instant> {
+        match self.timeout_override {
+            Some(0) => None,
+            Some(n) => Some(started + Duration::from_secs(n)),
+            None => Some(started + Duration::from_secs(
+                crate::providers::ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+            )),
+        }
     }
 
     pub async fn fetch_server_info(&self) -> Result<ComfyServerInfo> {
@@ -2587,7 +2626,7 @@ impl ComfyClient {
             .to_string();
 
         let started = Instant::now();
-        let deadline = started + Duration::from_secs(600);
+        let deadline = self.render_deadline(started);
         let mut last_emit = Instant::now() - Duration::from_secs(2);
         let mut history_entry: Option<Value> = None;
 
@@ -2625,7 +2664,7 @@ impl ComfyClient {
         let mut ui_tick = tokio::time::interval(Duration::from_secs(1));
         ui_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        while Instant::now() < deadline {
+        while deadline.is_none_or(|d| Instant::now() < d) {
             if cancel.load(Ordering::SeqCst) {
                 self.interrupt().await;
                 return Err(anyhow!("ComfyUI generation cancelled"));
@@ -2755,8 +2794,14 @@ impl ComfyClient {
             }
         }
 
-        let entry = history_entry
-            .ok_or_else(|| anyhow!("Timed out waiting for ComfyUI to finish rendering"))?;
+        let entry = history_entry.ok_or_else(|| {
+            let secs = self.timeout_override.unwrap_or(
+                crate::providers::ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+            );
+            anyhow!(
+                "Timed out waiting for ComfyUI to finish rendering after {secs}s — adjust Timeout in Providers"
+            )
+        })?;
 
         on_progress(make_progress("downloading", None, None));
 

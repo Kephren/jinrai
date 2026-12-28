@@ -134,6 +134,12 @@ pub struct LlmProviderConfig {
     /// Optional non-secret OAuth 2.0 Desktop Client ID (e.g. for Google Gemini OAuth browser sign-in).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client_id: Option<String>,
+    /// Optional per-provider request & stream idle timeout in seconds:
+    /// - `None` = Auto default (180s for Local/LAN, 120s for Cloud/External)
+    /// - `Some(0)` = Unlimited (never times out; cancel anytime with Esc / Stop)
+    /// - `Some(n)` = exact timeout in seconds (clamped to 5..=86400)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
 
 impl Default for LlmProviderConfig {
@@ -143,6 +149,84 @@ impl Default for LlmProviderConfig {
 }
 
 impl LlmProviderConfig {
+    pub const DEFAULT_LOCAL_TIMEOUT_SECS: u64 = 180;
+    pub const DEFAULT_CLOUD_TIMEOUT_SECS: u64 = 120;
+
+    /// Parses a user-entered timeout string from the Providers modal:
+    /// blank / `"auto"` → `None` (Auto), `"0"` / `"unlimited"` / `"none"` → `Some(0)`,
+    /// positive integer (with optional `s` suffix) → `Some(n.clamp(5, 86_400))`.
+    pub fn parse_timeout_input(raw: &str) -> Result<Option<u64>, &'static str> {
+        let t = raw.trim().to_ascii_lowercase();
+        if t.is_empty() || t == "auto" || t == "default" {
+            return Ok(None);
+        }
+        if matches!(t.as_str(), "0" | "0s" | "none" | "off" | "unlimited" | "inf" | "∞") {
+            return Ok(Some(0));
+        }
+        let num_str = t.strip_suffix("sec")
+            .or_else(|| t.strip_suffix('s'))
+            .unwrap_or(&t)
+            .trim();
+        let n = num_str
+            .parse::<u64>()
+            .map_err(|_| "Timeout must be seconds (e.g. 120), 0 for unlimited, or blank for Auto")?;
+        if n == 0 {
+            Ok(Some(0))
+        } else {
+            Ok(Some(n.clamp(5, 86_400)))
+        }
+    }
+
+    pub fn format_timeout_input(&self) -> String {
+        self.timeout_secs.map(|v| v.to_string()).unwrap_or_default()
+    }
+
+    pub fn default_timeout_secs(&self) -> u64 {
+        if self.is_local() {
+            Self::DEFAULT_LOCAL_TIMEOUT_SECS
+        } else {
+            Self::DEFAULT_CLOUD_TIMEOUT_SECS
+        }
+    }
+
+    /// Effective stream/request idle timeout (`None` means Unlimited when `timeout_secs == Some(0)`).
+    pub fn effective_timeout_secs(&self) -> Option<u64> {
+        match self.timeout_secs {
+            Some(0) => None,
+            Some(n) => Some(n.clamp(5, 86_400)),
+            None => Some(self.default_timeout_secs()),
+        }
+    }
+
+    pub fn connect_timeout(&self) -> Duration {
+        match self.effective_timeout_secs() {
+            Some(t) => Duration::from_secs((t / 3).clamp(5, 60).min(t)),
+            None => Duration::from_secs(60),
+        }
+    }
+
+    /// Timeout for metadata calls (`/models`, connection tests, probes).
+    /// Honors explicit user `timeout_secs` directly (including `Some(0)` unlimited);
+    /// otherwise uses a snappy 20s Auto default.
+    pub fn metadata_timeout(&self) -> Option<Duration> {
+        match self.timeout_secs {
+            Some(0) => None,
+            Some(n) => Some(Duration::from_secs(n.clamp(5, 86_400))),
+            None => Some(Duration::from_secs(20)),
+        }
+    }
+
+    pub fn stream_chunk_timeout(&self) -> Option<Duration> {
+        self.effective_timeout_secs().map(Duration::from_secs)
+    }
+
+    pub fn timeout_display_label(&self) -> String {
+        match self.effective_timeout_secs() {
+            Some(secs) => format!("{secs}s"),
+            None => "unlimited".to_string(),
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         is_local_or_lan_url(&self.base_url)
     }
@@ -167,6 +251,7 @@ impl LlmProviderConfig {
             },
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -178,6 +263,7 @@ impl LlmProviderConfig {
             base_url: "https://api.openai.com/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -189,6 +275,7 @@ impl LlmProviderConfig {
             base_url: "https://openrouter.ai/api/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -200,6 +287,7 @@ impl LlmProviderConfig {
             base_url: "https://api.anthropic.com".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -211,6 +299,7 @@ impl LlmProviderConfig {
             base_url: "https://generativelanguage.googleapis.com".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -222,6 +311,7 @@ impl LlmProviderConfig {
             base_url: "https://api.groq.com/openai/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -233,6 +323,7 @@ impl LlmProviderConfig {
             base_url: "https://api.mistral.ai/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -244,6 +335,7 @@ impl LlmProviderConfig {
             base_url: "https://api.deepseek.com/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -255,6 +347,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:1234/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -266,6 +359,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:8080/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -277,6 +371,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:8000/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -288,6 +383,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:1337/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -299,6 +395,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:8080/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -310,6 +407,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:5001/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -321,6 +419,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:5000/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -332,6 +431,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:30000/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -343,6 +443,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:8080/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -354,6 +455,7 @@ impl LlmProviderConfig {
             base_url: "http://127.0.0.1:8080/v1".to_string(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -394,6 +496,12 @@ pub struct ComfyProviderConfig {
     pub auth_username: String,
     pub auth_header_name: String,
     pub enabled: bool,
+    /// Optional per-server render & request timeout in seconds:
+    /// - `None` = Auto default (600s render deadline; 30s local / 180s remote HTTP)
+    /// - `Some(0)` = Unlimited (no render deadline; cancel anytime with Esc / Stop)
+    /// - `Some(n)` = exact timeout in seconds (clamped to 10..=86400)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
 
 impl Default for ComfyProviderConfig {
@@ -403,6 +511,28 @@ impl Default for ComfyProviderConfig {
 }
 
 impl ComfyProviderConfig {
+    pub const DEFAULT_RENDER_TIMEOUT_SECS: u64 = 600;
+
+    pub fn parse_timeout_input(raw: &str) -> Result<Option<u64>, &'static str> {
+        match LlmProviderConfig::parse_timeout_input(raw)? {
+            None => Ok(None),
+            Some(0) => Ok(Some(0)),
+            Some(n) => Ok(Some(n.clamp(10, 86_400))),
+        }
+    }
+
+    pub fn format_timeout_input(&self) -> String {
+        self.timeout_secs.map(|v| v.to_string()).unwrap_or_default()
+    }
+
+    pub fn effective_render_timeout(&self) -> Option<Duration> {
+        match self.timeout_secs {
+            Some(0) => None,
+            Some(n) => Some(Duration::from_secs(n.clamp(10, 86_400))),
+            None => Some(Duration::from_secs(Self::DEFAULT_RENDER_TIMEOUT_SECS)),
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         is_local_or_lan_url(&self.url)
     }
@@ -449,6 +579,7 @@ impl ComfyProviderConfig {
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 
@@ -461,6 +592,7 @@ impl ComfyProviderConfig {
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 
@@ -473,6 +605,7 @@ impl ComfyProviderConfig {
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 
@@ -485,6 +618,7 @@ impl ComfyProviderConfig {
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 
@@ -497,6 +631,7 @@ impl ComfyProviderConfig {
             auth_username: "admin".to_string(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 
@@ -509,6 +644,7 @@ impl ComfyProviderConfig {
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 
@@ -521,6 +657,7 @@ impl ComfyProviderConfig {
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 
@@ -829,6 +966,7 @@ impl DiscoveredServer {
             base_url: self.base_url.clone(),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         }
     }
 
@@ -851,6 +989,7 @@ impl DiscoveredServer {
             auth_username: String::new(),
             auth_header_name: "X-API-Key".to_string(),
             enabled: true,
+            timeout_secs: None,
         }
     }
 }
@@ -1465,16 +1604,30 @@ fn build_http_client(timeout_secs: u64) -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Builds a non-streaming HTTP client honoring a provider's configured `timeout_secs`
+/// (including `Some(0)` = unlimited).
+fn build_http_client_for_provider(provider: &LlmProviderConfig) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(provider.connect_timeout())
+        .user_agent(concat!("Jinr.ai/", env!("CARGO_PKG_VERSION")));
+    if let Some(dur) = provider.metadata_timeout() {
+        builder = builder.timeout(dur);
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// Streaming HTTP client for SSE providers (Gemini, Anthropic, OpenAI-compatible):
-/// uses a 15s connect timeout and 60s per-read/chunk timeout (no 300s silent freeze,
-/// and long active streams aren't killed while tokens keep flowing).
-fn build_streaming_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
-        .user_agent(concat!("Jinr.ai/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+/// respects the provider's configured `timeout_secs` (per-chunk read timeout, or unlimited when 0)
+/// so long active streams aren't killed while tokens keep flowing and slow ISPs / reasoning models
+/// never hit a hardcoded ceiling.
+fn build_streaming_http_client(provider: &LlmProviderConfig) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(provider.connect_timeout())
+        .user_agent(concat!("Jinr.ai/", env!("CARGO_PKG_VERSION")));
+    if let Some(dur) = provider.stream_chunk_timeout() {
+        builder = builder.read_timeout(dur);
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
 /// Awaits `fut` while polling `cancel` every 75ms so pressing `Esc` / `⌘.` / Stop interrupts
@@ -1847,7 +2000,7 @@ pub async fn probe_provider_model_usability(
         return (ModelProbeOutcome::Inconclusive, "missing key".to_string());
     };
     let base = provider.base_url.trim().trim_end_matches('/');
-    let client = build_http_client(12);
+    let client = build_http_client_for_provider(provider);
 
     let req = match provider.protocol {
         LlmProtocol::Ollama => unreachable!(),
@@ -1982,13 +2135,13 @@ pub async fn list_provider_models(
 
     match provider.protocol {
         LlmProtocol::Ollama => {
-            let client = OllamaClient::new(provider.base_url.clone())?;
+            let client = OllamaClient::with_timeout(provider.base_url.clone(), provider.timeout_secs)?;
             client.list_models().await
         }
         LlmProtocol::OpenAiCompatible => {
             let base = normalized_openai_v1_base(&provider.base_url);
             let url = format!("{base}/models");
-            let mut req = build_http_client(20).get(&url);
+            let mut req = build_http_client_for_provider(provider).get(&url);
             if let Some(key) = api_key.filter(|k| !k.is_empty()) {
                 let bearer = key.strip_prefix("oauth:").unwrap_or(key);
                 req = req.bearer_auth(bearer);
@@ -2051,7 +2204,7 @@ pub async fn list_provider_models(
                 .ok_or_else(|| anyhow!("Anthropic requires an API key (configure in Providers or set ANTHROPIC_API_KEY)"))?;
             let base = provider.base_url.trim().trim_end_matches('/');
             let url = format!("{base}/v1/models");
-            let resp = build_http_client(20)
+            let resp = build_http_client_for_provider(provider)
                 .get(&url)
                 .header("x-api-key", key)
                 .header("anthropic-version", "2023-06-01")
@@ -2105,7 +2258,7 @@ pub async fn list_provider_models(
                 .ok_or_else(|| anyhow!("Google Gemini requires an API key or Browser OAuth sign-in (configure in Providers or set GEMINI_API_KEY)"))?;
             let base = provider.base_url.trim().trim_end_matches('/');
             let url = format!("{base}/v1beta/models");
-            let mut req = build_http_client(20).get(&url);
+            let mut req = build_http_client_for_provider(provider).get(&url);
             if let Some(bearer) = key.strip_prefix("oauth:") {
                 req = req.bearer_auth(bearer);
             } else {
@@ -2197,7 +2350,7 @@ pub async fn probe_provider_model_thinking(
     }
     match provider.protocol {
         LlmProtocol::Ollama => {
-            let client = OllamaClient::new(provider.base_url.clone()).ok()?;
+            let client = OllamaClient::with_timeout(provider.base_url.clone(), provider.timeout_secs).ok()?;
             client.probe_model_thinking(model).await.ok().flatten()
         }
         LlmProtocol::OpenAiCompatible if provider.is_local() => {
@@ -2240,7 +2393,7 @@ pub async fn stream_provider_chat(
     }
 
     match provider.protocol {
-        LlmProtocol::Ollama => match OllamaClient::new(provider.base_url.clone()) {
+        LlmProtocol::Ollama => match OllamaClient::with_timeout(provider.base_url.clone(), provider.timeout_secs) {
             Ok(client) => {
                 let opt_ref = (!options.is_empty()).then_some(&options);
                 if let Err(err) = client
@@ -2278,7 +2431,7 @@ pub async fn chat_once_provider(
 ) -> Result<String> {
     enforce_model_online_gate(provider, &model, global_online)?;
     if provider.protocol == LlmProtocol::Ollama {
-        let client = OllamaClient::new(provider.base_url.clone())?;
+        let client = OllamaClient::with_timeout(provider.base_url.clone(), provider.timeout_secs)?;
         let opt_ref = (!options.is_empty()).then_some(&options);
         return client.chat_once(&model, &messages, think, opt_ref).await;
     }
@@ -2329,7 +2482,7 @@ async fn stream_openai_compatible(
         &options,
     );
 
-    let mut req = build_streaming_http_client()
+    let mut req = build_streaming_http_client(provider)
         .post(&url)
         .header("Accept", "text/event-stream")
         .header("Cache-Control", "no-cache")
@@ -2373,8 +2526,12 @@ async fn stream_openai_compatible(
     let mut prompt_tokens: Option<u64> = None;
     let mut eval_tokens: Option<u64> = None;
 
+    let chunk_wait = provider
+        .stream_chunk_timeout()
+        .unwrap_or_else(|| Duration::from_secs(86_400 * 365));
+    let timeout_lbl = provider.timeout_display_label();
     loop {
-        let bytes = match next_chunk_with_cancel(&mut stream, &cancel, Duration::from_secs(60)).await
+        let bytes = match next_chunk_with_cancel(&mut stream, &cancel, chunk_wait).await
         {
             NextChunkOutcome::Cancelled => {
                 let _ = tx.send(StreamDelta::Cancelled);
@@ -2382,7 +2539,7 @@ async fn stream_openai_compatible(
             }
             NextChunkOutcome::TimedOut => {
                 let _ = tx.send(StreamDelta::Error(format!(
-                    "Timed out waiting for {} ({model}) stream data after 60s",
+                    "Timed out waiting for {} ({model}) stream data after {timeout_lbl} — adjust Timeout in Providers",
                     provider.name
                 )));
                 return;
@@ -2470,7 +2627,7 @@ async fn stream_anthropic(
     let base = provider.base_url.trim().trim_end_matches('/');
     let url = format!("{base}/v1/messages");
     let t0 = Instant::now();
-    let req = build_streaming_http_client()
+    let req = build_streaming_http_client(provider)
         .post(&url)
         .header("Accept", "text/event-stream")
         .header("Cache-Control", "no-cache")
@@ -2506,11 +2663,15 @@ async fn stream_anthropic(
     let mut eval_tokens: Option<u64> = None;
     let mut saw_message_stop = false;
 
+    let chunk_wait = provider
+        .stream_chunk_timeout()
+        .unwrap_or_else(|| Duration::from_secs(86_400 * 365));
+    let timeout_lbl = provider.timeout_display_label();
     loop {
         let wait = if saw_message_stop {
             Duration::from_millis(500)
         } else {
-            Duration::from_secs(60)
+            chunk_wait
         };
         let bytes = match next_chunk_with_cancel(&mut stream, &cancel, wait).await {
             NextChunkOutcome::Cancelled => {
@@ -2522,7 +2683,7 @@ async fn stream_anthropic(
                     break;
                 }
                 let _ = tx.send(StreamDelta::Error(format!(
-                    "Timed out waiting for {} ({model}) stream data after 60s",
+                    "Timed out waiting for {} ({model}) stream data after {timeout_lbl} — adjust Timeout in Providers",
                     provider.name
                 )));
                 return;
@@ -2597,7 +2758,7 @@ async fn stream_gemini(
     let model_clean = model.strip_prefix("models/").unwrap_or(&model);
     let url = format!("{base}/v1beta/models/{model_clean}:streamGenerateContent?alt=sse");
     let t0 = Instant::now();
-    let mut req = build_streaming_http_client()
+    let mut req = build_streaming_http_client(provider)
         .post(&url)
         .header("Accept", "text/event-stream")
         .header("Cache-Control", "no-cache")
@@ -2691,6 +2852,10 @@ async fn stream_gemini(
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
 
+        let chunk_wait = provider
+            .stream_chunk_timeout()
+            .unwrap_or_else(|| Duration::from_secs(86_400 * 365));
+        let timeout_lbl = provider.timeout_display_label();
         loop {
             // Once Gemini emits a `finishReason` (e.g. `STOP`), only wait briefly for any
             // trailing `usageMetadata` chunk so HTTP/1.1 keep-alive / macOS proxies can NEVER
@@ -2698,7 +2863,7 @@ async fn stream_gemini(
             let wait = if finish_reason.is_some() {
                 Duration::from_millis(1200)
             } else {
-                Duration::from_secs(60)
+                chunk_wait
             };
             let bytes = match next_chunk_with_cancel(&mut stream, &cancel, wait).await {
                 NextChunkOutcome::Cancelled => {
@@ -2710,7 +2875,7 @@ async fn stream_gemini(
                         break;
                     }
                     let _ = tx.send(StreamDelta::Error(format!(
-                        "Timed out waiting for {} ({model}) response after 60s — check network/proxy or try another model",
+                        "Timed out waiting for {} ({model}) response after {timeout_lbl} — adjust Timeout in Providers or check network/proxy",
                         provider.name
                     )));
                     return;
@@ -4474,6 +4639,7 @@ mod tests {
             base_url: format!("http://127.0.0.1:{port}"),
             enabled: true,
             oauth_client_id: None,
+            timeout_secs: None,
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -4566,5 +4732,60 @@ mod tests {
             t1.elapsed()
         );
         assert!(matches!(rx2.try_recv(), Ok(StreamDelta::Cancelled)));
+    }
+
+    #[test]
+    fn per_provider_timeout_parsing_defaults_unlimited_and_toml_roundtrip() {
+        // Parsing
+        assert_eq!(LlmProviderConfig::parse_timeout_input(""), Ok(None));
+        assert_eq!(LlmProviderConfig::parse_timeout_input("auto"), Ok(None));
+        assert_eq!(LlmProviderConfig::parse_timeout_input("0"), Ok(Some(0)));
+        assert_eq!(LlmProviderConfig::parse_timeout_input("unlimited"), Ok(Some(0)));
+        assert_eq!(LlmProviderConfig::parse_timeout_input("300"), Ok(Some(300)));
+        assert_eq!(LlmProviderConfig::parse_timeout_input("45s"), Ok(Some(45)));
+        assert_eq!(LlmProviderConfig::parse_timeout_input("2"), Ok(Some(5)));
+        assert!(LlmProviderConfig::parse_timeout_input("nope").is_err());
+
+        // Local vs Cloud Auto defaults
+        let local = LlmProviderConfig::preset_ollama(DEFAULT_OLLAMA_URL);
+        assert_eq!(local.effective_timeout_secs(), Some(180));
+        assert_eq!(local.stream_chunk_timeout(), Some(Duration::from_secs(180)));
+        assert_eq!(local.metadata_timeout(), Some(Duration::from_secs(20)));
+
+        let mut cloud = LlmProviderConfig::preset_gemini();
+        assert_eq!(cloud.effective_timeout_secs(), Some(120));
+        assert_eq!(cloud.stream_chunk_timeout(), Some(Duration::from_secs(120)));
+
+        // Custom explicit timeout applies to both stream chunks AND metadata calls
+        cloud.timeout_secs = Some(420);
+        assert_eq!(cloud.effective_timeout_secs(), Some(420));
+        assert_eq!(cloud.metadata_timeout(), Some(Duration::from_secs(420)));
+        assert_eq!(cloud.connect_timeout(), Duration::from_secs(60));
+        assert_eq!(cloud.timeout_display_label(), "420s");
+
+        // Unlimited (0) disables stream and metadata timeouts
+        cloud.timeout_secs = Some(0);
+        assert_eq!(cloud.effective_timeout_secs(), None);
+        assert_eq!(cloud.stream_chunk_timeout(), None);
+        assert_eq!(cloud.metadata_timeout(), None);
+        assert_eq!(cloud.timeout_display_label(), "unlimited");
+
+        // ComfyUI defaults, custom, and unlimited
+        let mut comfy = ComfyProviderConfig::preset_local("http://127.0.0.1:8188");
+        assert_eq!(comfy.effective_render_timeout(), Some(Duration::from_secs(600)));
+        assert_eq!(ComfyProviderConfig::parse_timeout_input("5"), Ok(Some(10)));
+        comfy.timeout_secs = Some(1800);
+        assert_eq!(comfy.effective_render_timeout(), Some(Duration::from_secs(1800)));
+        comfy.timeout_secs = Some(0);
+        assert_eq!(comfy.effective_render_timeout(), None);
+
+        // TOML roundtrip
+        let toml_s = toml::to_string(&cloud).unwrap();
+        assert!(toml_s.contains("timeout_secs = 0"));
+        let decoded: LlmProviderConfig = toml::from_str(&toml_s).unwrap();
+        assert_eq!(decoded.timeout_secs, Some(0));
+
+        let auto_toml = toml::to_string(&local).unwrap();
+        assert!(!auto_toml.contains("timeout_secs"));
     }
 }

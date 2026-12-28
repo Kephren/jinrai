@@ -2859,6 +2859,18 @@ impl JinraiApp {
                     .unwrap_or_default();
                 SharedString::from(p.protocol.label())
             }
+            PickerKind::ProviderTimeout => {
+                let p = self
+                    .config
+                    .providers
+                    .find_by_id(&self.llm.provider_edit_id)
+                    .cloned()
+                    .unwrap_or_default();
+                SharedString::from(format_timeout_picker_value(
+                    p.timeout_secs,
+                    p.default_timeout_secs(),
+                ))
+            }
             PickerKind::ComfyEditProfile => {
                 let p = self.config.providers.active_comfy(&self.comfy.edit_id);
                 let locked = !p.is_local() && !self.config.providers.global_online;
@@ -2872,6 +2884,13 @@ impl JinraiApp {
             PickerKind::ComfyAuthMode => {
                 let p = self.config.providers.active_comfy(&self.comfy.edit_id);
                 SharedString::from(p.auth_mode.label())
+            }
+            PickerKind::ComfyTimeout => {
+                let p = self.config.providers.active_comfy(&self.comfy.edit_id);
+                SharedString::from(format_timeout_picker_value(
+                    p.timeout_secs,
+                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+                ))
             }
             PickerKind::Model => SharedString::from(self.llm.selected_model.clone()),
             PickerKind::WorkspaceDoc => {
@@ -3232,6 +3251,19 @@ impl JinraiApp {
                     .unwrap_or(0);
                 (items, idx)
             }
+            PickerKind::ProviderTimeout => {
+                let p = self
+                    .config
+                    .providers
+                    .find_by_id(&self.llm.provider_edit_id)
+                    .cloned()
+                    .unwrap_or_default();
+                build_timeout_picker_items(
+                    p.timeout_secs,
+                    p.default_timeout_secs(),
+                    LLM_TIMEOUT_PRESETS,
+                )
+            }
             PickerKind::ComfyBar | PickerKind::ComfyEditProfile => {
                 let global_on = self.config.providers.global_online;
                 let items: Vec<SharedString> = self
@@ -3280,6 +3312,18 @@ impl JinraiApp {
                     .position(|m| *m == cur)
                     .unwrap_or(0);
                 (items, idx)
+            }
+            PickerKind::ComfyTimeout => {
+                let cur = self
+                    .config
+                    .providers
+                    .active_comfy(&self.comfy.edit_id)
+                    .timeout_secs;
+                build_timeout_picker_items(
+                    cur,
+                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+                    COMFY_TIMEOUT_PRESETS,
+                )
             }
             PickerKind::Model => {
                 let mut items: Vec<SharedString> = self
@@ -3956,6 +4000,23 @@ impl JinraiApp {
                     }
                 }
             }
+            if matches!(kind, PickerKind::ProviderTimeout | PickerKind::ComfyTimeout) {
+                let raw_q = self.overlays.picker_search_input.read(cx).value().to_string();
+                let parsed = if kind == PickerKind::ProviderTimeout {
+                    LlmProviderConfig::parse_timeout_input(&raw_q)
+                } else {
+                    ComfyProviderConfig::parse_timeout_input(&raw_q)
+                };
+                if let Ok(Some(secs)) = parsed {
+                    let custom_lbl = SharedString::from(format_timeout_picker_value(Some(secs), 0));
+                    if !prefix_hits
+                        .iter()
+                        .any(|s| parse_timeout_picker_label(s.as_ref()) == Some(Some(secs)))
+                    {
+                        prefix_hits.insert(0, custom_lbl);
+                    }
+                }
+            }
             self.overlays.picker_filtered = prefix_hits;
             self.overlays.picker_selected_idx = 0;
             self.overlays.picker_scroll.scroll_to_item(0);
@@ -4069,6 +4130,15 @@ impl JinraiApp {
                     self.persist_config();
                 }
             }
+            PickerKind::ProviderTimeout => {
+                if let Some(val) = parse_timeout_picker_label(chosen.as_ref()) {
+                    let eid = self.llm.provider_edit_id.clone();
+                    if let Some(p) = self.config.providers.find_by_id_mut(&eid) {
+                        p.timeout_secs = val.map(|n| if n == 0 { 0 } else { n.clamp(5, 86_400) });
+                    }
+                    self.persist_config();
+                }
+            }
             PickerKind::ComfyBar => {
                 let chosen_name = chosen
                     .as_ref()
@@ -4145,6 +4215,15 @@ impl JinraiApp {
                     self.comfy.auth_user_input.update(cx, |inp, cx| {
                         inp.set_value(field_val, window, cx);
                     });
+                    self.persist_config();
+                }
+            }
+            PickerKind::ComfyTimeout => {
+                if let Some(val) = parse_timeout_picker_label(chosen.as_ref()) {
+                    let eid = self.comfy.edit_id.clone();
+                    if let Some(prof) = self.config.providers.find_comfy_by_id_mut(&eid) {
+                        prof.timeout_secs = val.map(|n| if n == 0 { 0 } else { n.clamp(10, 86_400) });
+                    }
                     self.persist_config();
                 }
             }

@@ -211,16 +211,50 @@ struct RawStreamMessage {
 pub struct OllamaClient {
     base_url: String,
     http: reqwest::Client,
+    /// Optional per-provider timeout override in seconds:
+    /// `None` = Auto defaults, `Some(0)` = Unlimited, `Some(n)` = exact seconds.
+    timeout_override: Option<u64>,
 }
 
 impl OllamaClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self> {
+        Self::with_timeout(base_url, None)
+    }
+
+    pub fn with_timeout(base_url: impl Into<String>, timeout_secs: Option<u64>) -> Result<Self> {
         let base_url = base_url.into().trim().trim_end_matches('/').to_string();
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .context("failed to build HTTP client")?;
-        Ok(Self { base_url, http })
+        let timeout_override = timeout_secs.map(|v| if v == 0 { 0 } else { v.clamp(5, 86_400) });
+        let connect_dur = match timeout_override {
+            Some(0) => Duration::from_secs(60),
+            Some(n) => Duration::from_secs((n / 3).clamp(5, 60).min(n)),
+            None => Duration::from_secs(10),
+        };
+        let mut builder = reqwest::Client::builder().connect_timeout(connect_dur);
+        match timeout_override {
+            Some(0) => {} // Unlimited: no read timeout
+            Some(n) => {
+                builder = builder.read_timeout(Duration::from_secs(n));
+            }
+            None => {
+                builder = builder.read_timeout(Duration::from_secs(
+                    crate::providers::LlmProviderConfig::DEFAULT_LOCAL_TIMEOUT_SECS,
+                ));
+            }
+        }
+        let http = builder.build().context("failed to build HTTP client")?;
+        Ok(Self {
+            base_url,
+            http,
+            timeout_override,
+        })
+    }
+
+    fn apply_timeout(&self, req: reqwest::RequestBuilder, auto_default_secs: u64) -> reqwest::RequestBuilder {
+        match self.timeout_override {
+            Some(0) => req,
+            Some(n) => req.timeout(Duration::from_secs(n)),
+            None => req.timeout(Duration::from_secs(auto_default_secs)),
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -230,9 +264,7 @@ impl OllamaClient {
     pub async fn list_models(&self) -> Result<Vec<OllamaModelInfo>> {
         let url = format!("{}/api/tags", self.base_url);
         let resp = self
-            .http
-            .get(&url)
-            .timeout(Duration::from_secs(6))
+            .apply_timeout(self.http.get(&url), 10)
             .send()
             .await
             .with_context(|| format!("could not connect to Ollama at {}", self.base_url))?
@@ -276,9 +308,7 @@ impl OllamaClient {
         if let Some(ctx) = num_ctx {
             body["options"] = serde_json::json!({ "num_ctx": ctx });
         }
-        self.http
-            .post(&url)
-            .timeout(Duration::from_secs(60))
+        self.apply_timeout(self.http.post(&url), 120)
             .json(&body)
             .send()
             .await
@@ -291,9 +321,7 @@ impl OllamaClient {
     pub async fn list_running_models(&self) -> Result<Vec<RunningModelPs>> {
         let url = format!("{}/api/ps", self.base_url);
         let resp = self
-            .http
-            .get(&url)
-            .timeout(Duration::from_secs(4))
+            .apply_timeout(self.http.get(&url), 6)
             .send()
             .await
             .with_context(|| format!("failed to query {url}"))?
@@ -320,9 +348,7 @@ impl OllamaClient {
         }
         let url = format!("{}/api/show", self.base_url);
         let resp = self
-            .http
-            .post(&url)
-            .timeout(Duration::from_secs(4))
+            .apply_timeout(self.http.post(&url), 6)
             .json(&serde_json::json!({ "model": m }))
             .send()
             .await
@@ -342,9 +368,7 @@ impl OllamaClient {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
         let mut resp = self
-            .http
-            .post(&url)
-            .timeout(Duration::from_secs(120))
+            .apply_timeout(self.http.post(&url), 180)
             .json(&ChatRequest {
                 model,
                 messages,
@@ -360,9 +384,7 @@ impl OllamaClient {
             let body = resp.text().await.unwrap_or_default();
             if think.is_some() && is_ollama_unsupported_thinking_error(status, &body) {
                 resp = self
-                    .http
-                    .post(&url)
-                    .timeout(Duration::from_secs(120))
+                    .apply_timeout(self.http.post(&url), 180)
                     .json(&ChatRequest {
                         model,
                         messages,

@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.255] — 2026-12-27
+
+### Highlights
+- **Per-Provider Configurable Timeouts (LLM & ComfyUI):** No more hardcoded network or render timeouts — every LLM provider and ComfyUI server now has its own **Timeout** preset dropdown (`Auto ✦`, `15s`–`30m` / `60s`–`1h`, `Unlimited (∞)`, plus custom second counts in the filter box) and **`−` / `+`** increment buttons persisted in `config.toml`.
+
+### Added
+- **Per-Provider Configurable Timeouts (LLM & ComfyUI, Including Unlimited):** Exposed a **`Timeout`** preset dropdown (`Auto ✦`, `15s`–`30m` / `60s`–`1h`, `Unlimited (∞)`, plus typing any custom seconds in the dropdown filter) paired with **`−` / `+`** increment buttons directly on both the **LLM Providers** (`Alt+A`) and **ComfyUI / Diffusion** (`Alt+G`) tabs—never hidden behind Advanced—and persisted per provider (`timeout_secs`) in `config.toml`. Every LLM streaming client (Ollama, OpenAI-Compatible, Anthropic, Gemini), metadata/preload call, and ComfyUI render/HTTP client honors the provider's configured timeout (and `Unlimited` remains immediately cancellable anytime via `Esc` / `Stop`).
+
 ## [1.0.254] — 2026-12-27
 
 ### Highlights

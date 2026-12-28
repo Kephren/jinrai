@@ -2,6 +2,112 @@ use crate::*;
 
 pub(crate) const AUTO_SYMBOL: &str = "✦";
 
+pub(crate) const LLM_TIMEOUT_PRESETS: &[u64] = &[15, 30, 60, 120, 180, 300, 600, 900, 1800];
+pub(crate) const COMFY_TIMEOUT_PRESETS: &[u64] = &[60, 120, 300, 600, 900, 1200, 1800, 3600];
+
+pub(crate) fn format_timeout_picker_value(timeout_secs: Option<u64>, auto_default: u64) -> String {
+    match timeout_secs {
+        None => format!("Auto ({auto_default}s) {AUTO_SYMBOL}"),
+        Some(0) => "Unlimited (∞)".to_string(),
+        Some(secs) => {
+            if secs >= 3600 && secs % 3600 == 0 {
+                format!("{secs}s ({}h)", secs / 3600)
+            } else if secs >= 60 && secs % 60 == 0 {
+                format!("{secs}s ({}m)", secs / 60)
+            } else {
+                format!("{secs}s")
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_timeout_picker_label(label: &str) -> Option<Option<u64>> {
+    let t = label.trim();
+    if is_auto_dropdown_label(t) || t.to_ascii_lowercase().starts_with("auto") {
+        return Some(None);
+    }
+    let low = t.to_ascii_lowercase();
+    if low.starts_with("unlimited") || low == "0" || low == "0s" || low == "∞" {
+        return Some(Some(0));
+    }
+    let head = t.split_whitespace().next().unwrap_or(t);
+    let num = head.trim_end_matches('s').trim().parse::<u64>().ok()?;
+    Some(Some(num))
+}
+
+pub(crate) fn build_timeout_picker_items(
+    current: Option<u64>,
+    auto_default: u64,
+    presets: &[u64],
+) -> (Vec<SharedString>, usize) {
+    let mut values: Vec<Option<u64>> = Vec::with_capacity(presets.len() + 3);
+    values.push(None);
+    for &p in presets {
+        values.push(Some(p));
+    }
+    if let Some(cur) = current
+        && cur > 0
+        && !presets.contains(&cur)
+    {
+        let insert_pos = values
+            .iter()
+            .skip(1)
+            .position(|v| v.is_some_and(|x| x > cur))
+            .map(|i| i + 1)
+            .unwrap_or(values.len());
+        values.insert(insert_pos, Some(cur));
+    }
+    values.push(Some(0));
+    let items: Vec<SharedString> = values
+        .iter()
+        .map(|&v| SharedString::from(format_timeout_picker_value(v, auto_default)))
+        .collect();
+    let idx = values.iter().position(|&v| v == current).unwrap_or(0);
+    (items, idx)
+}
+
+pub(crate) fn step_timeout_preset(
+    current: Option<u64>,
+    auto_default: u64,
+    presets: &[u64],
+    delta: i32,
+) -> Option<u64> {
+    if delta > 0 {
+        match current {
+            Some(0) => Some(0),
+            Some(cur) => presets
+                .iter()
+                .copied()
+                .find(|&p| p > cur)
+                .map(Some)
+                .unwrap_or(Some(0)),
+            None => presets
+                .iter()
+                .copied()
+                .find(|&p| p > auto_default)
+                .map(Some)
+                .unwrap_or(Some(0)),
+        }
+    } else {
+        match current {
+            Some(0) => presets.last().copied().or(Some(auto_default)),
+            Some(cur) => presets
+                .iter()
+                .rev()
+                .copied()
+                .find(|&p| p < cur)
+                .or_else(|| presets.first().copied())
+                .or(Some(cur)),
+            None => presets
+                .iter()
+                .rev()
+                .copied()
+                .find(|&p| p < auto_default)
+                .or_else(|| presets.first().copied()),
+        }
+    }
+}
+
 pub(crate) const DEFAULT_OLLAMA_CTX: u32 = 65536;
 
 pub(crate) const DEFAULT_OLLAMA_TEMP: &str = "0.8";

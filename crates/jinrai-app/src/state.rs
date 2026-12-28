@@ -381,9 +381,11 @@ pub(crate) enum PickerKind {
     ProviderEditProfile,
     ProviderAddPreset,
     ProviderProtocol,
+    ProviderTimeout,
     ComfyEditProfile,
     ComfyAddPreset,
     ComfyAuthMode,
+    ComfyTimeout,
     WorkspaceDoc,
     ZenReferenceDoc,
     ComfyWorkflow,
@@ -419,9 +421,11 @@ impl PickerKind {
             Self::ProviderEditProfile
                 | Self::ProviderAddPreset
                 | Self::ProviderProtocol
+                | Self::ProviderTimeout
                 | Self::ComfyEditProfile
                 | Self::ComfyAddPreset
                 | Self::ComfyAuthMode
+                | Self::ComfyTimeout
         )
     }
 
@@ -445,9 +449,11 @@ impl PickerKind {
             Self::ProviderEditProfile => "Filter configured providers…",
             Self::ProviderAddPreset => "Search provider presets (OpenAI, Claude, Gemini, Groq…)",
             Self::ProviderProtocol => "Filter API protocol…",
+            Self::ProviderTimeout => "Choose preset or type seconds (e.g. 45, 0 = Unlimited)…",
             Self::ComfyEditProfile => "Filter ComfyUI servers…",
             Self::ComfyAddPreset => "Search ComfyUI presets (Local, LAN, Tailscale, Remote…)",
             Self::ComfyAuthMode => "Filter ComfyUI auth method…",
+            Self::ComfyTimeout => "Choose preset or type seconds (e.g. 900, 0 = Unlimited)…",
             Self::Model => "Filter models…",
             Self::WorkspaceDoc => "Filter workspace files…",
             Self::ZenReferenceDoc => "Filter reference docs (Preview, Workspace, External)…",
@@ -485,9 +491,11 @@ impl PickerKind {
             Self::ProviderEditProfile => "Configured Providers",
             Self::ProviderAddPreset => "Add Provider Preset",
             Self::ProviderProtocol => "API Protocol",
+            Self::ProviderTimeout => "Request & Stream Timeout",
             Self::ComfyEditProfile => "ComfyUI Servers",
             Self::ComfyAddPreset => "Add ComfyUI Preset",
             Self::ComfyAuthMode => "ComfyUI Authentication",
+            Self::ComfyTimeout => "Render & Request Timeout",
             Self::Model => "Models",
             Self::WorkspaceDoc => "Workspace Files",
             Self::ZenReferenceDoc => "Reference Document",
@@ -525,9 +533,11 @@ impl PickerKind {
             Self::ProviderEditProfile => 320.0,
             Self::ProviderAddPreset => 320.0,
             Self::ProviderProtocol => 260.0,
+            Self::ProviderTimeout => 240.0,
             Self::ComfyEditProfile => 320.0,
             Self::ComfyAddPreset => 320.0,
             Self::ComfyAuthMode => 240.0,
+            Self::ComfyTimeout => 240.0,
             Self::Model => 320.0,
             Self::WorkspaceDoc => 300.0,
             Self::ZenReferenceDoc => 320.0,
@@ -559,9 +569,11 @@ impl PickerKind {
             Self::ProviderEditProfile => "Choose a configured LLM provider profile to edit",
             Self::ProviderAddPreset => "Add a new LLM provider from built-in presets",
             Self::ProviderProtocol => "Select wire API protocol for this LLM provider",
+            Self::ProviderTimeout => "Select per-chunk stream & request timeout (or type custom seconds)",
             Self::ComfyEditProfile => "Choose a configured ComfyUI server profile to edit",
             Self::ComfyAddPreset => "Add a new ComfyUI server from built-in presets",
             Self::ComfyAuthMode => "Select authentication method for this ComfyUI server",
+            Self::ComfyTimeout => "Select render & HTTP request timeout (or type custom seconds)",
             Self::Model => "Select active LLM model (Alt+M • F5 refreshes list)",
             Self::WorkspaceDoc => "Switch active Workspace file (Ctrl+P • Alt+←/→ cycles files)",
             Self::ZenReferenceDoc => "Pick read-only Reference document or current Preview (Alt+Shift+P)",

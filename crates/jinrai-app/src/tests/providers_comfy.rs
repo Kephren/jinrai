@@ -5170,7 +5170,52 @@ fn phase30b_providers_reorder_default_local_presets_host_chips_and_discovery(
             "1-click Add on discovered LAN Ollama must create provider profile"
         );
 
-        // 6. Switch to ComfyUI tab -> add LAN server, reorder (`↑`), pin Default (`★`), check discovery card
+        // 5b. Per-provider Timeout dropdown + −/+ steppers are visible and persist per LLM provider
+        assert!(window.find("provider-timeout-select").visible());
+        assert!(window.find("provider-timeout-dec").visible());
+        assert!(window.find("provider-timeout-inc").visible());
+        // Local provider Auto is 180s -> clicking `+` steps to 300s immediately
+        window.click("provider-timeout-inc", cx);
+        window.render_frame(cx);
+        let edited_llm_id = app_entity.read(cx).llm.provider_edit_id.clone();
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .config
+                .providers
+                .find_by_id(&edited_llm_id)
+                .and_then(|p| p.timeout_secs),
+            Some(300),
+            "LLM provider Timeout `+` stepper must advance from Auto (180s) to 300s and persist"
+        );
+        // Opening the searchable Timeout picker allows typing any custom second count (e.g. 420)
+        window.click("provider-timeout-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::ProviderTimeout)
+        );
+        app_entity.update(cx, |app, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("420".to_string(), window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .config
+                .providers
+                .find_by_id(&edited_llm_id)
+                .and_then(|p| p.timeout_secs),
+            Some(420),
+            "LLM provider Timeout dropdown must accept custom numeric filter entries"
+        );
+
+        // 6. Switch to ComfyUI tab -> add LAN server, reorder (`↑`), pin Default (`★`), check discovery card & timeout
         window.click("providers-tab-comfy", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
@@ -5183,6 +5228,42 @@ fn phase30b_providers_reorder_default_local_presets_host_chips_and_discovery(
         window.render_frame(cx);
         assert!(window.find("comfy-discovery-card").visible());
         assert!(window.find("comfy-host-lan-btn").visible());
+        assert!(window.find("comfy-timeout-select").visible());
+        assert!(window.find("comfy-timeout-inc").visible());
+        // ComfyUI Auto is 600s -> clicking `+` steps to 900s; picking `Unlimited (∞)` sets 0
+        window.click("comfy-timeout-inc", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .config
+                .providers
+                .find_comfy_by_id("comfy-lan")
+                .and_then(|p| p.timeout_secs),
+            Some(900),
+            "ComfyUI Timeout `+` stepper must advance from Auto (600s) to 900s"
+        );
+        window.click("comfy-timeout-select", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("Unlimited".to_string(), window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .config
+                .providers
+                .find_comfy_by_id("comfy-lan")
+                .and_then(|p| p.timeout_secs),
+            Some(0),
+            "ComfyUI Timeout dropdown Unlimited option must persist timeout_secs = 0"
+        );
         window.click("comfy-move-up-btn", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).config.providers.comfy[0].id, "comfy-lan");

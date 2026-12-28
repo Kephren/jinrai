@@ -1339,13 +1339,14 @@ impl JinraiApp {
             return;
         }
         let api_base = prov.base_url.clone();
+        let timeout_secs = prov.timeout_secs;
         let global_online = self.config.providers.global_online;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move {
                     enforce_global_online_gate(&api_base, global_online, "Ollama")?;
-                    let client = OllamaClient::new(api_base)?;
+                    let client = OllamaClient::with_timeout(api_base, timeout_secs)?;
                     client.list_running_models().await
                 })
                 .await;
@@ -1720,6 +1721,7 @@ impl JinraiApp {
             return;
         }
         let api_base = prov.base_url.clone();
+        let timeout_secs = prov.timeout_secs;
         let model = self.llm.selected_model.clone();
         let ctx_override = self.llm.ctx_override;
         let rt = self.rt.clone();
@@ -1730,7 +1732,7 @@ impl JinraiApp {
             let model_for_net = model.clone();
             let res = rt
                 .spawn(async move {
-                    let client = OllamaClient::new(api_base)?;
+                    let client = OllamaClient::with_timeout(api_base, timeout_secs)?;
                     client.preload_model(&model_for_net, ctx_override).await
                 })
                 .await;

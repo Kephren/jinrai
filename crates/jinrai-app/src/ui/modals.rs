@@ -1792,6 +1792,13 @@ impl JinraiApp {
             true,
             cx,
         );
+        let prov_timeout_trigger = self.render_picker_trigger(
+            PickerKind::ProviderTimeout,
+            "provider-timeout-select",
+            "Auto",
+            true,
+            cx,
+        );
         let comfy_profile_trigger = self.render_picker_trigger(
             PickerKind::ComfyEditProfile,
             "comfy-profile-select",
@@ -1810,6 +1817,13 @@ impl JinraiApp {
             PickerKind::ComfyAuthMode,
             "comfy-auth-select",
             "None",
+            true,
+            cx,
+        );
+        let comfy_timeout_trigger = self.render_picker_trigger(
+            PickerKind::ComfyTimeout,
+            "comfy-timeout-select",
+            "Auto",
             true,
             cx,
         );
@@ -2268,6 +2282,75 @@ impl JinraiApp {
                                     ),
                             )
                         })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(90.))
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Timeout"),
+                                )
+                                .child(div().w(px(164.)).flex_shrink_0().child(prov_timeout_trigger))
+                                .child(
+                                    Button::new("provider-timeout-dec")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("−")
+                                        .tooltip("Decrease timeout to previous preset")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let eid = this.llm.provider_edit_id.clone();
+                                            if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
+                                                let auto_def = p.default_timeout_secs();
+                                                p.timeout_secs = step_timeout_preset(
+                                                    p.timeout_secs,
+                                                    auto_def,
+                                                    LLM_TIMEOUT_PRESETS,
+                                                    -1,
+                                                );
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("provider-timeout-inc")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("+")
+                                        .tooltip("Increase timeout to next preset (up to Unlimited)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let eid = this.llm.provider_edit_id.clone();
+                                            if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
+                                                let auto_def = p.default_timeout_secs();
+                                                p.timeout_secs = step_timeout_preset(
+                                                    p.timeout_secs,
+                                                    auto_def,
+                                                    LLM_TIMEOUT_PRESETS,
+                                                    1,
+                                                );
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .truncate()
+                                        .child("Per-chunk stream & request"),
+                                ),
+                        )
                         .when(standard_cloud, |el2| {
                             el2.child(
                                 div()
@@ -3007,6 +3090,73 @@ impl JinraiApp {
                                     ),
                             )
                         })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Timeout"),
+                                )
+                                .child(div().w(px(164.)).flex_shrink_0().child(comfy_timeout_trigger))
+                                .child(
+                                    Button::new("comfy-timeout-dec")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("−")
+                                        .tooltip("Decrease timeout to previous preset")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let eid = this.comfy.edit_id.clone();
+                                            if let Some(prof) = this.config.providers.find_comfy_by_id_mut(&eid) {
+                                                prof.timeout_secs = step_timeout_preset(
+                                                    prof.timeout_secs,
+                                                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+                                                    COMFY_TIMEOUT_PRESETS,
+                                                    -1,
+                                                );
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("comfy-timeout-inc")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("+")
+                                        .tooltip("Increase timeout to next preset (up to Unlimited)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let eid = this.comfy.edit_id.clone();
+                                            if let Some(prof) = this.config.providers.find_comfy_by_id_mut(&eid) {
+                                                prof.timeout_secs = step_timeout_preset(
+                                                    prof.timeout_secs,
+                                                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+                                                    COMFY_TIMEOUT_PRESETS,
+                                                    1,
+                                                );
+                                            }
+                                            this.persist_config();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .truncate()
+                                        .child("Render & HTTP request"),
+                                ),
+                        )
                         .when(!self.comfy.conn_status.is_empty(), |el2| {
                             el2.child(
                                 div()

@@ -671,12 +671,22 @@ impl JinraiApp {
         cx.notify();
 
         let auth_hdr = self.active_comfy_auth_header();
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
         let global_online = self.config.providers.global_online;
         let rt = self.rt.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = rt
                 .spawn(async move {
-                    let client = ComfyClient::with_auth(target, auth_hdr, global_online)?;
+                    let client = ComfyClient::with_auth_and_timeout(
+                        target,
+                        auth_hdr,
+                        global_online,
+                        comfy_timeout,
+                    )?;
                     client.fetch_server_info().await
                 })
                 .await;
@@ -1225,8 +1235,18 @@ impl JinraiApp {
         let cancel_bg = cancel.clone();
         let client_wf_label = jobs[0].wf.stem.clone();
 
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
         let handle = rt.spawn(async move {
-            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )
                 .map_err(|err| (client_wf_label, err))?;
             let mut completed_images: usize = 0;
             for (card_idx, job) in jobs.into_iter().enumerate() {
@@ -1644,10 +1664,20 @@ impl JinraiApp {
         let rt = self.rt.clone();
 
         let auth_hdr = self.active_comfy_auth_header();
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
         let global_online = self.config.providers.global_online;
         let cancel_check = cancel.clone();
         let handle = rt.spawn(async move {
-            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
             client
                 .run_batch(
                     &wf_path,
@@ -2141,8 +2171,18 @@ impl JinraiApp {
         let axis_label = spec.axis.label();
         let cancel_check = cancel.clone();
 
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
         let handle = rt.spawn(async move {
-            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
             let mut all_images = Vec::new();
             for (idx, (wf, opts)) in jobs.into_iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
@@ -2431,8 +2471,18 @@ impl JinraiApp {
         let wf_stem = wf.stem.clone();
         let cancel_check = cancel.clone();
 
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
         let handle = rt.spawn(async move {
-            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
             let mut all_images = Vec::new();
             for (idx, (title, opts)) in jobs.into_iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
