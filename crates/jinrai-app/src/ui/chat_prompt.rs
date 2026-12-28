@@ -991,7 +991,6 @@ impl JinraiApp {
                         let results_muted = cx.theme().muted_foreground;
                         let results_panel = cx.theme().secondary;
                         let results_border = cx.theme().border;
-                        let results_primary = cx.theme().primary;
                         div()
                             .id("results-scroll")
                             .size_full()
@@ -1041,13 +1040,18 @@ impl JinraiApp {
                                                 .text_base()
                                                 .font_semibold()
                                                 .text_color(results_fg)
-                                                .child("Connect an AI model to start chatting"),
+                                                .child("Welcome to Jinr.ai — Connect an AI model to start"),
                                         )
                                         .child(
                                             div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
                                                 .text_base()
                                                 .text_color(results_muted)
-                                                .child("Run 100% locally with Ollama / LM Studio, or connect a cloud provider (OpenRouter, Gemini, Anthropic, OpenAI)."),
+                                                .child("1. Local / LAN (no key): Start Ollama, LM Studio, or llama-server and click Check Local Models (or Scan LAN in Providers).")
+                                                .child(sc_hint("2. Cloud APIs (opt-in): Toggle Global Online ON (top-left), open Configure Providers (Alt+A), pick OpenAI / Anthropic / Gemini / OpenRouter, paste your key, and click Test."))
+                                                .child(sc_hint("3. Optional add-ons: ComfyUI workflows (Alt+G → Import…), Workspaces (Alt+W or /new), and offline Dictionary & Reverse Lookup (Alt+L).")),
                                         )
                                         .child(
                                             div()
@@ -1093,10 +1097,22 @@ impl JinraiApp {
                                                         })),
                                                 )
                                                 .child(
-                                                    div()
-                                                        .text_base()
-                                                        .text_color(results_primary)
-                                                        .child("F1 for Guides"),
+                                                    Button::new("welcome-open-guides-btn")
+                                                        .outline()
+                                                        .large().h(px(28.)).px_2()
+                                                        .icon(Icon::new(IconName::BookOpen))
+                                                        .label("Setup Guide (F1)")
+                                                        .tooltip("Open interactive First-Time Setup & Workflow Guides (F1)")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.overlays.help_guide_journey = GuideJourney::Core;
+                                                            this.overlays.help_modal = Some(HelpModalKind::Guides);
+                                                            this.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+                                                            this.overlays.help_search_input.update(cx, |inp, cx| {
+                                                                inp.set_value("", window, cx);
+                                                                inp.focus(window, cx);
+                                                            });
+                                                            cx.notify();
+                                                        })),
                                                 ),
                                         ),
                                 )

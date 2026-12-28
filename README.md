@@ -12,6 +12,7 @@
 ## Table of Contents
 
 - [Why Jinrai?](#why-jinrai)
+- [Quick Start (2-Minute First-Time Setup)](#quick-start-2-minute-first-time-setup)
 - [Real-World Journeys & Showcase](#real-world-journeys--showcase)
   - [Dogfooding Hero — Designing & Rendering Its Own Logo](#dogfooding-hero--designing--rendering-its-own-logo)
   - [1. Core Setup, Privacy Gate & Human Provider Auth](#1-core-setup-privacy-gate--human-provider-auth)
@@ -42,6 +43,43 @@ Jinrai is built for fast, hands-on-keyboard creative and analytical work—zero 
 
 ---
 
+## Quick Start (2-Minute First-Time Setup)
+
+New to Jinrai? Follow these four steps to go from install to your first local or cloud chat, workspace document, and optional ComfyUI render:
+
+### 1. Install & Launch
+Download the installer for your OS from [GitHub Releases](https://github.com/Kephren/jinrai/releases) (or see [Building & Installing](#building--installing) below):
+- **Linux:** Run the single-file `.run` installer, install `.pkg.tar.zst` (Arch/Omarchy) or `.deb` (Debian/Ubuntu), or extract `.tar.gz`.
+- **macOS (Apple Silicon / Intel, macOS 13+):** Open the `.dmg`, drag **Jinr.ai.app** to **Applications**, and on first launch (unsigned build) run `xattr -dr com.apple.quarantine /Applications/Jinr.ai.app` (or right-click → Open). Allow the macOS Local Network prompt if you use LAN Ollama or ComfyUI.
+- **Windows:** Run the `.msi` installer or extract the portable `.zip`.
+
+### 2. Connect Your First AI Model *(Local, Cloud, or Both)*
+Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** switch is OFF) so nothing ever leaves your LAN until you opt in.
+
+- **Path A — 100% Local / LAN *(Zero API Keys, Works Immediately)*:**
+  1. Install and start [Ollama](https://ollama.com/download) (e.g., `ollama pull qwen3:8b`), or enable the local server in **LM Studio** (`:1234`), **llama-server** (`:8080`), **vLLM**, **Jan**, or **MLX**.
+  2. In Jinrai, press **`F5`** (or click **Check Local Models** on the welcome card). For a server on another machine on your LAN/Tailscale network, open **Providers** (`Alt+A` / `⌘⌥A`) and click **Scan LAN** (100% offline) → **Add** or **Use URL**.
+- **Path B — Cloud Providers *(OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, Mistral, DeepSeek)*:**
+  1. Toggle **Global `Online`** **ON** (top-left) and confirm the privacy prompt. *(Per-session **Search** `Ctrl+Shift+W` / `⌘⇧W` for `/web` and `/pic` is separate.)*
+  2. Open **Providers** (`Alt+A` / `⌘⌥A`), pick a provider from **`+ Add Preset…`**, and click **Get Key** (or **Sign in with Browser** on OpenRouter).
+  3. Click **Paste** (auto-trims whitespace/quotes and warns if a key belongs to another provider), adjust **Timeout** if you use slow links or long reasoning models (`Auto ✦`, presets, `Unlimited ∞`), and click **Test** → **Use in Session** → **Save**.
+
+### 3. Optional Add-Ons *(30 Seconds Each)*
+- **Documents & Workspaces:** No setup needed — run `/new notes.md`, `/scaffold business`, or `/scaffold novel` to auto-create `<Documents>/jinrai/<session>/`, or press **`Alt+W` (`⌘⌥W`)** to attach any existing folder.
+- **ComfyUI Image Generation:** Open **Providers → ComfyUI / Diffusion** (`Alt+G` / `⌘⌥G`), click **Scan LAN** or enter your ComfyUI URL, set **Timeout** if needed, and click **Import…** to add any ComfyUI workflow exported via **File → Export (API)**. Swap the top bar with **`Alt+X` (`⌘⌥X`)** and render directly with **`Alt+Enter` (`⌥Enter`)**.
+- **Offline Dictionary, Synonyms & Reverse Lookup:** Press **`Alt+L` (`⌘⌥L`)** inside the Prompt and click **Install Core Pack** (~22 MB one-time download; works completely offline afterward).
+
+### 4. First 5 Shortcuts to Remember
+| Action | Linux / Windows | macOS |
+| --- | --- | --- |
+| Send prompt / Commit edit | `Ctrl+Enter` | `⌘Enter` |
+| Open slash command menu | `/` | `/` |
+| Open interactive **Guides** & **Help** | `F1` (`Tab` switches tabs) | `F1` (`Tab` switches tabs) |
+| Open **Shortcuts** cheatsheet | `Ctrl+/` | `⌘/` |
+| Open **Providers** (LLM / ComfyUI) | `Alt+A` / `Alt+G` | `⌘⌥A` / `⌘⌥G` |
+
+---
+
 ## Real-World Journeys & Showcase
 
 ### Dogfooding Hero — Designing & Rendering Its Own Logo
@@ -55,7 +93,7 @@ Jinrai is built for fast, hands-on-keyboard creative and analytical work—zero 
 
 ### 1. Core Setup, Privacy Gate & Human Provider Auth
 - **Local-Only Default & Muted Cloud Indicators:** Loopback, RFC1918 LAN, mDNS (`*.local`), and Tailscale (`*.ts.net`) work immediately. External cloud models and servers display a muted Globe icon until you unlock **Global `Online`** (top-left, with explicit privacy confirmation).
-- **De-Jargoned Providers Modal (`Alt+A` LLM | `Alt+G` ComfyUI) & Smart Local/LAN Discovery:** Reorder LLM & ComfyUI profiles (`↑`/`↓`), pin your **Default** (`★`), and pick from pre-configured **Local / LAN** presets (**Ollama** `:11434`, **llama.cpp / llama-server** `:8080`, **LM Studio** `:1234`, **vLLM** `:8000`, **Jan** `:1337`, **LocalAI** `:8080`, **KoboldCpp** `:5001`, **TabbyAPI / oobabooga** `:5000`, **SGLang** `:30000`, **MLX** `:8080`) or **Cloud** presets (**OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **Groq**, **Mistral**, **DeepSeek**). Built-in **Local & LAN Discovery** automatically detects your local `/24` subnet, probes `localhost` on open, offers 1-click **Scan LAN** (100% offline) with server fingerprinting + **Add / Use URL**, and provides `localhost` / `LAN (<subnet>…)` host chips beside Base URL. Standard cloud presets hide fixed Protocol/URL/OAuth plumbing under `▸ Advanced settings`, offer 1-click **Get Key** / **Sign in with Browser** (localhost loopback OAuth PKCE), **Paste** with auto-trim & wrong-provider key detection (`sk-ant-`, `sk-or-v1-`, `AIza`, `gsk_`, `sk-proj-`), a **4-Step Connection Preflight** (*Network → Server → Credentials → Models*) with inline **Unlock Global Online & Test**, and confirmation-protected red **Delete**.
+- **De-Jargoned Providers Modal (`Alt+A` LLM | `Alt+G` ComfyUI), Per-Provider Timeouts & Smart Local/LAN Discovery:** Reorder LLM & ComfyUI profiles (`↑`/`↓`), pin your **Default** (`★`), configure per-provider **Timeout** via a searchable preset dropdown (`Auto ✦`, `15s`–`30m` / `60s`–`1h`, `Unlimited ∞`, or custom seconds) + **`−`/`+`** steppers (never hidden behind Advanced), and pick from pre-configured **Local / LAN** presets (**Ollama** `:11434`, **llama.cpp / llama-server** `:8080`, **LM Studio** `:1234`, **vLLM** `:8000`, **Jan** `:1337`, **LocalAI** `:8080`, **KoboldCpp** `:5001`, **TabbyAPI / oobabooga** `:5000`, **SGLang** `:30000`, **MLX** `:8080`) or **Cloud** presets (**OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **Groq**, **Mistral**, **DeepSeek**). Built-in **Local & LAN Discovery** automatically detects your local `/24` subnet, probes `localhost` on open, offers 1-click **Scan LAN** (100% offline) with server fingerprinting + **Add / Use URL**, and provides `localhost` / `LAN (<subnet>…)` host chips beside Base URL. Standard cloud presets hide fixed Protocol/URL/OAuth plumbing under `▸ Advanced settings`, offer 1-click **Get Key** / **Sign in with Browser** (localhost loopback OAuth PKCE), **Paste** with auto-trim & wrong-provider key detection (`sk-ant-`, `sk-or-v1-`, `AIza`, `gsk_`, `sk-proj-`), a **4-Step Connection Preflight** (*Network → Server → Credentials → Models*) with inline **Unlock Global Online & Test**, and confirmation-protected red **Delete**.
 - **Per-Provider Model Memory, Model-Aware Thinking & StreamGuard:** Each session independently remembers your last model per provider, automatically detects thinking capability per model (via Ollama `/api/show`, OpenRouter `supported_parameters`, and `llama-server` `/props`, turning Thinking OFF for non-thinking models while preserving manual per-session overrides on thinking models), hides retired/`limit: 0` cloud models per key, tunes per-model `Ctx` / `Temp` / `Rep` profiles, and guards against runaway thinking/repetition loops (`16k` ceiling) with zero-context recovery cards (`[↻ Retry]`, `[Thinking OFF]`, `[Retry on Local]`).
 - **Ergonomic Desktop Polish:** Movable & 8-edge resizable modals (double-click title bar or edge to reset), always-visible scrollbars across every scrollable pane and modal, structured bordered-checkbox **Skills Manager (`Alt+K`)** with live active counts, and local `YYYY-MM-DD HH:MM` timestamps + **`Relevance` / `Newest`** sorting across Global Search (`Ctrl+Shift+F`), Results, and Timeline.
 
@@ -130,7 +168,7 @@ Jinrai is built for fast, hands-on-keyboard creative and analytical work—zero 
 
 ### 6. Progressive In-App Guides & Conflict-Free Shortcuts
 - **5-Tab `F1` Help Hub (`Tab` / `Shift+Tab` cycles, `Esc` closes):** Switch effortlessly between **Shortcuts**, **Prompt Vim**, **Lexicon**, **Guides**, and **What's New** (searchable release changelog).
-- **Journey-Organized Guides (`F1 → Guides` & `/guide`):** Filter 18 interactive playbooks across **Planning**, **Writing**, **Visual**, **Data**, and **Core**, ordered cleanly **Beginner → Intermediate → Advanced** with `Next →` hints and 1-click **Yank** / **Open** buttons.
+- **Journey-Organized Guides (`F1 → Guides` & `/guide`):** Filter 19 interactive playbooks (starting with **First-Time Setup**) across **Core**, **Planning**, **Writing**, **Visual**, and **Data**, ordered cleanly **Beginner → Intermediate → Advanced** with `Next →` hints, platform-native shortcut badges, and 1-click **Yank** / **Open** buttons.
 
 <p align="center">
   <img src="assets/screenshots/guides-journeys.png" alt="Jinrai F1 Workflow Guides organized by Journey pills and Beginner Intermediate Advanced maturity badges" width="100%" />
@@ -246,9 +284,9 @@ Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/`
 | `Esc` / `Ctrl+[` | Close overlay / Vim Normal / stop active job |
 | `Ctrl+L` | Clear prompt (press twice to restore; `:q!` in file editor) |
 | `Ctrl+W` / `Ctrl+U` | Delete previous word / delete to start of line (Insert mode) |
-| `Ctrl+R` | Reverse prompt history (Insert) / Redo (Vim Normal) |
-| `Ctrl+↑` / `Ctrl+↓` | Recall previous / next prompt in session history |
-| `Ctrl+Space` | Predictive menu & Spelling/Grammar Quick-Fix |
+| `Ctrl+R` | Reverse prompt history (Insert • macOS: `⌘R`) / Redo (Vim Normal) |
+| `Ctrl+↑` / `Ctrl+↓` | Recall previous / next prompt in session history (macOS: `⌃⌥↑` / `⌃⌥↓`) |
+| `Ctrl+Space` | Predictive menu & Spelling/Grammar Quick-Fix (macOS: `⌥Esc` / `⌘⌥Space`) |
 | `F8` / `Shift+F8` | Jump to next / previous Spelling or Grammar note |
 | `Ctrl+J` / `Ctrl+K` | Next / previous item in active popup, picker, or search |
 | `Tab` / `→` | Accept Fish ghost, slash, or predictive suggestion |
@@ -339,15 +377,15 @@ Jinrai uses standard OS directories (`directories::ProjectDirs` & `directories::
 Download the latest release (`jinrai-v1.0.<build>-<YYYY-MM-DD>`) from [GitHub Releases](https://github.com/Kephren/jinrai/releases) — every installer bundles built-in skills, `CHANGELOG.md`, icons, and launchers with zero Rust toolchain required:
 
 - **Linux (`x86_64`):**
-  - **1-file self-contained installer (`.run`):** `chmod +x jinrai-v1.0.251-2026-12-26-linux-x86_64.run && ./jinrai-v1.0.251-2026-12-26-linux-x86_64.run`
-  - **Arch Linux / Omarchy (`.pkg.tar.zst`):** `sudo pacman -U jinrai-v1.0.251-2026-12-26-linux-x86_64.pkg.tar.zst`
-  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./jinrai-v1.0.251-2026-12-26-linux-x86_64.deb`
+  - **1-file self-contained installer (`.run`):** `chmod +x jinrai-v1.0.*-linux-x86_64.run && ./jinrai-v1.0.*-linux-x86_64.run`
+  - **Arch Linux / Omarchy (`.pkg.tar.zst`):** `sudo pacman -U jinrai-v1.0.*-linux-x86_64.pkg.tar.zst`
+  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./jinrai-v1.0.*-linux-x86_64.deb`
   - **Portable tarball (`.tar.gz`):** extract and run `./jinrai/install.sh` (or `./jinrai/jinrai` directly).
 - **macOS (Apple Silicon `arm64` & Intel `x86_64`, macOS 13+):**
-  - Open `jinrai-v1.0.251-2026-12-26-macos-arm64.dmg` (or `-macos-x86_64.dmg`) and drag **Jinr.ai.app** into **Applications**.
-  - *(Unsigned build: if macOS Gatekeeper prompts on first launch, run `xattr -dr com.apple.quarantine /Applications/Jinr.ai.app` or right-click → Open.)*
+  - Open `jinrai-v1.0.*-macos-arm64.dmg` (or `-macos-x86_64.dmg`) and drag **Jinr.ai.app** into **Applications**.
+  - *(Unsigned build: if macOS Gatekeeper prompts on first launch, run `xattr -dr com.apple.quarantine /Applications/Jinr.ai.app` or right-click → Open. Allow the Local Network prompt if connecting to LAN Ollama or ComfyUI.)*
 - **Windows (`x86_64`):**
-  - Run `jinrai-v1.0.251-2026-12-26-windows-x86_64.msi` for Start Menu + Desktop install with uninstaller, or extract `jinrai-v1.0.251-2026-12-26-windows-x86_64.zip` to run portably.
+  - Run `jinrai-v1.0.*-windows-x86_64.msi` for Start Menu + Desktop install with uninstaller, or extract `jinrai-v1.0.*-windows-x86_64.zip` to run portably.
 - Verify checksums against `*-SHA256SUMS.txt`, and check your version anytime via `jinrai --version`, the `⚡ jinr.ai` hover tooltip, or the `F1` Help modal header (`<build>` increments monotonically from `git rev-list --count HEAD` and never resets).
 
 ### Prerequisites (Building from Source)

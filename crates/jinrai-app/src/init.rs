@@ -1527,6 +1527,7 @@ impl JinraiApp {
                 discovery_status: SharedString::default(),
                 discovery_cancel: None,
                 discovery_scroll: ScrollHandle::new(),
+                providers_scroll: ScrollHandle::new(),
                 unavailable_models: std::collections::HashSet::new(),
                 thinking_caps_cache: HashMap::new(),
             },

@@ -63,8 +63,10 @@ impl JinraiApp {
 
         let sized_panel = panel
             .w_full()
-            .when(rect.height.is_some(), |el| el.flex_1().min_h_0().h_full())
-            .when(rect.height.is_none(), |el| el.max_h(gpui_kit::relative(0.92)))
+            .min_h_0()
+            .overflow_hidden()
+            .when(rect.height.is_some(), |el| el.flex_1().h_full())
+            .when(rect.height.is_none(), |el| el.flex_shrink(1.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -81,11 +83,10 @@ impl JinraiApp {
             .left(px(rect.dx))
             .top(px(rect.dy))
             .w(px(rect.width))
-            .max_w(gpui_kit::relative(0.96))
+            .max_w(gpui_kit::relative(0.94))
             .when_some(rect.height, |el, h| el.h(px(h)))
-            .when(rect.height.is_none(), |el| {
-                el.max_h(gpui_kit::relative(0.92))
-            })
+            .max_h(gpui_kit::relative(0.90))
+            .min_h_0()
             .flex()
             .flex_col()
             .on_prepaint(move |b, _, _| bounds_cell.set(b))
@@ -645,7 +646,9 @@ impl JinraiApp {
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .w(px(pop_w))
+            .max_w(gpui_kit::relative(0.94))
             .h(px(pop_h))
+            .max_h(gpui_kit::relative(0.85))
             .p_2()
             .gap_1p5()
             .flex()
@@ -909,7 +912,9 @@ impl JinraiApp {
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .w(px(pop_w))
+            .max_w(gpui_kit::relative(0.94))
             .h(px(pop_h))
+            .max_h(gpui_kit::relative(0.85))
             .p_2()
             .gap_1p5()
             .flex()
@@ -1186,7 +1191,9 @@ impl JinraiApp {
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .w(px(pop_w))
+            .max_w(gpui_kit::relative(0.94))
             .h(px(pop_h))
+            .max_h(gpui_kit::relative(0.85))
             .p_2()
             .gap_1p5()
             .flex()
@@ -1348,10 +1355,12 @@ impl JinraiApp {
         let ws_resized_h = self.modal_rect(ModalKind::Workspace).height.is_some();
         let mut file_rows = div()
             .id("ws-modal-files")
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap_0p5()
-            .when(ws_resized_h, |d| d.size_full())
             .when(!ws_resized_h, |d| d.max_h(px(240.)))
             .overflow_y_scroll()
             .track_scroll(&self.workspace.panel_scroll)
@@ -1631,7 +1640,10 @@ impl JinraiApp {
                         div()
                             .relative()
                             .w_full()
-                            .when(ws_resized_h, |d| d.flex_1().min_h_0())
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
                             .child(file_rows)
                             .child(Scrollbar::vertical(&self.workspace.panel_scroll)),
                     )
@@ -1899,6 +1911,7 @@ impl JinraiApp {
                         .shadow_lg()
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -1956,6 +1969,7 @@ impl JinraiApp {
                         )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -1970,6 +1984,7 @@ impl JinraiApp {
                                     .tooltip(sc_hint("Configure Ollama, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.llm.providers_modal_tab = ProvidersModalTab::Llm;
+                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
                                         let eid = this.llm.provider_edit_id.clone();
                                         this.load_provider_into_editor(&eid, window, cx);
                                         this.start_provider_discovery(DiscoveryTargetKind::Llm, false, cx);
@@ -1985,12 +2000,34 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
                                         this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
+                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
                                         this.reload_comfy_workflows(cx);
                                         this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
                                     }));
                                 if !is_llm_tab { b.primary() } else { b.outline() }
                             }),
                     )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("jinrai-providers-body-scroll")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.llm.providers_scroll)
+                                    .pr_3()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2p5()
                     .when(is_llm_tab, |el| {
                         let edited_prov_obj = self
                             .config
@@ -2736,53 +2773,6 @@ impl JinraiApp {
                             },
                         )
                         .child(self.render_provider_discovery_card(DiscoveryTargetKind::Llm, cx))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .pt_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            Button::new("provider-test-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .icon(Icon::new(IconName::RefreshCw))
-                                                .label("Test")
-                                                .tooltip("Verify connection and fetch available models from this provider")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.test_edited_provider_connection(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("provider-use-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .label("Use in Session")
-                                                .tooltip("Save and activate this provider for the current session")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.save_current_provider_edit(cx);
-                                                    let eid = this.llm.provider_edit_id.clone();
-                                                    this.switch_active_session_provider(&eid, cx);
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("provider-save-close")
-                                        .primary()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::Check))
-                                        .label("Save")
-                                        .tooltip("Save provider configuration and close modal (Esc)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_comfy_settings(true, cx);
-                                        })),
-                                ),
-                        )
                     })
                     .when(!is_llm_tab, |el| {
                         let comfy_idx = self
@@ -3315,12 +3305,72 @@ impl JinraiApp {
                                         })),
                                 ),
                         )
-                        .child(
+                    }),
+                            )
+                            .child(Scrollbar::vertical(&self.llm.providers_scroll)),
+                    )
+                    .when(is_llm_tab, |el| {
+                        el.child(
                             div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .pt_1p5()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            Button::new("provider-test-btn")
+                                                .outline()
+                                                .large().h(px(28.)).px_2()
+                                                .icon(Icon::new(IconName::RefreshCw))
+                                                .label("Test")
+                                                .tooltip("Verify connection and fetch available models from this provider")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.test_edited_provider_connection(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("provider-use-btn")
+                                                .outline()
+                                                .large().h(px(28.)).px_2()
+                                                .label("Use in Session")
+                                                .tooltip("Save and activate this provider for the current session")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.save_current_provider_edit(cx);
+                                                    let eid = this.llm.provider_edit_id.clone();
+                                                    this.switch_active_session_provider(&eid, cx);
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("provider-save-close")
+                                        .primary()
+                                        .large().h(px(28.)).px_2()
+                                        .icon(Icon::new(IconName::Check))
+                                        .label("Save")
+                                        .tooltip("Save provider configuration and close modal (Esc)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_comfy_settings(true, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(!is_llm_tab, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_end()
-                                .pt_1()
+                                .pt_1p5()
+                                .border_t_1()
+                                .border_color(theme.border)
                                 .child(
                                     Button::new("comfy-save-close")
                                         .primary()
@@ -3795,9 +3845,10 @@ impl JinraiApp {
         let mut user_list = div()
             .id("skills-modal-users")
             .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .when(skills_resized_h, |d| d.size_full())
             .when(!skills_resized_h, |d| d.max_h(px(340.)))
             .overflow_y_scroll()
             .track_scroll(&self.overlays.skills_scroll)
@@ -4070,7 +4121,10 @@ impl JinraiApp {
                         div()
                             .relative()
                             .w_full()
-                            .when(skills_resized_h, |d| d.flex_1().min_h_0())
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
                             .rounded_md()
                             .border_1()
                             .border_color(theme.border)
@@ -4671,7 +4725,7 @@ impl JinraiApp {
             ),
             HelpModalKind::Guides => (
                 "Workflow Guides",
-                "Interactive SQLite FTS5 playbooks • Click any action to yank or jump • /guide <question>",
+                "Start with Core · Quick Start • Filter by Journey or type a question • Click any chip to jump • /guide",
                 Some(IconName::CircleQuestionMark),
             ),
             HelpModalKind::WhatsNew => (
@@ -5018,7 +5072,7 @@ impl JinraiApp {
                                     .min_w_0()
                                     .text_base()
                                     .text_color(fg)
-                                    .child(step.replace("**", "")),
+                                    .child(sc_hint(step.replace("**", ""))),
                             ),
                     );
                 }
@@ -5036,7 +5090,7 @@ impl JinraiApp {
                             .text_base()
                             .font_family(mono_font.clone())
                             .text_color(fg)
-                            .child(crate::keybindings::format_platform_combo(sc)),
+                            .child(sc_hint(sc)),
                     );
                 }
                 for &cmd in pb.commands {
@@ -5619,6 +5673,7 @@ impl JinraiApp {
                         .shadow_lg()
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -5778,10 +5833,15 @@ impl JinraiApp {
                             .flex_1()
                             .min_h_0()
                             .w_full()
+                            .flex()
+                            .flex_col()
                             .child(
                                 div()
                                     .id("jinrai-help-body-scroll")
-                                    .size_full()
+                                    .test_support()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.overlays.help_scroll)
                                     .pr_3()
@@ -5791,6 +5851,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -5825,6 +5886,7 @@ impl JinraiApp {
                                             .tooltip("Cycle to the next Help tab (Tab / F1 • Shift+Tab goes back)")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.overlays.help_modal = Some(next_tab);
+                                                this.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
                                                 this.overlays.help_search_input
                                                     .update(cx, |inp, cx| inp.focus(window, cx));
                                                 cx.notify();
@@ -5870,6 +5932,7 @@ impl JinraiApp {
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, window, cx| {
                                                         this.overlays.help_modal = Some(tab_k);
+                                                        this.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
                                                         this.overlays.help_search_input.update(
                                                             cx,
                                                             |inp, cx| inp.focus(window, cx),
@@ -6606,10 +6669,15 @@ impl JinraiApp {
                         )
                     })
                     .when(has_reply, |el| {
+                        let drawer_resized_h = self.modal_rect(ModalKind::AiDrawer).height.is_some();
                         el.child(
                             div()
                                 .relative()
                                 .w_full()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
                                 .rounded_md()
                                 .bg(theme.secondary)
                                 .border_1()
@@ -6618,7 +6686,11 @@ impl JinraiApp {
                                     div()
                                         .id("ai-drawer-reply-scroll")
                                         .w_full()
-                                        .max_h(px((drawer_h - 160.0).clamp(180.0, 560.0)))
+                                        .flex_1()
+                                        .min_h_0()
+                                        .when(!drawer_resized_h, |d| {
+                                            d.max_h(px((drawer_h - 160.0).clamp(180.0, 480.0)))
+                                        })
                                         .overflow_y_scroll()
                                         .track_scroll(&self.ai_drawer.scroll)
                                         .p_3()
@@ -8889,7 +8961,8 @@ impl JinraiApp {
             .test_support()
             .occlude()
             .w(px(540.))
-            .max_w(px(620.))
+            .max_w(gpui_kit::relative(0.94))
+            .max_h(gpui_kit::relative(0.90))
             .p_3()
             .rounded_lg()
             .bg(pop_bg)

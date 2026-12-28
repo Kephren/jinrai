@@ -970,6 +970,7 @@ pub(crate) struct LlmState {
     pub(crate) discovery_status: SharedString,
     pub(crate) discovery_cancel: Option<Arc<AtomicBool>>,
     pub(crate) discovery_scroll: ScrollHandle,
+    pub(crate) providers_scroll: ScrollHandle,
     pub(crate) unavailable_models: std::collections::HashSet<(String, String)>,
     /// Cached live/catalog thinking support per `(provider_id, model_name)` from Ollama `/api/show`,
     /// OpenRouter `supported_parameters`, or local `llama-server /props`.
@@ -1406,7 +1407,7 @@ impl ModalKind {
             Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 660.0, height: None },
             Self::Skills => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
             Self::Fonts => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
-            Self::Help => ModalRect { dx: 0.0, dy: 0.0, width: 1280.0, height: None },
+            Self::Help => ModalRect { dx: 0.0, dy: 0.0, width: 1240.0, height: Some(840.0) },
             Self::About => ModalRect { dx: 0.0, dy: 0.0, width: 480.0, height: None },
             Self::AiDrawer => ModalRect { dx: 0.0, dy: 0.0, width: 720.0, height: None },
         }

@@ -2764,6 +2764,7 @@ impl JinraiApp {
             return;
         }
         self.overlays.help_modal = Some(HelpModalKind::Shortcuts);
+        self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
         self.overlays.about_modal_open = false;
         self.workspace.panel_open = false;
         self.comfy.modal_open = false;
@@ -2778,6 +2779,7 @@ impl JinraiApp {
 
     pub(crate) fn show_whats_new_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlays.help_modal = Some(HelpModalKind::WhatsNew);
+        self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
         self.overlays.about_modal_open = false;
         self.workspace.panel_open = false;
         self.comfy.modal_open = false;
@@ -2810,6 +2812,7 @@ impl JinraiApp {
             Some(cur) => cur.next(),
         };
         self.overlays.help_modal = Some(next);
+        self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
         self.overlays.about_modal_open = false;
         self.workspace.panel_open = false;
         self.comfy.modal_open = false;
@@ -3788,9 +3791,11 @@ impl JinraiApp {
             let active_prov = self.active_llm_provider();
             let cfg_display = display_config_subpath("config.toml");
             let db_display = display_data_subpath("jinrai.db");
-            let help_key = if cfg!(target_os = "macos") { "⌘/" } else { "Ctrl+/" };
+            let quick_hints = sc_hint(
+                "- **Quick Start:** Press **`Ctrl+Enter`** to send • Type **`/`** for commands (`/new`, `/scaffold`, `/draw`, `/web`, `/guide`)\n- **Providers & Privacy:** Local/LAN servers work immediately; for cloud APIs toggle **Global `Online`** ON (top-left) and open **Providers (`Alt+A`)** (with per-provider **Timeout**)\n- **Docs, Images & Help:** Workspace **`Alt+W`** • ComfyUI **`Alt+G`** • Offline Dictionary **`Alt+L`** • Interactive Guides **`F1`** • Shortcuts **`Ctrl+/`**",
+            );
             return format!(
-                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`)\n- **Model:** `{}`\n- **Config:** `{cfg_display}` • **Sessions:** `{db_display}`\n- Click **`jinr.ai`** (top-right) or press **`{help_key}`** to view keyboard shortcuts.\n",
+                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`) • **Model:** `{}`\n- **Config:** `{cfg_display}` • **Sessions:** `{db_display}`\n{quick_hints}\n",
                 active_prov.name,
                 active_prov.base_url,
                 if self.llm.selected_model.is_empty() {

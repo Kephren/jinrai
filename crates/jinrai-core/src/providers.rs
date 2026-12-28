@@ -3262,15 +3262,15 @@ pub fn provider_setup_guide(provider: &LlmProviderConfig) -> &'static str {
             "Remote Ollama host — requires Global Online ON. Enter Base URL and click Test."
         }
     } else if url.contains("openrouter.ai") {
-        "Click Sign in with Browser for 1-click setup, or paste an OpenRouter key below."
+        "Turn Global Online ON (top-left), then click Sign in with Browser for 1-click setup or paste an OpenRouter key below."
     } else if provider.protocol == LlmProtocol::Gemini
         || url.contains("generativelanguage.googleapis.com")
     {
-        "1. Click Get Key to create a free Google AI Studio key.  2. Paste below and click Test."
+        "1. Turn Global Online ON (top-left).  2. Click Get Key in Google AI Studio.  3. Paste below and click Test."
     } else if provider.protocol == LlmProtocol::Anthropic || url.contains("api.anthropic.com") {
-        "1. Click Get Key to open Anthropic Console.  2. Paste your sk-ant- key below and click Test."
+        "1. Turn Global Online ON (top-left).  2. Click Get Key in Anthropic Console.  3. Paste your sk-ant- key below and click Test."
     } else if url.contains("api.openai.com") {
-        "1. Click Get Key to open OpenAI API keys.  2. Paste your key below and click Test."
+        "1. Turn Global Online ON (top-left).  2. Click Get Key in OpenAI Platform.  3. Paste below and click Test."
     } else if provider.is_local() {
         if name.contains("llama") || url.contains(":8080") {
             "llama-server / LocalAI / MLX (:8080/v1) — start with `--host 0.0.0.0` for LAN access, no key required."

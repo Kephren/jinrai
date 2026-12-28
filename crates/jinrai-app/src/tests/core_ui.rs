@@ -2820,3 +2820,191 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn all_modals_help_whats_new_and_popovers_fit_viewport_and_scroll_immediately(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_modal_scroll_geom_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _ = store
+        .create_session("ModalGeom", DEFAULT_OLLAMA_URL, "qwen3:latest")
+        .unwrap();
+
+    // Tight laptop viewport (1280x720) where unbounded auto-height modals previously overflowed
+    // off-screen and refused to scroll until manually dragged/resized.
+    let vp_w: f32 = 1280.0;
+    let vp_h: f32 = 720.0;
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_opt: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(vp_w), px(vp_h)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_opt = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+
+    let app_entity = app_opt.unwrap();
+
+    let assert_inside_vp = |label: &str, b: Bounds<Pixels>| {
+        let x: f32 = b.origin.x.into();
+        let y: f32 = b.origin.y.into();
+        let w: f32 = b.size.width.into();
+        let h: f32 = b.size.height.into();
+        assert!(
+            w > 12.0 && h > 12.0,
+            "{label} has collapsed dimensions: {w}x{h}"
+        );
+        assert!(
+            x >= -1.0 && y >= -1.0 && x + w <= vp_w + 1.0 && y + h <= vp_h + 1.0,
+            "{label} overflows {vp_w}x{vp_h} viewport: origin=({x:.1},{y:.1}) size=({w:.1}x{h:.1})"
+        );
+    };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Open About modal -> verify it fits cleanly inside 1280x720 -> click What's New
+            app_entity.update(cx, |app, cx| {
+                app.overlays.about_modal_open = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_inside_vp("About modal", window.find("jinrai-about-modal").bounds());
+            assert_inside_vp("About What's New link", window.find("about-open-whats-new").bounds());
+
+            window.click("about-open-whats-new", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).overlays.help_modal,
+                Some(HelpModalKind::WhatsNew)
+            );
+
+            // What's New must fit strictly inside viewport with header, footer, and scrollable body on Frame 1!
+            let help_bounds = window.find("jinrai-help-panel").bounds();
+            assert_inside_vp("What's New modal", help_bounds);
+            assert_inside_vp("Help close header btn", window.find("help-modal-close").bounds());
+            assert_inside_vp("Help close footer btn", window.find("help-footer-close").bounds());
+
+            let scroll_bounds = window.find("jinrai-help-body-scroll").bounds();
+            let scroll_h: f32 = scroll_bounds.size.height.into();
+            assert!(
+                scroll_h >= 300.0 && scroll_h < vp_h,
+                "What's New scroll viewport must be bounded & usable on Frame 1 (got {scroll_h:.1}px)"
+            );
+            let max_y: f32 = app_entity.read(cx).overlays.help_scroll.max_offset().y.into();
+            assert!(
+                max_y > 200.0,
+                "What's New body must have real scrollable overflow without needing resize (max_offset.y={max_y:.1})"
+            );
+
+            // Scroll down, then switch tabs to Guides and Shortcuts -> scroll resets cleanly to 0 & fits viewport!
+            app_entity.read(cx).overlays.help_scroll.set_offset(point(px(0.), px(-180.)));
+            window.render_frame(cx);
+            let after_scroll: f32 = app_entity.read(cx).overlays.help_scroll.offset().y.into();
+            assert!(after_scroll < -10.0, "What's New scroll offset must move (got {after_scroll:.1})");
+
+            window.click("help-tab-Guides", cx);
+            window.render_frame(cx);
+            assert_inside_vp("Guides modal", window.find("jinrai-help-panel").bounds());
+            let reset_y: f32 = app_entity.read(cx).overlays.help_scroll.offset().y.into();
+            assert!(reset_y.abs() < 1.0, "Switching Help tabs must reset scroll to top (got {reset_y:.1})");
+
+            window.click("help-tab-Shortcuts", cx);
+            window.render_frame(cx);
+            assert_inside_vp("Shortcuts modal", window.find("jinrai-help-panel").bounds());
+            window.click("help-modal-close", cx);
+            window.render_frame(cx);
+
+            // 2. Providers & Credentials modal (LLM tab + ComfyUI tab) on tight 720px viewport
+            app_entity.update(cx, |app, cx| {
+                app.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx);
+                app.stop_provider_discovery(cx);
+            });
+            window.render_frame(cx);
+            assert_inside_vp("Providers LLM modal", window.find("jinrai-comfy-panel").bounds());
+            assert_inside_vp("Providers close btn", window.find("comfy-modal-close").bounds());
+            assert_inside_vp("Providers Save footer btn", window.find("provider-save-close").bounds());
+            assert!(window.find("jinrai-providers-body-scroll").visible());
+
+            window.click("providers-tab-comfy", cx);
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.stop_provider_discovery(cx);
+                // Expand Auth fields so the ComfyUI form genuinely exceeds a 720px laptop viewport!
+                app.config.comfyui.auth_mode = ComfyAuthMode::Basic;
+                if let Some(p) = app.config.providers.find_comfy_by_id_mut(&app.comfy.edit_id.clone()) {
+                    p.auth_mode = ComfyAuthMode::Basic;
+                }
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let comfy_panel_b = window.find("jinrai-comfy-panel").bounds();
+            let comfy_max_y: f32 = app_entity.read(cx).llm.providers_scroll.max_offset().y.into();
+            assert_inside_vp("Providers ComfyUI modal", comfy_panel_b);
+            assert_inside_vp("ComfyUI Save footer btn", window.find("comfy-save-close").bounds());
+            assert!(
+                comfy_max_y > 20.0,
+                "ComfyUI Providers tab with Auth expanded must scroll inside 720px viewport (max_offset.y={comfy_max_y:.1})"
+            );
+            window.click("comfy-modal-close", cx);
+            window.render_frame(cx);
+
+            // 3. Skills, Workspace, Fonts, and Negative Prompt modals all fit strictly inside 1280x720
+            app_entity.update(cx, |app, cx| {
+                app.overlays.skills_modal_open = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_inside_vp("Skills modal", window.find("jinrai-skills-panel").bounds());
+            app_entity.update(cx, |app, cx| {
+                app.overlays.skills_modal_open = false;
+                app.workspace.panel_open = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_inside_vp("Workspace modal", window.find("jinrai-ws-panel").bounds());
+            app_entity.update(cx, |app, cx| {
+                app.workspace.panel_open = false;
+                app.overlays.font_modal_open = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_inside_vp("Fonts modal", window.find("jinrai-font-panel").bounds());
+            app_entity.update(cx, |app, cx| {
+                app.overlays.font_modal_open = false;
+                app.open_negative_prompt_popover(NegativePromptScope::Workflow, window, cx);
+            });
+            window.render_frame(cx);
+            assert_inside_vp(
+                "Negative Prompt popover",
+                window.find("jinrai-negative-prompt-popover").bounds(),
+            );
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

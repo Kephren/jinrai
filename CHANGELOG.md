@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.256] — 2026-12-27
+
+### Highlights
+- **Immediate Scrolling Across What's New, Help, Providers & All Modals + Clear First-Time Setup Onboarding:** Fixed modal/popover height clamping so **About → What's New**, all `F1` Help tabs, and **Providers & Credentials** size cleanly inside laptop viewports and scroll on Frame 1 with zero fumbling; added a front-and-center **Quick Start** in `README.md`, upgraded the initial empty-session setup card & welcome screen with a clickable **Setup Guide (`F1`)** button, added **First-Time Setup** as Playbook #1 in `F1 → Guides`, and localized Guide shortcuts for macOS.
+
+### Changed
+- **Clearer First-Time Setup Across README, Welcome Screen, Guides & Providers:** Added a front-and-center **Quick Start (2-Minute First-Time Setup)** section to `README.md` (covering Linux/macOS/Windows install, Local/LAN vs. Cloud + Global `Online` setup, Timeout controls, ComfyUI workflow import, Workspaces, and offline Lexicon), upgraded the initial empty-session setup card with a 3-step onboarding checklist and clickable **Setup Guide (`F1`)** button (opening `Guides → Core`), added a dedicated **First-Time Setup** playbook as Guide #1 in `F1 → Guides`, updated cloud Provider setup hints to call out the **Global `Online`** privacy switch up front, and localized shortcut badges and step text inside `F1 → Guides` for macOS (`⌘`/`⌥`).
+
+### Fixed
+- **Immediate Viewport-Clamped Sizing & Scrolling Across All Modals, Help / What's New & Popovers:** Fixed the flex-height sizing bug where **About → What's New** (and other Help tabs: Shortcuts, Vim, Lexicon Guide, Workflow Guides) opened with an unbounded height that pushed the header/footer off-screen and prevented scrolling until the user manually resized the modal. `ModalKind::Help` now opens at a definite viewport-clamped height (`720px`, capped at 90% viewport height / 94% width) with pinned header/footer, immediate scrolling, and automatic scroll-to-top when switching tabs; **Providers & Credentials** (`LLM` and `ComfyUI` tabs) now scroll cleanly inside a pinned header/footer body on shorter laptop viewports; and all movable modals (`Workspace`, `Skills`, `Fonts`, `About`, `AI Drawer`) and floating popovers (`Lexicon`, `History`, `Predictive`, `Slash`, `Negative Prompt`) clamp cleanly within the window bounds.
+
 ## [1.0.255] — 2026-12-27
 
 ### Highlights

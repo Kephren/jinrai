@@ -477,21 +477,44 @@ pub struct Playbook {
 pub const PLAYBOOKS: &[Playbook] = &[
     // --- CORE SETUP & KEYBOARD ---
     Playbook {
+        id: "playbook-first-run-setup",
+        title: "First-Time Setup: From Fresh Install to First Chat, Doc & Render",
+        journey: GuideJourney::Core,
+        stage: GuideStage::Beginner,
+        category: "Core · Quick Start",
+        goal: "Get Jinr.ai running in under 2 minutes with a local or cloud LLM, optional ComfyUI image rendering, workspaces, and offline dictionary.",
+        steps: &[
+            "Local LLM (zero API keys): Start Ollama (`ollama pull qwen3:8b`), LM Studio, or llama-server, then press `F5` (or open Providers `Alt+A` → `Scan LAN` to find servers on your network).",
+            "Cloud LLM (opt-in): Toggle Global `Online` ON at top-left (Jinr.ai blocks external hosts by default), open Providers (`Alt+A`), pick OpenAI / Anthropic / Google Gemini / OpenRouter from `+ Add Preset…`, click Get Key (or Sign in with Browser), Paste, set Timeout if desired, and click Test → Use in Session.",
+            "Workspaces & Documents: No folder setup needed—type `/new notes.md`, `/scaffold business`, or `/scaffold novel` to auto-create a session folder, or press `Alt+W` to attach an existing folder.",
+            "Optional Add-Ons: Open ComfyUI settings (`Alt+G`) and click `Import…` to load any ComfyUI workflow exported via File → Export (API); press `Alt+L` in Prompt to 1-click install the offline Dictionary & Reverse Lookup pack.",
+        ],
+        next_step: "Send your first prompt (`Ctrl+Enter`), type `/` for commands, or press `F1` anytime to explore Workflow Guides.",
+        commands: &["/new", "/scaffold", "/guide"],
+        shortcuts: &["Alt+A", "Alt+G", "Alt+W", "Alt+L", "Ctrl+Enter"],
+        aliases: "first time setup install getting started quickstart onboarding welcome how to setup configure ollama cloud api key global online comfyui import workflow lexicon dictionary",
+        actions: &[
+            PlaybookAction { label: "Open Providers", target: "open:providers" },
+            PlaybookAction { label: "Open ComfyUI", target: "open:comfy" },
+            PlaybookAction { label: "Open Workspace", target: "open:workspace" },
+        ],
+    },
+    Playbook {
         id: "playbook-privacy-providers",
         title: "Stay Local-First or Add Cloud Providers with 4-Step Preflight",
         journey: GuideJourney::Core,
         stage: GuideStage::Beginner,
         category: "Core · Setup",
-        goal: "Discover & run local/LAN servers (Ollama, llama-server, LM Studio, vLLM, ComfyUI) with zero setup, reorder & pin your default, or unlock cloud providers safely.",
+        goal: "Discover & run local/LAN servers (Ollama, llama-server, LM Studio, vLLM, ComfyUI) with zero setup, configure per-provider Timeouts, reorder & pin your default, or unlock cloud providers safely.",
         steps: &[
             "Global Online (top-left) defaults to Local Only—loopback, LAN, and Tailscale work immediately while external hosts stay blocked.",
-            "Open Providers (`Alt+A` for LLMs or `Alt+G` for ComfyUI) to check localhost automatically, click `Scan LAN` (100% offline) to discover Ollama, llama-server, LM Studio, vLLM, or ComfyUI on your subnet, or pick any server from `+ Add Preset…` with accurate default ports and `localhost` / `LAN` host chips.",
-            "Use `↑` / `↓` to reorder providers and the Star button to pin your Default server. For cloud keys, use Paste (auto-trims spaces/quotes and flags wrong-provider keys) and Test for the 4-step preflight check (`Network -> Server -> Credentials -> Models`). Session Search (`Ctrl+Shift+W`) stays independent.",
+            "Open Providers (`Alt+A` for LLMs or `Alt+G` for ComfyUI) to check localhost automatically, click `Scan LAN` (100% offline) to discover servers on your subnet, or pick any server from `+ Add Preset…` with accurate default ports and `localhost` / `LAN` host chips.",
+            "Adjust each provider's Timeout dropdown (`Auto ✦`, presets, `Unlimited ∞`, or custom seconds) + `−`/`+` steppers to match your hardware or ISP, reorder with `↑`/`↓`, pin your Default with Star, and use Paste + Test for the 4-step preflight check (`Network -> Server -> Credentials -> Models`). Session Search (`Ctrl+Shift+W`) stays independent.",
         ],
         next_step: "Once connected, tune per-model Ctx/Temp/Rep or branch threads with [Fork].",
         commands: &["/web", "/pic"],
         shortcuts: &["Alt+A", "Alt+G", "Ctrl+Shift+W"],
-        aliases: "start beginner setup privacy local offline online cloud api key oauth preflight paste mismatch ollama llama-server lmstudio vllm jan koboldcpp sglang mlx lan scan discover reorder default openai claude gemini openrouter comfyui search",
+        aliases: "start beginner setup privacy local offline online cloud api key oauth preflight timeout unlimited slow isp paste mismatch ollama llama-server lmstudio vllm jan koboldcpp sglang mlx lan scan discover reorder default openai claude gemini openrouter comfyui search",
         actions: &[
             PlaybookAction { label: "Open Providers", target: "open:providers" },
             PlaybookAction { label: "Open ComfyUI Settings", target: "open:comfy" },
