@@ -225,14 +225,27 @@ impl JinraiApp {
                 true
             }
             ActivePopover::Lexicon => {
+                if self.lexicon.help_open {
+                    let cur_y: f32 = self.lexicon.scroll.offset().y.into();
+                    let max_y: f32 = self.lexicon.scroll.max_offset().y.into();
+                    let next_y = (cur_y + if down { -56.0 } else { 56.0 }).clamp(-max_y.max(0.0), 0.0);
+                    self.lexicon.scroll.set_offset(point(px(0.), px(next_y)));
+                    cx.notify();
+                    return true;
+                }
+                let in_entry_view = self.lexicon.suggestions.is_empty()
+                    && self.lexicon.reverse_hits.is_empty()
+                    && !self.lexicon.web_mode
+                    && self.lexicon.entry.as_ref().is_some_and(|e| !e.is_empty());
                 let len = if !self.lexicon.suggestions.is_empty() {
                     self.lexicon.suggestions.len()
                 } else if !self.lexicon.reverse_hits.is_empty() {
                     self.lexicon.reverse_hits.len()
                 } else if self.lexicon.web_mode {
                     self.lexicon.web_nodes.len()
-                } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
-                    self.lexicon.candidates.len()
+                } else if in_entry_view {
+                    // Index 0 = originating headword (`entry.word`), indices 1..=N = synonyms
+                    1 + self.lexicon.candidates.len()
                 } else {
                     0
                 };
@@ -242,15 +255,24 @@ impl JinraiApp {
                     } else {
                         (self.lexicon.selected_idx + len - 1) % len
                     };
-                    if self.lexicon.mode == LexiconMode::Synonyms
-                        && self.lexicon.selected_idx + 4 >= self.lexicon.syn_visible_limit
-                        && self.lexicon.syn_visible_limit < self.lexicon.candidates.len()
-                    {
-                        self.lexicon.syn_visible_limit = (self.lexicon.selected_idx + 16)
-                            .min(self.lexicon.candidates.len());
-                        self.hydrate_visible_lexicon_synonyms();
+                    if in_entry_view && self.lexicon.selected_idx > 0 {
+                        let syn_idx = self.lexicon.selected_idx - 1;
+                        if syn_idx + 4 >= self.lexicon.syn_visible_limit
+                            && self.lexicon.syn_visible_limit < self.lexicon.candidates.len()
+                        {
+                            self.lexicon.syn_visible_limit = (syn_idx + 16)
+                                .min(self.lexicon.candidates.len());
+                            self.hydrate_visible_lexicon_synonyms();
+                        }
                     }
-                    self.lexicon.scroll.scroll_to_item(self.lexicon.selected_idx);
+                    let child_ix = self.lexicon_scroll_child_index(self.lexicon.selected_idx);
+                    self.lexicon.scroll.scroll_to_item(child_ix);
+                    cx.notify();
+                } else {
+                    let cur_y: f32 = self.lexicon.scroll.offset().y.into();
+                    let max_y: f32 = self.lexicon.scroll.max_offset().y.into();
+                    let next_y = (cur_y + if down { -56.0 } else { 56.0 }).clamp(-max_y.max(0.0), 0.0);
+                    self.lexicon.scroll.set_offset(point(px(0.), px(next_y)));
                     cx.notify();
                 }
                 true
@@ -349,8 +371,8 @@ impl JinraiApp {
                     self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
                 } else if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() {
                     self.accept_lexicon_web_node(self.lexicon.selected_idx, window, cx);
-                } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
-                    self.accept_lexicon_synonym(self.lexicon.selected_idx, window, cx);
+                } else if self.lexicon.entry.as_ref().is_some_and(|e| !e.is_empty()) {
+                    self.accept_lexicon_entry_selection(self.lexicon.selected_idx, window, cx);
                 }
                 true
             }
@@ -410,13 +432,7 @@ impl JinraiApp {
             return false;
         };
         match pop {
-            ActivePopover::Lexicon => {
-                if self.lexicon.mode == LexiconMode::Synonyms {
-                    self.lexicon.tab_full_def = !self.lexicon.tab_full_def;
-                }
-                cx.notify();
-                true
-            }
+            ActivePopover::Lexicon => self.kbd_focus_step_control(true, window, cx),
             ActivePopover::Picker => {
                 self.confirm_selected_picker_item(window, cx);
                 true
@@ -482,17 +498,20 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.active_keyboard_popover(window, cx) == Some(ActivePopover::HelpModal) {
-            if let Some(cur) = self.overlays.help_modal {
-                self.overlays.help_modal = Some(cur.prev());
-                self.overlays.help_search_input.update(cx, |inp, cx| {
-                    inp.focus(window, cx);
-                });
-                cx.notify();
+        match self.active_keyboard_popover(window, cx) {
+            Some(ActivePopover::HelpModal) => {
+                if let Some(cur) = self.overlays.help_modal {
+                    self.overlays.help_modal = Some(cur.prev());
+                    self.overlays.help_search_input.update(cx, |inp, cx| {
+                        inp.focus(window, cx);
+                    });
+                    cx.notify();
+                }
+                true
             }
-            return true;
+            Some(ActivePopover::Lexicon) => self.kbd_focus_step_control(false, window, cx),
+            _ => false,
         }
-        false
     }
 
     /// Rebuilds the gated predictive sources for all assets in the active session:
@@ -3018,31 +3037,27 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Sheet1".to_string());
                 SharedString::from(lbl)
             }
-            PickerKind::TableRow => {
-                let lbl = self
-                    .doc
-                    .active_table_selected_row
-                    .map(|r| format!("row[{}]", r + 1))
-                    .unwrap_or_else(|| "Rows…".to_string());
-                SharedString::from(lbl)
-            }
-            PickerKind::TableColumn => {
-                let lbl = self
-                    .doc
-                    .active_table
-                    .as_ref()
-                    .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
-                    .and_then(|sh| {
-                        self.doc
-                            .active_table_selected_col
-                            .map(|c| {
+            PickerKind::TableAxis => {
+                let lbl = if self.doc.active_table_axis_is_col {
+                    self.doc
+                        .active_table
+                        .as_ref()
+                        .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
+                        .and_then(|sh| {
+                            self.doc.active_table_selected_col.map(|c| {
                                 sh.columns
                                     .get(c)
                                     .map(|col| format!("col[{}]", col.key))
                                     .unwrap_or_else(|| format!("col[{}]", excel_col_letter(c)))
                             })
-                    })
-                    .unwrap_or_else(|| "Columns…".to_string());
+                        })
+                        .unwrap_or_else(|| "Columns & Rows…".to_string())
+                } else {
+                    self.doc
+                        .active_table_selected_row
+                        .map(|r| format!("row[{}]", r + 1))
+                        .unwrap_or_else(|| "Columns & Rows…".to_string())
+                };
                 SharedString::from(lbl)
             }
             PickerKind::TableCell => {
@@ -3782,63 +3797,46 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
-            PickerKind::TableRow => {
+            PickerKind::TableAxis => {
                 if let Some(wb) = self.doc.active_table.as_ref()
                     && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
                 {
-                    let items: Vec<SharedString> = sh
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(r, row)| {
-                            let preview: String = row
-                                .iter()
-                                .take(2)
-                                .map(|c| c.display())
-                                .map(|s| s.trim().to_string())
-                                .filter(|c| !c.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" · ");
-                            if preview.is_empty() {
-                                SharedString::from(format!("row[{}]", r + 1))
-                            } else {
-                                let short: String = preview.chars().take(40).collect();
-                                SharedString::from(format!("row[{}] · {short}", r + 1))
-                            }
-                        })
-                        .collect();
-                    let idx = self
-                        .doc
-                        .active_table_selected_row
-                        .unwrap_or(0)
-                        .min(items.len().saturating_sub(1));
-                    (items, idx)
-                } else {
-                    (Vec::new(), 0)
-                }
-            }
-            PickerKind::TableColumn => {
-                if let Some(wb) = self.doc.active_table.as_ref()
-                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
-                {
-                    let items: Vec<SharedString> = sh
-                        .columns
-                        .iter()
-                        .enumerate()
-                        .map(|(c, col)| {
-                            SharedString::from(format!(
-                                "col[{}] ({} · {})",
-                                col.key,
-                                excel_col_letter(c),
-                                col.header
-                            ))
-                        })
-                        .collect();
-                    let idx = self
-                        .doc
-                        .active_table_selected_col
-                        .unwrap_or(0)
-                        .min(items.len().saturating_sub(1));
+                    let mut items: Vec<SharedString> = Vec::with_capacity(sh.columns.len() + sh.rows.len());
+                    for (c, col) in sh.columns.iter().enumerate() {
+                        items.push(SharedString::from(format!(
+                            "col[{}] ({} · {})",
+                            col.key,
+                            excel_col_letter(c),
+                            col.header
+                        )));
+                    }
+                    let col_count = sh.columns.len();
+                    for (r, row) in sh.rows.iter().enumerate() {
+                        let preview: String = row
+                            .iter()
+                            .take(2)
+                            .map(|c| c.display())
+                            .map(|s| s.trim().to_string())
+                            .filter(|c| !c.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        if preview.is_empty() {
+                            items.push(SharedString::from(format!("row[{}]", r + 1)));
+                        } else {
+                            let short: String = preview.chars().take(40).collect();
+                            items.push(SharedString::from(format!("row[{}] · {short}", r + 1)));
+                        }
+                    }
+                    let idx = if self.doc.active_table_axis_is_col {
+                        self.doc
+                            .active_table_selected_col
+                            .unwrap_or(0)
+                            .min(col_count.saturating_sub(1))
+                    } else {
+                        col_count
+                            .saturating_add(self.doc.active_table_selected_row.unwrap_or(0))
+                            .min(items.len().saturating_sub(1))
+                    };
                     (items, idx)
                 } else {
                     (Vec::new(), 0)
@@ -3848,46 +3846,87 @@ impl JinraiApp {
                 if let Some(wb) = self.doc.active_table.as_ref()
                     && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
                     && !sh.rows.is_empty()
+                    && !sh.columns.is_empty()
                 {
-                    let r = self
-                        .doc
-                        .active_table_selected_cell
-                        .map(|(rr, _)| rr)
-                        .or(self.doc.active_table_selected_row)
-                        .unwrap_or(0)
-                        .min(sh.rows.len().saturating_sub(1));
-                    let row_num = if sh.has_header { r + 2 } else { r + 1 };
-                    let items: Vec<SharedString> = sh
-                        .columns
-                        .iter()
-                        .enumerate()
-                        .map(|(c, col)| {
-                            let val = sh
-                                .rows
-                                .get(r)
-                                .and_then(|row| row.get(c))
-                                .map(|s| s.display())
-                                .unwrap_or_default();
-                            let short: String = val.trim().chars().take(32).collect();
-                            let coord = format!("{}{row_num}", excel_col_letter(c));
-                            if short.is_empty() {
-                                SharedString::from(format!("cell[{coord}] ({})", col.header))
-                            } else {
-                                SharedString::from(format!(
-                                    "cell[{coord}] ({}: {short})",
-                                    col.header
-                                ))
-                            }
-                        })
-                        .collect();
-                    let idx = self
-                        .doc
-                        .active_table_selected_cell
-                        .map(|(_, c)| c)
-                        .or(self.doc.active_table_selected_col)
-                        .unwrap_or(0)
-                        .min(items.len().saturating_sub(1));
-                    (items, idx)
+                    if self.doc.active_table_axis_is_col {
+                        // Column-anchored Depth 3: list cells DOWN the active column!
+                        let c = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(_, cc)| cc)
+                            .or(self.doc.active_table_selected_col)
+                            .unwrap_or(0)
+                            .min(sh.columns.len().saturating_sub(1));
+                        let col_letter = excel_col_letter(c);
+                        let items: Vec<SharedString> = sh
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .map(|(r, row)| {
+                                let row_num = if sh.has_header { r + 2 } else { r + 1 };
+                                let coord = format!("{col_letter}{row_num}");
+                                let val = row.get(c).map(|v| v.display()).unwrap_or_default();
+                                let short: String = val.trim().chars().take(32).collect();
+                                if short.is_empty() {
+                                    SharedString::from(format!("cell[{coord}] (row[{}])", r + 1))
+                                } else {
+                                    SharedString::from(format!(
+                                        "cell[{coord}] (row[{}]: {short})",
+                                        r + 1
+                                    ))
+                                }
+                            })
+                            .collect();
+                        let idx = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(rr, _)| rr)
+                            .or(self.doc.active_table_selected_row)
+                            .unwrap_or(0)
+                            .min(items.len().saturating_sub(1));
+                        (items, idx)
+                    } else {
+                        // Row-anchored Depth 3: list cells ACROSS the active row!
+                        let r = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(rr, _)| rr)
+                            .or(self.doc.active_table_selected_row)
+                            .unwrap_or(0)
+                            .min(sh.rows.len().saturating_sub(1));
+                        let row_num = if sh.has_header { r + 2 } else { r + 1 };
+                        let items: Vec<SharedString> = sh
+                            .columns
+                            .iter()
+                            .enumerate()
+                            .map(|(c, col)| {
+                                let val = sh
+                                    .rows
+                                    .get(r)
+                                    .and_then(|row| row.get(c))
+                                    .map(|s| s.display())
+                                    .unwrap_or_default();
+                                let short: String = val.trim().chars().take(32).collect();
+                                let coord = format!("{}{row_num}", excel_col_letter(c));
+                                if short.is_empty() {
+                                    SharedString::from(format!("cell[{coord}] ({})", col.header))
+                                } else {
+                                    SharedString::from(format!(
+                                        "cell[{coord}] ({}: {short})",
+                                        col.header
+                                    ))
+                                }
+                            })
+                            .collect();
+                        let idx = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(_, c)| c)
+                            .or(self.doc.active_table_selected_col)
+                            .unwrap_or(0)
+                            .min(items.len().saturating_sub(1));
+                        (items, idx)
+                    }
                 } else {
                     (Vec::new(), 0)
                 }
@@ -4282,7 +4321,10 @@ impl JinraiApp {
         self.overlays.picker_filtered.clear();
         self.overlays.picker_selected_idx = 0;
         if let Some(kind) = prev {
-            if kind.is_modal_picker() || self.comfy.modal_open || self.overlays.font_modal_open {
+            if let Some(ret) = self.overlays.kbd_focus_return.take() {
+                self.overlays.kbd_focus = Some(ret);
+                self.kbd_focus_apply_gpui_focus(window, cx);
+            } else if kind.is_modal_picker() || self.comfy.modal_open || self.overlays.font_modal_open {
                 self.root_focus_handle.focus(window, cx);
             } else {
                 self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -4733,86 +4775,97 @@ impl JinraiApp {
                     self.status_text = SharedString::from(format!("Worksheet: {name}"));
                 }
             }
-            PickerKind::TableRow => {
-                if let Some(rest) = chosen.as_ref().strip_prefix("row[")
-                    && let Some(num_str) = rest.split(']').next()
-                    && let Ok(row_1based) = num_str.parse::<usize>()
-                    && row_1based >= 1
-                    && let Some(wb) = self.doc.active_table.as_ref()
+            PickerKind::TableAxis => {
+                if let Some(wb) = self.doc.active_table.as_ref()
                     && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
                 {
-                    let r = (row_1based - 1).min(sh.rows.len().saturating_sub(1));
                     let sh_ident = format_dataspace_ident(&sh.name);
                     let rel = wb.rel_path.clone();
-                    let keep_col = if self.workspace.dataspace_depth >= 3 {
-                        self.doc
-                            .active_table_selected_cell
-                            .map(|(_, c)| c)
-                            .or(self.doc.active_table_selected_col)
-                    } else {
-                        None
-                    };
-                    self.doc.active_table_selected_row = Some(r);
-                    if let Some(c) = keep_col {
+                    if let Some(rest) = chosen.as_ref().strip_prefix("col[")
+                        && let Some(key) = rest.split(']').next()
+                        && let Some(c) = sh.columns.iter().position(|col| col.key == key)
+                    {
+                        let col_key = sh.columns[c].key.clone();
+                        self.doc.active_table_axis_is_col = true;
+                        let keep_row = if self.workspace.dataspace_depth >= 3 {
+                            self.doc
+                                .active_table_selected_cell
+                                .map(|(r, _)| r)
+                                .or(self.doc.active_table_selected_row)
+                        } else {
+                            None
+                        };
                         self.doc.active_table_selected_col = Some(c);
-                        self.doc.active_table_selected_cell = Some((r, c));
-                        self.workspace.dataspace_depth = 3;
-                        self.scroll_table_row_col_into_view(Some(r), Some(c), false);
-                    } else {
-                        self.doc.active_table_selected_col = None;
-                        self.doc.active_table_selected_cell = None;
-                        self.workspace.dataspace_depth = 2;
-                        self.scroll_table_row_col_into_view(Some(r), None, false);
+                        if let Some(r) = keep_row {
+                            self.doc.active_table_selected_row = Some(r);
+                            self.doc.active_table_selected_cell = Some((r, c));
+                            self.workspace.dataspace_depth = 3;
+                            self.scroll_table_row_col_into_view(Some(r), Some(c), false);
+                        } else {
+                            self.doc.active_table_selected_row = None;
+                            self.doc.active_table_selected_cell = None;
+                            self.workspace.dataspace_depth = 2;
+                            self.scroll_table_row_col_into_view(None, Some(c), false);
+                        }
+                        self.status_text =
+                            SharedString::from(format!("{rel}::{sh_ident}.col[{col_key}]"));
+                    } else if let Some(rest) = chosen.as_ref().strip_prefix("row[")
+                        && let Some(num_str) = rest.split(']').next()
+                        && let Ok(row_1based) = num_str.parse::<usize>()
+                        && row_1based >= 1
+                        && !sh.rows.is_empty()
+                    {
+                        let r = (row_1based - 1).min(sh.rows.len().saturating_sub(1));
+                        self.doc.active_table_axis_is_col = false;
+                        let keep_col = if self.workspace.dataspace_depth >= 3 {
+                            self.doc
+                                .active_table_selected_cell
+                                .map(|(_, c)| c)
+                                .or(self.doc.active_table_selected_col)
+                        } else {
+                            None
+                        };
+                        self.doc.active_table_selected_row = Some(r);
+                        if let Some(c) = keep_col {
+                            self.doc.active_table_selected_col = Some(c);
+                            self.doc.active_table_selected_cell = Some((r, c));
+                            self.workspace.dataspace_depth = 3;
+                            self.scroll_table_row_col_into_view(Some(r), Some(c), false);
+                        } else {
+                            self.doc.active_table_selected_col = None;
+                            self.doc.active_table_selected_cell = None;
+                            self.workspace.dataspace_depth = 2;
+                            self.scroll_table_row_col_into_view(Some(r), None, false);
+                        }
+                        self.status_text =
+                            SharedString::from(format!("{rel}::{sh_ident}.row[{}]", r + 1));
                     }
-                    self.status_text =
-                        SharedString::from(format!("{rel}::{sh_ident}.row[{}]", r + 1));
-                }
-            }
-            PickerKind::TableColumn => {
-                if let Some(rest) = chosen.as_ref().strip_prefix("col[")
-                    && let Some(key) = rest.split(']').next()
-                    && let Some(wb) = self.doc.active_table.as_ref()
-                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
-                    && let Some(c) = sh.columns.iter().position(|col| col.key == key)
-                {
-                    let sh_ident = format_dataspace_ident(&sh.name);
-                    let rel = wb.rel_path.clone();
-                    let col_key = sh.columns[c].key.clone();
-                    self.doc.active_table_selected_col = Some(c);
-                    self.doc.active_table_selected_row = None;
-                    self.doc.active_table_selected_cell = None;
-                    self.workspace.dataspace_depth = 2;
-                    self.scroll_table_row_col_into_view(None, Some(c), false);
-                    self.status_text =
-                        SharedString::from(format!("{rel}::{sh_ident}.col[{col_key}]"));
                 }
             }
             PickerKind::TableCell => {
                 if let Some(rest) = chosen.as_ref().strip_prefix("cell[")
                     && let Some(coord) = rest.split(']').next()
+                    && let Some((excel_r, c)) = jinrai_core::parse_a1_cell(coord)
                     && let Some(wb) = self.doc.active_table.as_ref()
                     && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
+                    && !sh.rows.is_empty()
+                    && c < sh.columns.len()
                 {
-                    let letters: String =
-                        coord.chars().take_while(|ch| ch.is_ascii_alphabetic()).collect();
-                    if let Some(c) = sh.resolve_column_index(&letters) {
-                        let r = self
-                            .doc
-                            .active_table_selected_cell
-                            .map(|(rr, _)| rr)
-                            .or(self.doc.active_table_selected_row)
-                            .unwrap_or(0)
-                            .min(sh.rows.len().saturating_sub(1));
-                        let sh_ident = format_dataspace_ident(&sh.name);
-                        let rel = wb.rel_path.clone();
-                        self.doc.active_table_selected_row = Some(r);
-                        self.doc.active_table_selected_col = Some(c);
-                        self.doc.active_table_selected_cell = Some((r, c));
-                        self.workspace.dataspace_depth = 3;
-                        self.scroll_table_row_col_into_view(Some(r), Some(c), false);
-                        self.status_text =
-                            SharedString::from(format!("{rel}::{sh_ident}.cell[{coord}]"));
+                    let r = if sh.has_header {
+                        excel_r.saturating_sub(2)
+                    } else {
+                        excel_r.saturating_sub(1)
                     }
+                    .min(sh.rows.len().saturating_sub(1));
+                    let sh_ident = format_dataspace_ident(&sh.name);
+                    let rel = wb.rel_path.clone();
+                    self.doc.active_table_selected_row = Some(r);
+                    self.doc.active_table_selected_col = Some(c);
+                    self.doc.active_table_selected_cell = Some((r, c));
+                    self.workspace.dataspace_depth = 3;
+                    self.scroll_table_row_col_into_view(Some(r), Some(c), false);
+                    self.status_text =
+                        SharedString::from(format!("{rel}::{sh_ident}.cell[{coord}]"));
                 }
             }
             PickerKind::StructuredPath => {
@@ -5107,7 +5160,10 @@ impl JinraiApp {
             }
         }
 
-        if kind.is_modal_picker() || self.comfy.modal_open || self.overlays.font_modal_open {
+        if let Some(ret) = self.overlays.kbd_focus_return.take() {
+            self.overlays.kbd_focus = Some(ret);
+            self.kbd_focus_apply_gpui_focus(window, cx);
+        } else if kind.is_modal_picker() || self.comfy.modal_open || self.overlays.font_modal_open {
             self.root_focus_handle.focus(window, cx);
         } else {
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -5307,9 +5363,71 @@ impl JinraiApp {
             self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
         } else if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() {
             self.accept_lexicon_web_node(self.lexicon.selected_idx, window, cx);
-        } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
-            self.accept_lexicon_synonym(self.lexicon.selected_idx, window, cx);
+        } else if self.lexicon.entry.as_ref().is_some_and(|e| !e.is_empty()) {
+            self.accept_lexicon_entry_selection(self.lexicon.selected_idx, window, cx);
         }
+    }
+
+    /// Accepts index `0` (originating headword `entry.word`) or `1..=N` (synonym `candidates[idx - 1]`).
+    pub(crate) fn accept_lexicon_entry_selection(
+        &mut self,
+        selected_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if selected_idx == 0 {
+            if let Some(word) = self
+                .lexicon
+                .entry
+                .as_ref()
+                .map(|e| e.word.clone())
+                .filter(|w| !w.is_empty())
+            {
+                self.apply_lexicon_word(&word, window, cx);
+            }
+        } else {
+            self.accept_lexicon_synonym(selected_idx - 1, window, cx);
+        }
+    }
+
+    /// Maps a logical `selected_idx` (originating headword `0`, synonym `1..=N`, reverse-lookup
+    /// row, or suggestion) to its exact direct-child index inside `jinrai-lexicon-list` so
+    /// `ScrollHandle::scroll_to_item` always scrolls smoothly to the selected row.
+    pub(crate) fn lexicon_scroll_child_index(&self, selected_idx: usize) -> usize {
+        if self.lexicon.help_open
+            || self.lexicon.store.is_none()
+            || self.active_lexicon_word().is_none_or(|w| w.is_empty())
+        {
+            return 0;
+        }
+        if self.lexicon.reverse_query.is_some() || !self.lexicon.suggestions.is_empty() {
+            let recorded = self.lexicon.list_row_offset.get();
+            return recorded.max(1) + selected_idx;
+        }
+        // Normal word entry view: `selected_idx == 0` is Child 0 (`lexicon-hero-header`),
+        // and `selected_idx >= 1` maps to `lexicon-syn-{selected_idx - 1}` at `list_row_offset + (selected_idx - 1)`.
+        if selected_idx == 0 {
+            return 0;
+        }
+        let syn_idx = selected_idx - 1;
+        let recorded = self.lexicon.list_row_offset.get();
+        if recorded > 0 {
+            return recorded + syn_idx;
+        }
+        let Some(entry) = self.lexicon.entry.as_ref() else {
+            return 0;
+        };
+        let mut prefix = 2usize; // hero + synonyms header
+        if entry.glossary_note.is_some() {
+            prefix += 1;
+        }
+        if self.lexicon.ai_note.is_some() {
+            prefix += 1;
+        }
+        if !entry.senses.is_empty() {
+            prefix += 1;
+        }
+        prefix + syn_idx
     }
 
     pub(crate) fn accept_lexicon_reverse_hit(

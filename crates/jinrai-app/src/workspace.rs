@@ -1178,11 +1178,17 @@ impl JinraiApp {
                 })
             };
             let Some(target) = target else {
-                self.status_text = SharedString::from(format!(
-                    "No cell/row/column matching '{}' in {} (try B2, row 2, col B, or A1:D4)",
-                    target_opt.unwrap_or(""),
-                    wb.rel_path
-                ));
+                let msg = target_opt
+                    .and_then(crate::dataspace::zero_based_axis_hint)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "No cell/row/column matching '{}' in {} (try B2, row[1], col[1], col[B], or col[<header>])",
+                            target_opt.unwrap_or(""),
+                            wb.rel_path
+                        )
+                    });
+                self.status_text = SharedString::from(msg);
                 cx.notify();
                 return;
             };
@@ -1210,13 +1216,28 @@ impl JinraiApp {
             if let Some(c) = focus_c {
                 self.doc.active_table_selected_col = Some(c);
             }
-            if let TableSnippetTarget::Cell {
-                row_idx: Some(r),
-                col_idx,
-                ..
-            } = &target
-            {
-                self.doc.active_table_selected_cell = Some((*r, *col_idx));
+            match &target {
+                TableSnippetTarget::Column { .. } => {
+                    self.doc.active_table_axis_is_col = true;
+                    self.doc.active_table_selected_row = None;
+                    self.doc.active_table_selected_cell = None;
+                    self.workspace.dataspace_depth = 2;
+                }
+                TableSnippetTarget::Row { .. } => {
+                    self.doc.active_table_axis_is_col = false;
+                    self.doc.active_table_selected_col = None;
+                    self.doc.active_table_selected_cell = None;
+                    self.workspace.dataspace_depth = 2;
+                }
+                TableSnippetTarget::Cell {
+                    row_idx: Some(r),
+                    col_idx,
+                    ..
+                } => {
+                    self.doc.active_table_selected_cell = Some((*r, *col_idx));
+                    self.workspace.dataspace_depth = 3;
+                }
+                _ => {}
             }
             self.scroll_table_row_col_into_view(focus_r, focus_c, true);
             self.workspace.editing_file = Some(wb.rel_path.clone());
@@ -1263,10 +1284,16 @@ impl JinraiApp {
                         .cloned()
                 };
                 let Some(sec) = sec else {
-                    self.status_text = SharedString::from(format!(
-                        "No Markdown section matching '{}' in {rel}",
-                        target_opt.unwrap_or("")
-                    ));
+                    let msg = target_opt
+                        .and_then(crate::dataspace::zero_based_axis_hint)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "No Markdown section matching '{}' in {rel}",
+                                target_opt.unwrap_or("")
+                            )
+                        });
+                    self.status_text = SharedString::from(msg);
                     cx.notify();
                     return;
                 };
@@ -2403,7 +2430,11 @@ impl JinraiApp {
                     }
                 }
                 if let Some(first) = written.first() {
+                    let prev_doc = self.workspace.active_doc.clone();
                     self.load_table_workspace_doc(first, true, None, cx);
+                    if prev_doc.is_some() && prev_doc.as_deref() != Some(first.as_str()) {
+                        self.workspace.discussed_doc_return = prev_doc;
+                    }
                     self.refresh_workspace_files();
                     self.refresh_pinned_context_cache();
                     self.trigger_workspace_index_sync(cx);
@@ -2818,7 +2849,27 @@ impl JinraiApp {
                 if let Some((first_rel, first_d, first_content, focus_tgt, focus_ln)) =
                     written.first()
                 {
+                    let prev_doc = self.workspace.active_doc.clone();
+                    // Clear any non-text active viewer (table/PDF/HTML/Word/Deck) so Column 2
+                    // actually displays the newly written text/structured doc instead of staying
+                    // stuck rendering the previous table or binary document!
+                    self.doc.active_table = None;
+                    self.doc.active_table_error = None;
+                    self.doc.pending_table_action = None;
+                    self.doc.active_table_loading = false;
+                    self.doc.active_pdf = None;
+                    self.doc.active_pdf_loading = false;
+                    self.doc.active_pdf_page_image = None;
+                    self.doc.active_html = None;
+                    self.doc.active_html_section = None;
+                    self.doc.active_word = None;
+                    self.doc.active_word_section = None;
+                    self.doc.active_deck = None;
+                    self.doc.active_deck_loading = false;
                     self.workspace.active_doc = Some(first_rel.clone());
+                    if prev_doc.is_some() && prev_doc.as_deref() != Some(first_rel.as_str()) {
+                        self.workspace.discussed_doc_return = prev_doc;
+                    }
                     self.layout.doc_col_open = true;
                     self.doc.title = SharedString::from(first_rel.clone());
                     self.refresh_active_structured_from_doc(first_rel, first_content);

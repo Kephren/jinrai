@@ -36,10 +36,26 @@ impl JinraiApp {
         let tip_str: SharedString = sc_hint(tooltip).into();
         let tip_for_lbl = tip_str.clone();
 
+        let kbd_focused = match id {
+            "sw-md" => self.is_kbd_focused(KbdFocusTarget::ToggleMarkdownBtn),
+            "sw-brief" => self.is_kbd_focused(KbdFocusTarget::ToggleBriefBtn),
+            "sw-img" => self.is_kbd_focused(KbdFocusTarget::ToggleImagesBtn),
+            "sw-thinking" => self.is_kbd_focused(KbdFocusTarget::ToggleThinkingBtn),
+            "sw-comfy" => self.is_kbd_focused(KbdFocusTarget::ToggleDiffusionBtn),
+            "sw-online" => self.is_kbd_focused(KbdFocusTarget::ToggleSearchBtn),
+            _ => false,
+        };
         div()
             .flex()
             .items_center()
             .gap_1p5()
+            .rounded_sm()
+            .when(kbd_focused, |d| {
+                d.px_1()
+                    .border_2()
+                    .border_color(theme.primary)
+                    .bg(theme.primary.opacity(0.12))
+            })
             .child(
                 Switch::new(id)
                     .xsmall()
@@ -114,11 +130,12 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_sidebar(cx);
                             }));
-                        if self.layout.sidebar_open {
+                        let btn = if self.layout.sidebar_open {
                             sidebar_btn.primary()
                         } else {
                             sidebar_btn
-                        }
+                        };
+                        self.wrap_kbd_focus(KbdFocusTarget::ToggleSidebarBtn, btn, cx)
                     })
                     .child({
                         let q_cnt = self.comfy.queue.len();
@@ -149,11 +166,12 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_timeline(Some(window), cx);
                             }));
-                        if self.layout.timeline_open || q_cnt > 0 {
+                        let btn = if self.layout.timeline_open || q_cnt > 0 {
                             tl_btn.primary()
                         } else {
                             tl_btn
-                        }
+                        };
+                        self.wrap_kbd_focus(KbdFocusTarget::ToggleTimelineBtn, btn, cx)
                     })
                     .child({
                         let global_tip = if global_on {
@@ -161,6 +179,7 @@ impl JinraiApp {
                         } else {
                             "Global Online is OFF — Local / LAN / Tailscale only (toggle ON to unlock external LLM & ComfyUI providers; independent of session Search)"
                         };
+                        let online_kbd = self.is_kbd_focused(KbdFocusTarget::ToggleOnlineBtn);
                         div()
                             .id("global-online-wrap")
                             .test_support()
@@ -170,13 +189,20 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .border_1()
-                            .when(global_on, |el| {
-                                el.bg(online_amber.opacity(0.20))
-                                    .border_color(online_amber)
+                            .when(online_kbd, |el| {
+                                el.border_2()
+                                    .border_color(theme.primary)
+                                    .bg(theme.primary.opacity(0.14))
                             })
-                            .when(!global_on, |el| {
-                                el.border_color(gpui_kit::transparent_black())
+                            .when(!online_kbd, |el| {
+                                el.border_1()
+                                    .when(global_on, |el| {
+                                        el.bg(online_amber.opacity(0.20))
+                                            .border_color(online_amber)
+                                    })
+                                    .when(!global_on, |el| {
+                                        el.border_color(gpui_kit::transparent_black())
+                                    })
                             })
                             .child(
                                 Switch::new("global-online-switch")
@@ -443,6 +469,31 @@ impl JinraiApp {
         let label = self.picker_display_label(kind);
         let is_empty = label.trim().is_empty();
         let is_open = self.overlays.active_picker == Some(kind);
+        let is_kbd = self.is_kbd_focused(KbdFocusTarget::BarPicker(kind))
+            || (kind == PickerKind::ExportDoc
+                && self.is_kbd_focused(KbdFocusTarget::DocExportBtn))
+            || (kind == PickerKind::UiFont
+                && self.is_kbd_focused(KbdFocusTarget::FontsUiPicker))
+            || (kind == PickerKind::MonoFont
+                && self.is_kbd_focused(KbdFocusTarget::FontsMonoPicker))
+            || (kind == PickerKind::DocFont
+                && self.is_kbd_focused(KbdFocusTarget::FontsDocPicker))
+            || (matches!(
+                kind,
+                PickerKind::ProviderEditProfile | PickerKind::ComfyEditProfile
+            ) && self.is_kbd_focused(KbdFocusTarget::ProvidersProfilePicker))
+            || (matches!(
+                kind,
+                PickerKind::ProviderAddPreset | PickerKind::ComfyAddPreset
+            ) && self.is_kbd_focused(KbdFocusTarget::ProvidersAddPreset))
+            || (matches!(
+                kind,
+                PickerKind::ProviderProtocol | PickerKind::ComfyAuthMode
+            ) && self.is_kbd_focused(KbdFocusTarget::ProvidersProtoOrAuth))
+            || (matches!(
+                kind,
+                PickerKind::ProviderTimeout | PickerKind::ComfyTimeout
+            ) && self.is_kbd_focused(KbdFocusTarget::ProvidersTimeout));
         let bounds_cell = self
             .overlays.picker_trigger_bounds
             .get(&kind)
@@ -480,9 +531,16 @@ impl JinraiApp {
             .h(if small { px(28.) } else { px(28.) })
             .px_2()
             .rounded_md()
-            .bg(theme.background)
-            .border_1()
-            .border_color(if is_open { theme.primary } else { theme.input })
+            .bg(if is_kbd {
+                theme.primary.opacity(0.10)
+            } else {
+                theme.background
+            })
+            .when(is_kbd, |d| d.border_2().border_color(theme.primary))
+            .when(!is_kbd, |d| {
+                d.border_1()
+                    .border_color(if is_open { theme.primary } else { theme.input })
+            })
             .hover(|s| s.border_color(theme.primary))
             .cursor_pointer()
             .flex()
@@ -2023,6 +2081,7 @@ impl JinraiApp {
         let theme = cx.theme();
         let is_empty = display_label.trim().is_empty();
         let is_open = self.overlays.active_picker == Some(kind);
+        let is_kbd = self.is_kbd_focused(KbdFocusTarget::DocCrumb(kind));
         let bounds_cell = self
             .overlays
             .picker_trigger_bounds
@@ -2040,12 +2099,17 @@ impl JinraiApp {
             .h(px(24.))
             .px(if is_icon_only { px(3.) } else { px(4.) })
             .rounded_sm()
-            .when(emphasize && !is_icon_only, |d| {
+            .when(is_kbd, |d| {
+                d.border_2()
+                    .border_color(theme.primary)
+                    .bg(theme.primary.opacity(0.18))
+            })
+            .when(!is_kbd && emphasize && !is_icon_only, |d| {
                 d.border_1()
                     .border_color(theme.primary.opacity(0.35))
                     .bg(theme.primary.opacity(0.12))
             })
-            .when(!emphasize || is_icon_only, |d| {
+            .when(!is_kbd && (!emphasize || is_icon_only), |d| {
                 d.bg(if is_open {
                     theme.primary.opacity(0.14)
                 } else {
@@ -2126,6 +2190,7 @@ impl JinraiApp {
         let primary = theme.primary;
         let mono_font = theme.mono_font_family.clone();
         let is_open = self.overlays.active_picker == Some(picker_kind);
+        let is_kbd = self.is_kbd_focused(KbdFocusTarget::DocCrumb(picker_kind));
         let bounds_cell = self
             .overlays
             .picker_trigger_bounds
@@ -2139,9 +2204,16 @@ impl JinraiApp {
             .min_w_0()
             .h(px(24.))
             .rounded_sm()
-            .border_1()
-            .border_color(primary.opacity(if is_open { 0.55 } else { 0.35 }))
-            .bg(primary.opacity(if is_open { 0.18 } else { 0.12 }))
+            .when(is_kbd, |d| {
+                d.border_2()
+                    .border_color(primary)
+                    .bg(primary.opacity(0.22))
+            })
+            .when(!is_kbd, |d| {
+                d.border_1()
+                    .border_color(primary.opacity(if is_open { 0.55 } else { 0.35 }))
+                    .bg(primary.opacity(if is_open { 0.18 } else { 0.12 }))
+            })
             .flex()
             .items_center()
             .overflow_hidden()
@@ -2355,22 +2427,43 @@ impl JinraiApp {
                 }
 
                 if let Some((r, c)) = self.doc.active_table_selected_cell {
-                    // Row ancestor crumb + Cell active tail pill
-                    let row_sep = if include_sheet { "." } else { "::" };
-                    trail.push(make_sep(row_sep).into_any_element());
-                    trail.push(
-                        self.render_breadcrumb_picker_crumb(
-                            PickerKind::TableRow,
-                            "table-row-select",
-                            SharedString::from(format!("row[{}]", r + 1)),
-                            "Row…",
-                            SharedString::from(sc_hint(PickerKind::TableRow.tooltip())),
-                            120.0,
-                            false,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
+                    // Symmetric Depth-2 ancestor crumb (col[k] or row[r]) -> unified TableAxis picker + Cell active tail pill
+                    let axis_sep = if include_sheet { "." } else { "::" };
+                    trail.push(make_sep(axis_sep).into_any_element());
+                    if self.doc.active_table_axis_is_col {
+                        let col_lbl = sheet
+                            .columns
+                            .get(c)
+                            .map(|col| format!("col[{}]", col.key))
+                            .unwrap_or_else(|| format!("col[{}]", excel_col_letter(c)));
+                        trail.push(
+                            self.render_breadcrumb_picker_crumb(
+                                PickerKind::TableAxis,
+                                "table-col-select",
+                                SharedString::from(col_lbl),
+                                "Col / Row…",
+                                SharedString::from(sc_hint(PickerKind::TableAxis.tooltip())),
+                                150.0,
+                                false,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    } else {
+                        trail.push(
+                            self.render_breadcrumb_picker_crumb(
+                                PickerKind::TableAxis,
+                                "table-row-select",
+                                SharedString::from(format!("row[{}]", r + 1)),
+                                "Col / Row…",
+                                SharedString::from(sc_hint(PickerKind::TableAxis.tooltip())),
+                                120.0,
+                                false,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    }
                     let row_num = if sheet.has_header { r + 2 } else { r + 1 };
                     let cell_lbl = format!("cell[{}{row_num}]", excel_col_letter(c));
                     trail.push(make_sep(".").into_any_element());
@@ -2392,9 +2485,9 @@ impl JinraiApp {
                         self.render_breadcrumb_active_leaf_crumb(
                             format!("row[{}]", r + 1),
                             tip_chip.clone(),
-                            PickerKind::TableRow,
+                            PickerKind::TableAxis,
                             "table-row-select",
-                            SharedString::from(sc_hint(PickerKind::TableRow.tooltip())),
+                            SharedString::from(sc_hint(PickerKind::TableAxis.tooltip())),
                             cx,
                         )
                         .into_any_element(),
@@ -2409,9 +2502,9 @@ impl JinraiApp {
                         self.render_breadcrumb_active_leaf_crumb(
                             format!("col[{}]", col.key),
                             tip_chip.clone(),
-                            PickerKind::TableColumn,
+                            PickerKind::TableAxis,
                             "table-col-select",
-                            SharedString::from(sc_hint(PickerKind::TableColumn.tooltip())),
+                            SharedString::from(sc_hint(PickerKind::TableAxis.tooltip())),
                             cx,
                         )
                         .into_any_element(),
@@ -2730,6 +2823,14 @@ impl JinraiApp {
             }
         }
 
+        let discussed_back_chip = self
+            .workspace
+            .discussed_doc_return
+            .as_ref()
+            .filter(|rel| self.workspace.active_doc.as_deref() != Some(rel.as_str()))
+            .cloned();
+        let divider_color = cx.theme().border;
+
         div()
             .id("jinrai-doc-breadcrumb-trigger")
             .test_support()
@@ -2740,7 +2841,42 @@ impl JinraiApp {
             .items_center()
             .gap_x_0p5()
             .gap_y_0p5()
-            .child(
+            .when_some(discussed_back_chip, |row, prev_rel| {
+                let base = prev_rel
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(prev_rel.as_str())
+                    .to_string();
+                let tip = sc_hint(&format!(
+                    "Return to previous document: {prev_rel} (Alt+B)"
+                ));
+                row.child(
+                    self.wrap_kbd_focus(
+                        KbdFocusTarget::DocDiscussedChip,
+                        Button::new("doc-discussed-back-btn")
+                            .outline()
+                            .small()
+                            .label(format!("↩ {base}"))
+                            .tooltip(tip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.return_to_previous_doc(window, cx);
+                            })),
+                        cx,
+                    ),
+                )
+                .child(
+                    div()
+                        .id("doc-discussed-divider")
+                        .test_support()
+                        .flex_shrink_0()
+                        .w(px(1.))
+                        .h(px(16.))
+                        .mx_1()
+                        .bg(divider_color),
+                )
+            })
+            .child(self.wrap_kbd_focus(
+                KbdFocusTarget::DocInsertPathBtn,
                 Button::new("jinrai-doc-breadcrumb-icon")
                     .outline()
                     .xsmall()
@@ -2755,7 +2891,8 @@ impl JinraiApp {
                             this.insert_focused_dataspace_path(true, window, cx);
                         }
                     })),
-            )
+                cx,
+            ))
             .child(file_crumb)
             .children(trail)
     }

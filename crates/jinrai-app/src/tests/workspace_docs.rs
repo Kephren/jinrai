@@ -747,14 +747,13 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         );
         assert!(app_entity.read(cx).lexicon.history.is_empty());
 
-        // Pressing Enter again in scratch mode inserts selected synonym into prompt!
-        let expected_insert = app_entity.read(cx).lexicon.candidates[0].word.clone();
+        // Pressing Enter again in scratch mode inserts the selected originating headword ("bright") into prompt!
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(!app_entity.read(cx).lexicon.open);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_str(),
-            expected_insert.as_str()
+            "bright"
         );
 
         // 2. `/scaffold story` creates short story files, opens draft.md, and displays reading time + Target words
@@ -905,7 +904,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         window.press("down", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).lexicon.selected_idx, 1);
-        let picked_syn = app_entity.read(cx).lexicon.candidates[1].word.clone();
+        let picked_syn = app_entity.read(cx).lexicon.candidates[0].word.clone();
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(!app_entity.read(cx).lexicon.open);

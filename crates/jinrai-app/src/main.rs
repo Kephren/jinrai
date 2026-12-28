@@ -171,6 +171,7 @@ mod comfy;
 mod dataspace;
 mod helpers;
 mod init;
+mod kbd_nav;
 mod keybindings;
 mod llm;
 mod prompt_ux;
@@ -184,6 +185,7 @@ mod workspace;
 mod tests;
 
 pub(crate) use helpers::*;
+pub(crate) use kbd_nav::*;
 pub(crate) use keybindings::{bind_keys, sc_hint};
 pub(crate) use slash_commands::SlashPromptPrep;
 pub(crate) use state::*;
@@ -253,6 +255,10 @@ gpui_kit::actions!(
         HistoryNext,
         OpenPredictive,
         OpenLexicon,
+        OpenActiveBreadcrumb,
+        ReturnPreviousDoc,
+        FocusNextRegion,
+        FocusPrevRegion,
         AcceptSuggestion,
         HelpPrevTab,
         CloseOverlay,
@@ -468,9 +474,74 @@ impl Render for JinraiApp {
                     && (ks.key == "escape"
                         || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
                 {
+                    this.overlays.kbd_focus = None;
+                    this.overlays.kbd_focus_return = None;
                     this.close_overlays(window, cx);
                     cx.stop_propagation();
                     return;
+                }
+                // Lexicon scoped shortcuts (Alt+R Register, Ctrl+E Expand Definitions)
+                if this.lexicon.open && !this.lexicon.help_open {
+                    let lex_alt = if cfg!(target_os = "macos") {
+                        ks.modifiers.platform && ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.shift
+                    } else {
+                        ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.shift
+                    };
+                    if lex_alt && ks.key == "r" {
+                        this.cycle_lexicon_register(cx);
+                        this.refocus_lexicon_popover(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let lex_ctrl = if cfg!(target_os = "macos") {
+                        (ks.modifiers.platform || ks.modifiers.control) && !ks.modifiers.alt && !ks.modifiers.shift
+                    } else {
+                        ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && !ks.modifiers.shift
+                    };
+                    if lex_ctrl && ks.key == "e" {
+                        if this.lexicon.mode == LexiconMode::Synonyms {
+                            this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                // Esc while in chrome focus ring (no modal/overlay) snaps cleanly back to Prompt
+                if this.overlays.kbd_focus.is_some()
+                    && this.overlays.active_picker.is_none()
+                    && !this.has_blocking_modal_overlay()
+                    && (ks.key == "escape"
+                        || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
+                {
+                    this.kbd_focus_clear_to_prompt(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                // Tab / Shift+Tab inside chrome focus ring, Lexicon, or trapped modals
+                if ks.key == "tab"
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                    && this.kbd_focus_should_capture_tab(window, cx)
+                {
+                    if this.kbd_focus_step_control(!ks.modifiers.shift, window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                // Space / Enter activates the currently focused non-text chrome/breadcrumb/modal control
+                if (ks.key == "space" || ks.key == "enter")
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                    && !ks.modifiers.shift
+                    && this.kbd_focus_should_capture_activate(window, cx)
+                {
+                    if this.kbd_focus_activate(window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if this.overlays.image_lightbox.is_some()
                     && this.overlays.image_context_menu.is_none()
@@ -493,6 +564,10 @@ impl Render for JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     let mut changed = false;
+                    if this.overlays.kbd_focus.take().is_some() {
+                        this.overlays.kbd_focus_return = None;
+                        changed = true;
+                    }
                     if this.lexicon.open {
                         this.lexicon.open = false;
                         this.focus_after_overlay(window, cx);
@@ -878,7 +953,12 @@ impl Render for JinraiApp {
                     this.reset_temp(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
+            .on_action(cx.listener(|this, _: &CycleRepeat, window, cx| {
+                if this.lexicon.open && !this.lexicon.help_open {
+                    this.cycle_lexicon_register(cx);
+                    this.refocus_lexicon_popover(window, cx);
+                    return;
+                }
                 if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_repeat(cx);
                 }
@@ -1183,13 +1263,40 @@ impl Render for JinraiApp {
                 if this.lexicon.open {
                     this.lexicon.help_open = false;
                     this.lexicon.open = false;
+                    this.overlays.kbd_focus = None;
                     this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 } else if !this.has_blocking_modal_overlay() {
+                    this.overlays.kbd_focus = None;
                     this.open_lexicon_at_cursor(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenActiveBreadcrumb, window, cx| {
+                if !this.has_open_dropdown(cx) {
+                    this.open_active_breadcrumb_picker(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReturnPreviousDoc, window, cx| {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
+                    this.return_to_previous_doc(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
+                if !this.has_open_dropdown(cx) {
+                    this.kbd_focus_step_region(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevRegion, window, cx| {
+                if !this.has_open_dropdown(cx) {
+                    this.kbd_focus_step_region(false, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
+                if this.kbd_focus_should_capture_tab(window, cx)
+                    && this.kbd_focus_step_control(true, window, cx)
+                {
+                    return;
+                }
                 if this.route_popover_tab(window, cx) {
                     return;
                 }
@@ -1207,6 +1314,11 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &HelpPrevTab, window, cx| {
                 if this.has_open_dropdown(cx) {
+                    return;
+                }
+                if this.kbd_focus_should_capture_tab(window, cx)
+                    && this.kbd_focus_step_control(false, window, cx)
+                {
                     return;
                 }
                 if !this.route_popover_shift_tab(window, cx) {

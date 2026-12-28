@@ -398,8 +398,7 @@ pub(crate) enum PickerKind {
     TableDelimiter,
     TableWriteQuotes,
     TableSheet,
-    TableRow,
-    TableColumn,
+    TableAxis,
     TableCell,
     StructuredPath,
     StructuredLevel(usize),
@@ -474,9 +473,8 @@ impl PickerKind {
             Self::TableDelimiter => "Filter or type any single delimiter…",
             Self::TableWriteQuotes => "Filter quote-on-write policy…",
             Self::TableSheet => "Filter worksheets…",
-            Self::TableRow => "Jump to row in active sheet…",
-            Self::TableColumn => "Jump to column in active sheet…",
-            Self::TableCell => "Jump to cell on active row…",
+            Self::TableAxis => "Filter columns or rows (col[…], row[…])…",
+            Self::TableCell => "Jump to cell along active row or column…",
             Self::StructuredPath => "Jump to key, path, tag, or line…",
             Self::StructuredLevel(0) => "Filter top-level keys…",
             Self::StructuredLevel(_) => "Filter sibling nodes at this level…",
@@ -527,9 +525,8 @@ impl PickerKind {
             Self::TableDelimiter => "Delimiter",
             Self::TableWriteQuotes => "Quote on Write",
             Self::TableSheet => "Worksheets",
-            Self::TableRow => "Rows",
-            Self::TableColumn => "Columns",
-            Self::TableCell => "Row Cells",
+            Self::TableAxis => "Columns & Rows",
+            Self::TableCell => "Cells",
             Self::StructuredPath => "Structural Outline",
             Self::StructuredLevel(0) => "Top-Level Keys",
             Self::StructuredLevel(_) => "Level Nodes",
@@ -576,8 +573,7 @@ impl PickerKind {
             Self::TableDelimiter => 220.0,
             Self::TableWriteQuotes => 170.0,
             Self::TableSheet => 220.0,
-            Self::TableRow => 280.0,
-            Self::TableColumn => 260.0,
+            Self::TableAxis => 300.0,
             Self::TableCell => 300.0,
             Self::StructuredPath => 360.0,
             Self::StructuredLevel(_) => 300.0,
@@ -623,9 +619,8 @@ impl PickerKind {
             Self::TableDelimiter => "Change CSV/TSV column delimiter character",
             Self::TableWriteQuotes => "Control quoting behavior when saving delimited tables",
             Self::TableSheet => "Switch active spreadsheet worksheet (Alt+←/→)",
-            Self::TableRow => "Switch active row in this worksheet (Alt+←/→)",
-            Self::TableColumn => "Switch active column in this worksheet (Alt+←/→)",
-            Self::TableCell => "Switch active cell on this row (Alt+←/→)",
+            Self::TableAxis => "Switch active column or row in this worksheet (Alt+←/→)",
+            Self::TableCell => "Switch active cell along this row or column (Alt+←/→)",
             Self::StructuredPath => "Jump to structured key, tag, or node (Alt+←/→/↑/↓ • /go)",
             Self::StructuredLevel(_) => "Switch sibling node at this level (Alt+←/→)",
             Self::PdfPage => "Jump to PDF page (Alt+←/→ • /go)",
@@ -903,6 +898,9 @@ pub(crate) struct LexiconState {
     pub(crate) gloss_cache: HashMap<String, Option<String>>,
     pub(crate) help_open: bool,
     pub(crate) list_viewport_h: Rc<Cell<f32>>,
+    /// Exact direct-child index inside `jinrai-lexicon-list` where selectable rows start
+    /// (recorded during render so `scroll_to_item` can never drift from header/definition blocks).
+    pub(crate) list_row_offset: Rc<Cell<usize>>,
     pub(crate) spark_category: SparkCategory,
     pub(crate) spark_card: Option<CreativeSpark>,
     pub(crate) spark_board: Vec<CreativeSpark>,
@@ -1224,6 +1222,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) zen_redline_focus: FocusHandle,
     pub(crate) zen_ref_tabs: Vec<ZenReferenceTab>,
     pub(crate) zen_ref_active: Option<usize>,
+    /// 1-click / `Alt+B` return backlink to the left of the breadcrumbs after chat/LLM switches doc focus.
+    pub(crate) discussed_doc_return: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1245,6 +1245,7 @@ pub(crate) struct DocViewState {
     pub(crate) active_table_selected_col: Option<usize>,
     pub(crate) active_table_selected_row: Option<usize>,
     pub(crate) active_table_selected_cell: Option<(usize, usize)>,
+    pub(crate) active_table_axis_is_col: bool,
     pub(crate) active_table_page: usize,
     pub(crate) active_table_loading: bool,
     pub(crate) active_table_load_seq: u64,
@@ -1574,6 +1575,8 @@ pub(crate) struct OverlaysState {
     pub(crate) pending_delete_turn: Option<(String, usize, String)>,
     pub(crate) pending_delete_session: Option<(String, String, usize)>,
     pub(crate) pending_delete_provider: Option<(ProvidersModalTab, String, String)>,
+    pub(crate) kbd_focus: Option<KbdFocusTarget>,
+    pub(crate) kbd_focus_return: Option<KbdFocusTarget>,
 }
 
 pub struct JinraiApp {

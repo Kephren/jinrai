@@ -80,15 +80,16 @@ impl JinraiApp {
         let has_entry = self.lexicon.entry.as_ref().is_some_and(|e| !e.is_empty());
 
         let vp_cell = self.lexicon.list_viewport_h.clone();
+        self.lexicon.list_row_offset.set(0);
+        // NOTE: Do NOT attach `.on_prepaint(...)` directly to `body` — `ElementExt::on_prepaint`
+        // appends a hidden absolute `canvas` as Child 0, which shifts `ScrollHandle::scroll_to_item`
+        // indices by +1! Attach `.on_prepaint` to `body`'s same-size wrapper container instead.
         let mut body = div()
             .id("jinrai-lexicon-list")
             .test_support()
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.lexicon.scroll)
-            .on_prepaint(move |bounds, _window, _cx| {
-                vp_cell.set(f32::from(bounds.size.height));
-            })
             .on_scroll(cx.listener(|this, _ev: &ScrollEvent, _, cx| {
                 this.sync_lexicon_scroll_state();
                 cx.notify();
@@ -337,6 +338,7 @@ impl JinraiApp {
                         .child("No exact offline gloss match — click AI Reverse above to ask your active model."),
                 );
             } else {
+                self.lexicon.list_row_offset.set(1);
                 for (idx, hit) in self.lexicon.reverse_hits.iter().enumerate() {
                     let is_sel = idx == self.lexicon.selected_idx;
                     let is_ai_verified = hit.source == "ai-verified";
@@ -515,6 +517,7 @@ impl JinraiApp {
                             entry.query
                         )),
                 );
+                self.lexicon.list_row_offset.set(1);
                 for (idx, sugg) in self.lexicon.suggestions.iter().enumerate() {
                     let is_sel = idx == self.lexicon.selected_idx;
                     body = body.child(
@@ -560,64 +563,103 @@ impl JinraiApp {
                     );
                 }
             } else {
-                // ── Hero Headword & IPA Pronunciation (100% full width) ──
+                // ── Hero Headword & IPA Pronunciation (100% full width; selectable index 0!) ──
+                let mut prefix_children = 0usize;
                 let headword = entry.word.clone();
+                let hero_selected = self.lexicon.selected_idx == 0;
                 let insert_verb = if self.lexicon.replace_span {
                     "Replace in prompt"
                 } else {
                     "Insert into prompt"
                 };
+                let enter_badge = if self.lexicon.replace_span {
+                    "Enter (replace)"
+                } else {
+                    "Enter (insert)"
+                };
+                prefix_children += 1;
                 body = body.child(
                     div()
                         .id("lexicon-hero-header")
                         .test_support()
                         .flex_shrink_0()
                         .w_full()
-                        .px_1()
-                        .pb_1()
-                        .border_b_1()
-                        .border_color(theme.border.opacity(0.55))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(if hero_selected {
+                            theme.primary.opacity(0.65)
+                        } else {
+                            theme.border.opacity(0.45)
+                        })
+                        .bg(if hero_selected {
+                            theme.primary.opacity(0.14)
+                        } else {
+                            theme.background
+                        })
                         .flex()
                         .flex_col()
                         .gap_1()
                         .child(
                             div()
+                                .w_full()
                                 .flex()
-                                .flex_wrap()
                                 .items_baseline()
+                                .justify_between()
                                 .gap_2()
                                 .child(
                                     div()
-                                        .id("lexicon-headword-insert")
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .text_base()
-                                        .font_bold()
-                                        .text_color(theme.foreground)
-                                        .hover(|s| s.text_color(theme.primary).underline())
-                                        .tooltip(move |window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(format!(
-                                                "Click to {insert_verb}"
-                                            ))
-                                            .build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.apply_lexicon_word(&headword, window, cx);
-                                                cx.stop_propagation();
-                                            }),
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_baseline()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .id("lexicon-headword-insert")
+                                                .test_support()
+                                                .cursor_pointer()
+                                                .text_base()
+                                                .font_bold()
+                                                .text_color(theme.foreground)
+                                                .hover(|s| s.text_color(theme.primary).underline())
+                                                .tooltip(move |window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        format!("Click or press Enter to {insert_verb}"),
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.apply_lexicon_word(
+                                                            &headword, window, cx,
+                                                        );
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .child(entry.word.clone()),
                                         )
-                                        .child(entry.word.clone()),
+                                        .when_some(entry.ipa.as_ref(), |row, ipa| {
+                                            row.child(
+                                                div()
+                                                    .id("lexicon-ipa")
+                                                    .test_support()
+                                                    .text_base()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(ipa.clone()),
+                                            )
+                                        }),
                                 )
-                                .when_some(entry.ipa.as_ref(), |row, ipa| {
+                                .when(hero_selected, |row| {
                                     row.child(
                                         div()
-                                            .id("lexicon-ipa")
-                                            .test_support()
+                                            .flex_shrink_0()
                                             .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child(ipa.clone()),
+                                            .font_semibold()
+                                            .text_color(theme.primary)
+                                            .child(enter_badge),
                                     )
                                 }),
                         )
@@ -640,6 +682,7 @@ impl JinraiApp {
 
                 // Optional Workspace glossary.md note
                 if let Some(ref gnote) = entry.glossary_note {
+                    prefix_children += 1;
                     body = body.child(
                         div()
                             .flex_shrink_0()
@@ -658,6 +701,7 @@ impl JinraiApp {
 
                 // Optional inline AI nuance note (formatted Markdown via TextView)
                 if self.lexicon.ai_note.is_some() {
+                    prefix_children += 1;
                     body = body.child(
                         div()
                             .id("lexicon-ai-note")
@@ -734,14 +778,23 @@ impl JinraiApp {
                     }
                     if total_senses > default_cap {
                         let toggle_lbl = if self.lexicon.tab_full_def {
-                            "Show fewer definitions (Tab)".to_string()
+                            "Show fewer definitions (Ctrl+E)".to_string()
                         } else {
-                            format!("Show all {total_senses} definitions (Tab)")
+                            format!("Show all {total_senses} definitions (Ctrl+E)")
                         };
+                        let focus_full_def =
+                            self.is_kbd_focused(KbdFocusTarget::LexiconToggleFullDef);
                         defs_col = defs_col.child(
                             div()
                                 .id("lexicon-toggle-defs-link")
                                 .test_support()
+                                .px_1()
+                                .rounded_sm()
+                                .when(focus_full_def, |d| {
+                                    d.border_2()
+                                        .border_color(theme.primary)
+                                        .bg(theme.primary.opacity(0.12))
+                                })
                                 .cursor_pointer()
                                 .text_base()
                                 .text_color(theme.primary)
@@ -766,6 +819,7 @@ impl JinraiApp {
                                 .child(format!("Antonyms: {}", entry.antonyms.join(", "))),
                         );
                     }
+                    prefix_children += 1;
                     body = body.child(defs_col);
                 }
 
@@ -780,6 +834,8 @@ impl JinraiApp {
                     format!("{total_syns}")
                 };
 
+                prefix_children += 1;
+                self.lexicon.list_row_offset.set(prefix_children);
                 body = body.child(
                     div()
                         .flex_shrink_0()
@@ -831,7 +887,7 @@ impl JinraiApp {
                                         .w(px(124.))
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Filter synonyms by Register: Prose • Ideation • Literary • Technical (Ctrl+Tab)"),
+                                                sc_hint("Filter synonyms by Register: Prose • Ideation • Literary • Technical (Alt+R)"),
                                             )
                                             .build(window, cx)
                                         })
@@ -859,7 +915,8 @@ impl JinraiApp {
                     );
                 } else {
                     for (idx, syn) in self.lexicon.candidates[..visible_syns].iter().enumerate() {
-                        let is_sel = idx == self.lexicon.selected_idx;
+                        // `selected_idx == 0` is the originating headword; synonyms start at `1`!
+                        let is_sel = self.lexicon.selected_idx == idx + 1;
                         let is_ai = syn.source == "ai";
                         let right_note = syn
                             .ai_note
@@ -876,6 +933,12 @@ impl JinraiApp {
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
+                                .border_1()
+                                .border_color(if is_sel {
+                                    theme.primary.opacity(0.65)
+                                } else {
+                                    gpui_kit::gpui::transparent_black()
+                                })
                                 .bg(if is_sel {
                                     theme.primary.opacity(0.16)
                                 } else {
@@ -1134,10 +1197,18 @@ impl JinraiApp {
                                 .text_color(theme.muted_foreground)
                                 .child("·"),
                         )
-                        .child(
+                        .child({
+                            let focus_web = self.is_kbd_focused(KbdFocusTarget::LexiconWordWeb);
                             div()
                                 .id("lexicon-open-deck-web")
                                 .test_support()
+                                .px_1()
+                                .rounded_sm()
+                                .when(focus_web, |d| {
+                                    d.border_2()
+                                        .border_color(theme.primary)
+                                        .bg(theme.primary.opacity(0.12))
+                                })
                                 .cursor_pointer()
                                 .text_base()
                                 .font_semibold()
@@ -1160,8 +1231,8 @@ impl JinraiApp {
                                         cx.stop_propagation();
                                     }),
                                 )
-                                .child("Word-Web ↗"),
-                        )
+                                .child("Word-Web ↗")
+                        })
                     })
                     .when(in_reverse, |row| {
                         row.child(
@@ -1182,9 +1253,9 @@ impl JinraiApp {
                                     .text_base()
                                     .text_color(theme.muted_foreground)
                                     .child(if cfg!(target_os = "macos") {
-                                        "Type + Enter • ⌃Tab Register • F1 Help"
+                                        "Type + Enter • ⌘⌥R Register • Tab Controls • F1 Help"
                                     } else {
-                                        "Type + Enter • Ctrl+Tab Register • F1 Help"
+                                        "Type + Enter • Alt+R Register • Tab Controls • F1 Help"
                                     }),
                             )
                         },
@@ -1281,18 +1352,7 @@ impl JinraiApp {
                     cx.stop_propagation();
                     return;
                 }
-                if ks.modifiers.control
-                    && !ks.modifiers.alt
-                    && !ks.modifiers.platform
-                    && !ks.modifiers.shift
-                    && ks.key == "tab"
-                {
-                    this.cycle_lexicon_register(cx);
-                    this.refocus_lexicon_popover(window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                let go_back_mod = if cfg!(target_os = "macos") {
+                let lex_alt_mod = if cfg!(target_os = "macos") {
                     ks.modifiers.platform
                         && ks.modifiers.alt
                         && !ks.modifiers.control
@@ -1303,7 +1363,33 @@ impl JinraiApp {
                         && !ks.modifiers.platform
                         && !ks.modifiers.shift
                 };
-                if go_back_mod && ks.key == "left" && !this.lexicon.history.is_empty() {
+                // Alt+R (macOS ⌘⌥R): Cycle Register inside Lexicon (frees Ctrl+Tab globally!)
+                if lex_alt_mod && ks.key == "r" {
+                    this.cycle_lexicon_register(cx);
+                    this.refocus_lexicon_popover(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                // Ctrl+E (macOS ⌘E / ⌃E): Expand / collapse full definitions inside Lexicon
+                let expand_def_mod = if cfg!(target_os = "macos") {
+                    (ks.modifiers.platform || ks.modifiers.control)
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.shift
+                } else {
+                    ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.shift
+                };
+                if expand_def_mod && ks.key == "e" {
+                    if this.lexicon.mode == LexiconMode::Synonyms {
+                        this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if lex_alt_mod && ks.key == "left" && !this.lexicon.history.is_empty() {
                     this.lexicon_go_back(window, cx);
                     this.refocus_lexicon_popover(window, cx);
                     cx.stop_propagation();
@@ -1343,7 +1429,8 @@ impl JinraiApp {
                             .min_w_0()
                             .child(Input::new(&self.lexicon.search_input).text_base()),
                     )
-                    .child(
+                    .child(self.wrap_kbd_focus(
+                        KbdFocusTarget::LexiconClose,
                         Button::new("lexicon-close")
                             .outline()
                             .xsmall()
@@ -1352,10 +1439,12 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.lexicon.help_open = false;
                                 this.lexicon.open = false;
+                                this.overlays.kbd_focus = None;
                                 this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                                 cx.notify();
                             })),
-                    ),
+                        cx,
+                    )),
             )
             // Scrollable Editorial Stream / Guide
             .child(
@@ -1364,6 +1453,9 @@ impl JinraiApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .on_prepaint(move |bounds, _window, _cx| {
+                        vp_cell.set(f32::from(bounds.size.height));
+                    })
                     .child(body)
                     .child(Scrollbar::vertical(&self.lexicon.scroll)),
             )

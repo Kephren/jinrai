@@ -1022,7 +1022,9 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
         assert!(window.try_find("md-section-select").is_none());
 
-        // 4. Multi-sheet Excel: verify Sheet, Row, and Cell EACH have their own independent dropdowns!
+        // 4. Multi-sheet Excel: verify Sheet, unified Columns+Rows Depth-2 dropdown, symmetric
+        //    Column-down & Row-across Depth-3 cell drilling, 1-based `col[1]`/`col[2]` yank/go,
+        //    and clear 1-based hint + autocomplete filtering for `col[0]`!
         app_entity.update(cx, |app, cx| {
             app.open_workspace_doc("budget.xlsx", Some(window), cx);
         });
@@ -1033,63 +1035,664 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         window.render_frame(cx);
         assert!(window.find("table-sheet-select").visible());
         assert!(window.try_find("table-row-select").is_none());
-        window.press(nav_down, cx); // Depth 2: Row
+        window.press(nav_down, cx); // Depth 2: Row (default axis)
         window.render_frame(cx);
         assert!(window.find("table-sheet-select").visible());
         assert!(window.find("table-row-select").visible());
         assert!(window.try_find("table-cell-select").is_none());
-        window.press(nav_down, cx); // Depth 3: Cell
+        window.press(nav_down, cx); // Depth 3: Cell (Row-anchored)
         window.render_frame(cx);
         assert!(window.find("table-sheet-select").visible());
         assert!(window.find("table-row-select").visible());
         assert!(window.find("table-cell-select").visible());
-        // Click `table-row-select` -> opens TableRow picker listing rows ONLY!
+
+        // Click `table-row-select` -> opens unified TableAxis picker containing BOTH Columns AND Rows!
         window.click("table-row-select", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::TableRow)
+            Some(PickerKind::TableAxis)
         );
-        assert!(
-            app_entity
-                .read(cx)
-                .overlays
-                .picker_all_items
-                .iter()
-                .all(|s| s.starts_with("row["))
-        );
-        window.press("escape", cx);
+        {
+            let items = &app_entity.read(cx).overlays.picker_all_items;
+            assert!(
+                items.iter().any(|s| s.starts_with("col[item]")),
+                "Depth-2 TableAxis picker must include columns as peers: {items:?}"
+            );
+            assert!(
+                items.iter().any(|s| s.starts_with("col[revenue]")),
+                "Depth-2 TableAxis picker must include col[revenue]: {items:?}"
+            );
+            assert!(
+                items.iter().any(|s| s.starts_with("row[1]")),
+                "Depth-2 TableAxis picker must include rows as peers: {items:?}"
+            );
+        }
+        // Pick `col[revenue]` from the unified Depth-2 picker while at Depth 3 ->
+        // flips cleanly to Column-anchored Depth 3 (`Q1 ▾ . col[revenue] ▾ . [cell[B2] | ▾]`)!
+        app_entity.update(cx, |app, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("col[revenue]", window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.press("enter", cx);
         window.render_frame(cx);
-        // Click `table-cell-select` -> opens TableCell picker listing cells on active row ONLY!
+        assert!(app_entity.read(cx).doc.active_table_axis_is_col);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 3);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_cell, Some((0, 1)));
+        assert!(window.find("table-col-select").visible());
+        assert!(window.find("table-cell-select").visible());
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("cell[B2]")
+        );
+
+        // Symmetric Column-anchored Depth 3: Alt+Right steps DOWN column B (`B2` -> `B3`)!
+        window.press(nav_right, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_cell, Some((1, 1)));
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("cell[B3]")
+        );
+
+        // Click `table-cell-select` -> lists cells DOWN column B (`B2`, `B3`)!
         window.click("table-cell-select", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
             Some(PickerKind::TableCell)
         );
-        assert!(
-            app_entity
-                .read(cx)
-                .overlays
-                .picker_all_items
-                .iter()
-                .all(|s| s.starts_with("cell["))
-        );
+        {
+            let items = &app_entity.read(cx).overlays.picker_all_items;
+            assert!(
+                items.iter().any(|s| s.starts_with("cell[B2]"))
+                    && items.iter().any(|s| s.starts_with("cell[B3]")),
+                "Column-anchored TableCell picker must list cells down column B: {items:?}"
+            );
+            assert!(
+                !items.iter().any(|s| s.starts_with("cell[A")),
+                "Column-anchored TableCell picker must NOT mix column A cells: {items:?}"
+            );
+        }
         window.press("escape", cx);
         window.render_frame(cx);
-        // Alt+Up 3x drops Cell -> Row -> Sheet -> File cleanly!
+
+        // Alt+Up from Column-anchored Cell drops Cell and keeps `col[revenue]` at Depth 2!
         window.press(nav_up, cx);
         window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 2);
+        assert!(app_entity.read(cx).doc.active_table_axis_is_col);
         assert!(window.try_find("table-cell-select").is_none());
-        assert!(window.find("table-row-select").visible());
+        assert!(window.find("table-col-select").visible());
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("col[revenue]")
+        );
+        // Alt+Up 2x more drops Col -> Sheet -> File cleanly!
         window.press(nav_up, cx);
         window.render_frame(cx);
-        assert!(window.try_find("table-row-select").is_none());
+        assert!(window.try_find("table-col-select").is_none());
         assert!(window.find("table-sheet-select").visible());
         window.press(nav_up, cx);
         window.render_frame(cx);
         assert!(window.try_find("table-sheet-select").is_none());
         assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+
+        // 5. 1-based numeric indexing works (`/yank budget.xlsx::Q1.col[2]` -> Revenue column),
+        //    while `col[0]` gives a clear 1-based hint and never pollutes history autocomplete!
+        app_entity.update(cx, |app, cx| {
+            let cmd = "/yank budget.xlsx::Q1.col[0]".to_string();
+            app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).workspace.editing_file.is_none(),
+            "col[0] must be rejected cleanly"
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .status_text
+                .contains("1-based"),
+            "col[0] must explain 1-based column indexing, got: {}",
+            app_entity.read(cx).status_text
+        );
+        // Typing `/yank budget.xlsx::Q1.col[` must NOT ghost-suggest the failed `col[0]` from history!
+        app_entity.update(cx, |app, cx| {
+            let partial = "/yank budget.xlsx::Q1.col[".to_string();
+            app.set_prompt_text_at(partial.clone(), partial.len(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        if let Some(g) = app_entity.read(cx).prompt.ghost_suggestion.as_ref() {
+            assert!(
+                !g.full_text.contains("col[0]"),
+                "history autocomplete must not recycle invalid col[0]: {g:?}"
+            );
+        }
+        // `/yank budget.xlsx::Q1.col[2]` yanks column 2 (Revenue) cleanly!
+        app_entity.update(cx, |app, cx| {
+            let cmd = "/yank budget.xlsx::Q1.col[2]".to_string();
+            app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.editing_file.as_deref(),
+            Some("budget.xlsx")
+        );
+        assert!(app_entity.read(cx).doc.active_table_axis_is_col);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .value()
+                .contains("100")
+                && app_entity
+                    .read(cx)
+                    .prompt
+                    .input
+                    .read(cx)
+                    .value()
+                    .contains("200"),
+            "col[2] must yank Revenue values (100, 200)"
+        );
+
+        // 6. Keyboard-First Navigation: Alt+/ opens the active breadcrumb dropdown at every depth,
+        //    Ctrl+Tab / F6 jumps regions out of Prompt (keeping plain Tab in Prompt!),
+        //    Tab / Shift+Tab walks single-stop breadcrumb crumbs & switches, Space activates, Esc -> Prompt!
+        app_entity.update(cx, |app, cx| {
+            app.cancel_edit_ws_file(window, cx);
+            app.set_prompt_text_at("hello".to_string(), 5, true, window, cx);
+            app.workspace.dataspace_depth = 1;
+            app.doc.active_table_selected_col = None;
+            app.doc.active_table_selected_row = None;
+            app.doc.active_table_selected_cell = None;
+            app.doc.active_table_axis_is_col = false;
+            app.open_workspace_doc("budget.xlsx", Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        let open_crumb = if cfg!(target_os = "macos") {
+            "cmd-alt-/"
+        } else {
+            "alt-/"
+        };
+        // Depth 1 (Sheet): Alt+/ opens TableSheet
+        window.press(open_crumb, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::TableSheet)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Depth 2 (Row/Col): Alt+Down then Alt+/ opens unified TableAxis
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        window.press(open_crumb, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::TableAxis)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Depth 3 (Cell): Alt+Down then Alt+/ opens TableCell
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        window.press(open_crumb, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::TableCell)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Prompt focus invariant: plain Tab while in Prompt MUST NOT jump into UI chrome!
+        assert!(app_entity.read(cx).overlays.kbd_focus.is_none());
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).overlays.kbd_focus.is_none(),
+            "Plain Tab inside Prompt must stay in Prompt for autocomplete/indent"
+        );
+
+        // Ctrl+Tab jumps out of Prompt -> TopBar; Ctrl+Tab again -> DocBar (first stop: DocInsertPathBtn)!
+        window.press("ctrl-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::ToggleSidebarBtn)
+        );
+        window.press("ctrl-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::DocInsertPathBtn)
+        );
+
+        // Tab steps single-stop across EVERY active breadcrumb crumb:
+        // DocInsertPathBtn -> WorkspaceDoc -> TableSheet -> TableAxis -> TableCell!
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::DocCrumb(PickerKind::WorkspaceDoc))
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::DocCrumb(PickerKind::TableSheet))
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::DocCrumb(PickerKind::TableAxis))
+        );
+        // Pressing Space on the focused breadcrumb opens its scoped dropdown without typing into Prompt!
+        let prompt_before_space = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::TableAxis)
+        );
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            prompt_before_space.as_str(),
+            "Space on a focused breadcrumb must NOT insert a space into Prompt!"
+        );
+        // Esc closes dropdown AND restores keyboard focus right back to that breadcrumb crumb!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.active_picker.is_none());
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::DocCrumb(PickerKind::TableAxis))
+        );
+
+        // F6 hops to PromptBar -> Space toggles Markdown switch without mutating Prompt!
+        window.press("f6", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::ToggleMarkdownBtn)
+        );
+        let md_before = app_entity.read(cx).results.markdown_formatted;
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).results.markdown_formatted, !md_before);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            prompt_before_space.as_str()
+        );
+        // Restore markdown toggle and press Esc -> returns cleanly to Prompt!
+        window.press("space", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.kbd_focus.is_none());
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            "Esc from chrome focus must return native focus directly to Prompt"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn linkify_workspace_doc_refs_preserves_code_links_and_urls() {
+    let ws_files = vec![
+        WorkspaceFileEntry {
+            rel: "budget.xlsx".into(),
+            size_bytes: 120,
+            est_tokens: 30,
+        },
+        WorkspaceFileEntry {
+            rel: "assumptions.yaml".into(),
+            size_bytes: 80,
+            est_tokens: 20,
+        },
+        WorkspaceFileEntry {
+            rel: "chapters/01.md".into(),
+            size_bytes: 64,
+            est_tokens: 16,
+        },
+    ];
+
+    let sample = concat!(
+        "See assumptions.yaml and `budget.xlsx::Q1.col[revenue]` or `@chapters/01.md`.\n",
+        "Compare [A] with assumptions.yaml and [site](https://example.com/assumptions.yaml).\n",
+        "External https://example.com/budget.xlsx and unknown.yaml stay plain.\n",
+        "```yaml\n",
+        "source: assumptions.yaml\n",
+        "```\n",
+    );
+    let out = linkify_workspace_doc_refs(sample, &ws_files);
+
+    assert!(
+        out.contains("[`assumptions.yaml`](jinrai://open-doc/assumptions.yaml)"),
+        "bare workspace filename should be linkified: {out}"
+    );
+    let expected_enc = jinrai_core::encode_guide_uri_component("budget.xlsx::Q1.col[revenue]");
+    assert!(
+        out.contains(&format!(
+            "[`budget.xlsx::Q1.col[revenue]`](jinrai://open-doc/{expected_enc})"
+        )),
+        "backticked canonical address should be linkified: {out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "[`chapters/01.md`](jinrai://open-doc/{})",
+            jinrai_core::encode_guide_uri_component("chapters/01.md")
+        )),
+        "backticked @-prefixed rel path should be linkified: {out}"
+    );
+    assert!(
+        out.contains("Compare [A] with [`assumptions.yaml`](jinrai://open-doc/assumptions.yaml) and [site](https://example.com/assumptions.yaml)."),
+        "bracketed prose before filename must not swallow linkification, while existing Markdown links stay untouched: {out}"
+    );
+    assert!(
+        out.contains("External https://example.com/budget.xlsx and unknown.yaml stay plain."),
+        "URLs and unknown filenames must stay untouched: {out}"
+    );
+    assert!(
+        out.contains("```yaml\nsource: assumptions.yaml\n```"),
+        "fenced code blocks must stay untouched: {out}"
+    );
+}
+
+#[gpui_kit::test]
+fn option4_discussed_doc_momentum_and_results_links(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-option4-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // Seed an Excel workbook and a YAML file
+    let mut wb = jinrai_core::load_delimited_str(
+        "budget.xlsx",
+        "Month,Revenue\nJan,100\nFeb,150\n",
+        TableFileKind::Xlsx,
+        None,
+    )
+    .unwrap();
+    wb.sheets[0].name = "Q1".to_string();
+    wb.delimited = None;
+    write_workbook_file_with_backup(&ws_dir, "budget.xlsx", &wb, false).unwrap();
+    std::fs::write(
+        ws_dir.join("assumptions.yaml"),
+        "milestones:\n  q1:\n    initial_skus: 12\n    target_margin: 0.42\n",
+    )
+    .unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1400.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    let send_key = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.layout.doc_col_open = false;
+            app.workspace.active_doc = None;
+            // Point LLM endpoint to an unreachable localhost port with a dummy model so send proceeds cleanly
+            app.llm.api_base = "http://127.0.0.1:1".into();
+            app.llm.selected_model = "test-model".into();
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 1. Empty/closed Doc panel auto-opens on first prompt mentioning `budget.xlsx::Q1.col[revenue]`!
+        app_entity.update(cx, |app, cx| {
+            let p = "Explain the trend in budget.xlsx::Q1.col[revenue]".to_string();
+            app.set_prompt_text_at(p.clone(), p.len(), true, window, cx);
+        });
+        window.press(send_key, cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.stop_generation(cx);
+            app.llm.busy = false;
+        });
+        window.render_frame(cx);
+
+        assert!(
+            app_entity.read(cx).layout.doc_col_open,
+            "First prompt mentioning a workspace doc must auto-open closed Doc panel"
+        );
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("budget.xlsx")
+        );
+        assert!(
+            app_entity.read(cx).doc.active_table_axis_is_col,
+            "Auto-open must navigate straight to the addressed column"
+        );
+        assert!(window.try_find("doc-discussed-back-btn").is_none());
+
+        // Verify Results markdown linkified the workspace reference into `jinrai://open-doc/`
+        let transcript = app_entity.read(cx).build_transcript_markdown();
+        assert!(
+            transcript.contains("jinrai://open-doc/"),
+            "Transcript markdown must linkify workspace doc references: {transcript}"
+        );
+
+        // 2. Mentioning a DIFFERENT doc (even by natural stem `"assumptions"` or `assumptions.yaml::...`)
+        //    immediately switches Column 2 to it AND places `[↩ budget.xlsx] |` to the LEFT of breadcrumbs!
+        app_entity.update(cx, |app, cx| {
+            let p = "Compare with assumptions.yaml::milestones.q1.initial_skus".to_string();
+            app.set_prompt_text_at(p.clone(), p.len(), true, window, cx);
+        });
+        window.press(send_key, cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.stop_generation(cx);
+            app.llm.busy = false;
+        });
+        window.render_frame(cx);
+
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("assumptions.yaml"),
+            "Prompt mentioning another doc must immediately show it in Column 2"
+        );
+        assert!(
+            app_entity.read(cx).doc.active_table.is_none()
+                && app_entity.read(cx).doc.active_structured.is_some(),
+            "Column 2 must actually render the structured YAML doc, not stale table state"
+        );
+        let back_b = window.find("doc-discussed-back-btn").bounds();
+        let div_b = window.find("doc-discussed-divider").bounds();
+        let icon_b = window.find("jinrai-doc-breadcrumb-icon").bounds();
+        let crumb_b = window.find("ws-doc-select").bounds();
+        assert!(
+            back_b.right() <= div_b.left() + px(2.0) && div_b.right() <= icon_b.left() + px(2.0)
+                && icon_b.right() <= crumb_b.left() + px(4.0),
+            "Backlink chip ({back_b:?}) and divider ({div_b:?}) must sit strictly to the LEFT of breadcrumbs ({icon_b:?}, {crumb_b:?})"
+        );
+
+        // Pressing `Alt+B` (`⌘⌥B` on macOS) returns straight back to `budget.xlsx`!
+        let back_key = if cfg!(target_os = "macos") {
+            "cmd-alt-b"
+        } else {
+            "alt-b"
+        };
+        window.press(back_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("budget.xlsx"),
+            "Alt+B shortcut must return straight back to previous document"
+        );
+        assert!(window.try_find("doc-discussed-back-btn").is_none());
+
+        // 3. Natural-language stem mention ("assumptions") also switches & clicking backlink returns!
+        app_entity.update(cx, |app, cx| {
+            let p = "What do our assumptions say about initial_skus?".to_string();
+            app.set_prompt_text_at(p.clone(), p.len(), true, window, cx);
+        });
+        window.press(send_key, cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.stop_generation(cx);
+            app.llm.busy = false;
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("assumptions.yaml")
+        );
+        assert!(window.find("doc-discussed-back-btn").visible());
+        window.click("doc-discussed-back-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("budget.xlsx")
+        );
+        assert!(window.try_find("doc-discussed-back-btn").is_none());
+
+        // 4. LLM reply focusing on another doc (even with Doc panel closed & window=None!) opens & displays it!
+        app_entity.update(cx, |app, cx| {
+            app.layout.doc_col_open = false;
+            let reply = "Based on `assumptions.yaml::milestones.q1.target_margin`, the target margin is 42%.";
+            let detected = app.detect_llm_discussed_workspace_target(reply);
+            assert_eq!(
+                detected,
+                Some((
+                    "assumptions.yaml".to_string(),
+                    "assumptions.yaml::milestones.q1.target_margin".to_string()
+                ))
+            );
+            let (rel, target) = detected.unwrap();
+            app.focus_discussed_workspace_doc(&rel, &target, None, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).layout.doc_col_open,
+            "LLM reply focusing on a doc must open Column 2 if it was closed"
+        );
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("assumptions.yaml")
+        );
+        assert!(app_entity.read(cx).doc.active_table.is_none());
+        assert!(app_entity.read(cx).doc.active_structured.is_some());
+        assert!(window.find("doc-discussed-back-btn").visible());
+
+        // 5. YOLO write to `assumptions.yaml` while `budget.xlsx` table is open MUST clear stale table
+        //    and display `assumptions.yaml` with `[↩ budget.xlsx]`!
+        window.press(back_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("budget.xlsx")
+        );
+        assert!(app_entity.read(cx).doc.active_table.is_some());
+        app_entity.update(cx, |app, cx| {
+            app.workspace.mode = WorkspaceMode::Yolo;
+            app.propose_or_apply_ws_writes(
+                vec![ProposedFileWrite {
+                    rel_path: "assumptions.yaml".into(),
+                    new_content: "milestones:\n  q1:\n    initial_skus: 15\n    target_margin: 0.45\n".into(),
+                }],
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("assumptions.yaml")
+        );
+        assert!(
+            app_entity.read(cx).doc.active_table.is_none()
+                && app_entity.read(cx).doc.active_structured.is_some(),
+            "YOLO write to YAML while table was open must clear stale table and show YAML in Column 2"
+        );
+        assert!(window.find("doc-discussed-back-btn").visible());
+
+        // 6. Safety guard: active editing MUST block auto-switching!
+        app_entity.update(cx, |app, cx| {
+            app.workspace.editing_file = Some("assumptions.yaml".into());
+            let p = "Check budget.xlsx::Q1.col[revenue]".to_string();
+            app.set_prompt_text_at(p.clone(), p.len(), true, window, cx);
+            app.send_prompt_from_text(p, false, window, cx);
+            app.stop_generation(cx);
+            app.llm.busy = false;
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("assumptions.yaml"),
+            "Active file editing must never be interrupted by auto-switch"
+        );
+        app_entity.update(cx, |app, _| {
+            app.workspace.editing_file = None;
+        });
+
+        // 7. Clicking a `jinrai://open-doc/...` link in Results opens & jumps straight to target!
+        let url = format!(
+            "jinrai://open-doc/{}",
+            jinrai_core::encode_guide_uri_component("budget.xlsx::Q1.col[revenue]")
+        );
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click_with_event(&url, 1, false, None, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("budget.xlsx")
+        );
+        assert!(app_entity.read(cx).doc.active_table_axis_is_col);
+        assert_eq!(
+            app_entity.read(cx).workspace.discussed_doc_return.as_deref(),
+            Some("assumptions.yaml")
+        );
     })
     .unwrap();
 

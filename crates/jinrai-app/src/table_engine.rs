@@ -52,6 +52,7 @@ impl JinraiApp {
             self.doc.active_table_selected_col = None;
             self.doc.active_table_selected_row = None;
             self.doc.active_table_selected_cell = None;
+            self.doc.active_table_axis_is_col = false;
             self.doc.table_filter_open = false;
             self.doc.table_filter_query.clear();
             self.doc.table_sort = None;

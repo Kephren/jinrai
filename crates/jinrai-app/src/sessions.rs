@@ -631,6 +631,24 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(encoded_target) = url.strip_prefix("jinrai://open-doc/") {
+            let target = decode_guide_uri_component(encoded_target);
+            let target_trim = target.trim();
+            if !target_trim.is_empty() && self.workspace.dir.is_some() {
+                let prev_doc = self.workspace.active_doc.clone();
+                if !self.layout.doc_col_open && !self.layout.zen_mode {
+                    self.layout.doc_col_open = true;
+                    self.persist_session_layout();
+                }
+                self.navigate_to_dataspace_address(target_trim, false, Some(window), cx);
+                let cur_doc = self.workspace.active_doc.clone();
+                if prev_doc.is_some() && prev_doc != cur_doc {
+                    self.workspace.discussed_doc_return = prev_doc;
+                }
+                cx.notify();
+            }
+            return;
+        }
         if let Some(turn_id) = url.strip_prefix("jinrai://toggle-think/") {
             self.toggle_turn_thinking(turn_id, cx);
             return;
@@ -2772,18 +2790,26 @@ impl JinraiApp {
             changed = true;
         } else if self.overlays.font_modal_open {
             self.overlays.font_modal_open = false;
+            self.overlays.kbd_focus = None;
+            self.overlays.kbd_focus_return = None;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.overlays.skills_modal_open {
             self.overlays.skills_modal_open = false;
+            self.overlays.kbd_focus = None;
+            self.overlays.kbd_focus_return = None;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.comfy.modal_open {
             self.comfy.modal_open = false;
+            self.overlays.kbd_focus = None;
+            self.overlays.kbd_focus_return = None;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.workspace.panel_open {
             self.workspace.panel_open = false;
+            self.overlays.kbd_focus = None;
+            self.overlays.kbd_focus_return = None;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.doc.history_open {
@@ -2816,6 +2842,9 @@ impl JinraiApp {
             self.renaming_session = false;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
+        } else if self.overlays.kbd_focus.is_some() {
+            self.kbd_focus_clear_to_prompt(window, cx);
+            return;
         } else if self.prompt.editing_turn.is_some() {
             self.cancel_edit_last_entry(window, cx);
             return;
@@ -3421,6 +3450,7 @@ impl JinraiApp {
                 WorkspaceMode::Approval
             };
             self.workspace.active_doc = sess.workspace_active_doc.clone();
+            self.workspace.discussed_doc_return = None;
             self.workspace.pinned_context = sess.pinned_context.clone();
             self.workspace.disk_conflict_file = None;
             self.workspace.dir_input.update(cx, |inp, cx| {
@@ -3699,6 +3729,7 @@ impl JinraiApp {
             WorkspaceMode::Approval
         };
         self.workspace.active_doc = next.workspace_active_doc.clone();
+        self.workspace.discussed_doc_return = None;
         self.workspace.dir_input.update(cx, |inp, cx| {
             inp.set_value(next.workspace_dir.clone().unwrap_or_default(), window, cx);
         });
@@ -3950,7 +3981,11 @@ impl JinraiApp {
                         ));
                     }
                 }
-                md.push_str(&t.content);
+                if !self.workspace.files.is_empty() {
+                    md.push_str(&linkify_workspace_doc_refs(&t.content, &self.workspace.files));
+                } else {
+                    md.push_str(&t.content);
+                }
                 md.push_str("\n\n");
 
                 if is_streaming_here {
@@ -4250,11 +4285,19 @@ impl JinraiApp {
                     }
                 } else {
                     let body = normalize_image_caption_breaks(&t.content);
-                    md.push_str(&format_turn_data_blocks_for_display(
+                    let formatted_body = format_turn_data_blocks_for_display(
                         &t.id,
                         &body,
                         &self.results.edit_blocks_expanded,
-                    ));
+                    );
+                    if !self.workspace.files.is_empty() {
+                        md.push_str(&linkify_workspace_doc_refs(
+                            &formatted_body,
+                            &self.workspace.files,
+                        ));
+                    } else {
+                        md.push_str(&formatted_body);
+                    }
                     if mood_frames.len() >= 2 {
                         md.push_str(&format!(
                             "\n\n> [ⓘ {} frames — Actions ▾](jinrai://turn-actions/{})\n",

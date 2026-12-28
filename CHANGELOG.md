@@ -6,6 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.260] — 2026-12-28
+
+### Highlights
+- **Discussed-Document Auto-Focus, `[↩ prev_doc] |` Backlink (`Alt+B`) & Clickable Results Links:** Talking about another workspace document (by `file::node`, filename, or unambiguous humanized name) or receiving an LLM reply/edit focused on it automatically opens and shows it in Column 2, with a clean `[↩ prev_doc] |` return button to the left of the breadcrumbs (`Alt+B` / `⌘⌥B` shortcut) and clickable `jinrai://open-doc/…` links in Results.
+- **Full Keyboard-First Chrome Navigation (`Alt+/`, `Ctrl+Tab` / `F6`, `Tab` / `Space`):** Open the active breadcrumb dropdown anytime with `Alt+/`, hop focus out of Prompt across workspace regions with `Ctrl+Tab` / `F6` (keeping plain `Tab` inside Prompt for autocomplete), and walk every button, crumb, and trapped modal with `Tab` / `Space`.
+- **Unified Depth-2 Table Axes (`Columns & Rows`), Consistent 1-Based Indexing & Lexicon Headword/Scroll Polish:** Columns and rows share Depth 2 with symmetric column-down/row-across cell drilling, `col[1]`/`row[1]`/`section[1]` work consistently across formats, and Lexicon (`Alt+L`) selects the originating headword at index `0` with smooth in-viewport arrow scrolling.
+
+### Added
+- **Discussed-Document Auto-Focus, Backlink (`Alt+B`) & Clickable Results Links:**
+  - **Clickable `file` & `file::node` Links in Results:** Every workspace file mention (`assumptions.yaml`, `chapters/01.md`) and dataspace node address (`budget.xlsx::Projections.col[revenue]`, bare or backticked) in both your prompts and LLM replies renders as a clickable link (`jinrai://open-doc/…`) that opens the Document panel straight to that file and node (while skipping fenced code blocks, existing Markdown links, external URLs, and non-workspace filenames).
+  - **Instant Document Panel Auto-Focus on Prompts & LLM Replies:** Referencing another workspace document in your prompt (by `file::node` address, filename, or unambiguous humanized name like `"business plan budget"` / `"assumptions"`)—or receiving an LLM reply/edit focused on another workspace file—automatically opens and switches Column 2 straight to that document and node (while staying safely paused during active edits, pending approval diffs, or Zen mode).
+  - **Left-of-Breadcrumbs Backlink (`[↩ prev_doc] |`) & `Alt+B` (`⌘⌥B` on macOS) Shortcut:** Whenever chat or an LLM reply switches your open document, a compact `↩ <previous>` return button appears cleanly to the left of the breadcrumbs separated by a vertical divider, so you can return in one click, via `Alt+B` (`⌘⌥B`), or via `Tab` + `Space`.
+- **Full Keyboard-First Chrome Navigation (`Alt+/`, `Ctrl+Tab` / `F6`, `Tab` / `Space`):**
+  - **`Alt+/` (`⌘⌥/` on macOS):** Opens the scoped sibling dropdown for whichever breadcrumb level is currently active on the tail (`WorkspaceDoc`, `TableSheet`, `TableAxis`, `TableCell`, `StructuredLevel`, `MarkdownLevel`, `HtmlLevel`, `WordLevel`, `PdfPage`, `DeckSlide`).
+  - **`Ctrl+Tab` / `Ctrl+Shift+Tab` (plus `F6` / `Shift+F6`):** Jumps keyboard focus cleanly out of the Prompt and cycles across major UI regions (**Prompt → Top Config Bar → Document Breadcrumbs & Toolbar → Prompt Bar → Sessions Sidebar → Prompt**) while keeping plain `Tab` inside the Prompt 100% dedicated to autocomplete and snippet indentation.
+  - **`Tab` / `Shift+Tab` + `Space` / `Enter` across UI chrome & modals:** Renders a crisp primary focus ring across buttons, toggles, switches, picker triggers, single-stop breadcrumb crumbs, and trapped modal/Lexicon controls; `Space` / `Enter` activates the focused control without leaking keystrokes into the Prompt, and `Esc` returns cleanly to the Prompt.
+
+### Changed
+- **Zero-Conflict Lexicon Popover Keys (`Alt+R` Register, `Ctrl+E` Definitions, `Tab` Controls):** Rebound Lexicon's Cycle Register from `Ctrl+Tab` to **`Alt+R`** (`⌘⌥R` on macOS) so `Ctrl+Tab` works globally everywhere; rebound Expand/Collapse Definitions to **`Ctrl+E`**; and enabled `Tab` / `Shift+Tab` + `Space` traversal across Lexicon's controls.
+- **Unified Depth-2 Table Axis (`Columns & Rows`) & Symmetric Cell Drilling:** Columns and Rows are now true peers at Depth 2 inside spreadsheets—clicking the Depth-2 breadcrumb dropdown (`row[…] ▾` or `col[…] ▾`) lists both Columns (`col[key]`) and Rows (`row[n]`) together so you can switch axes anytime from keyboard or mouse. Descending (`Alt+↓`) from `col[revenue]` drills symmetrically down that column (`Sheet ▾ . col[revenue] ▾ . [cell[B2] | ▾]` with `Alt+←/→` stepping `B2 ↔ B3 ↔ B4` and `TableCell` listing that column's cells), while descending from `row[2]` drills across the row (`A3 ↔ B3 ↔ C3`).
+
+### Fixed
+- **Lexicon Popover Headword Selection & Smooth Arrow-Key Scrolling (`Alt+L`):** Made the originating headword index `0` of the Lexicon selection (so typing a word and pressing `Enter` twice inserts the word itself, while `↓` steps into its synonyms and `↑` returns cleanly to the headword), and fixed arrow-key scrolling inside the Lexicon popover jumping around or scrolling the selected row out of view—`ScrollHandle::scroll_to_item` now targets the exact direct-child index after header/definition blocks and keeps working after expanding full definitions (`Ctrl+E`).
+- **Consistent 1-Based Numeric Indexing Across Docs & Tables (`col[1]`, `row[1]`, `section[1]`):** Aligned Markdown `section[N]` with HTML/Word/PDF/Slides/Tables so bare numbers resolve by 1-based section index (while `L12` / `line 12` stays line-based); added clear 1-based hints when `col[0]`, `row[0]`, `section[0]`, `page[0]`, or `slide[0]` is entered; and prevented failed 0-based axes from recycling into Fish prompt-history autocomplete.
+
 ## [1.0.259] — 2026-12-27
 
 ### Highlights

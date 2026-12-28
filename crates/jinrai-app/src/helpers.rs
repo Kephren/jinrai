@@ -3267,3 +3267,263 @@ pub(crate) fn build_curated_font_choices(
     out
 }
 
+/// Converts workspace file mentions (`budget.xlsx`, `chapters/01.md`) and canonical dataspace
+/// references (`budget.xlsx::Projections.col[revenue]`, backticked or bare) in Results prose
+/// into clickable `jinrai://open-doc/<encoded>` Markdown links while skipping fenced code blocks,
+/// existing Markdown links, and external URLs.
+pub(crate) fn linkify_workspace_doc_refs(text: &str, ws_files: &[WorkspaceFileEntry]) -> String {
+    if text.is_empty() || ws_files.is_empty() {
+        return text.to_string();
+    }
+    // Build longest-first list of `(needle_lower, canonical_rel)` for both full rel paths and basenames.
+    let mut candidates: Vec<(String, String)> = Vec::with_capacity(ws_files.len() * 2);
+    for f in ws_files {
+        let rel = f.rel.trim();
+        if rel.len() >= 3 {
+            candidates.push((rel.to_ascii_lowercase(), rel.to_string()));
+        }
+        if let Some(base) = std::path::Path::new(rel)
+            .file_name()
+            .and_then(|n| n.to_str())
+            && base.len() >= 3
+            && !base.eq_ignore_ascii_case(rel)
+        {
+            candidates.push((base.to_ascii_lowercase(), rel.to_string()));
+        }
+    }
+    if candidates.is_empty() {
+        return text.to_string();
+    }
+    candidates.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    candidates.dedup_by(|a, b| a.0 == b.0);
+
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut in_fence: Option<(char, usize)> = None;
+
+    for chunk in text.split_inclusive('\n') {
+        let line_no_nl = chunk.trim_end_matches(['\r', '\n']);
+        let nl = &chunk[line_no_nl.len()..];
+        let trimmed = line_no_nl.trim_start();
+        if let Some((fch, flen)) = in_fence {
+            out.push_str(chunk);
+            let run = trimmed.chars().take_while(|&c| c == fch).count();
+            if run >= flen && trimmed[run..].trim().is_empty() {
+                in_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let fch = trimmed.chars().next().unwrap();
+            let flen = trimmed.chars().take_while(|&c| c == fch).count();
+            if flen >= 3 {
+                in_fence = Some((fch, flen));
+                out.push_str(chunk);
+                continue;
+            }
+        }
+        out.push_str(&linkify_ws_line(line_no_nl, &candidates));
+        out.push_str(nl);
+    }
+    out
+}
+
+fn is_ws_boundary_before(line: &str, byte_idx: usize) -> bool {
+    if byte_idx == 0 {
+        return true;
+    }
+    let Some(ch) = line[..byte_idx].chars().next_back() else {
+        return true;
+    };
+    !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/' | '.' | ':'))
+}
+
+fn scan_dataspace_tail_end(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut in_quotes = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_quotes = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bracket_depth > 0 {
+            if b == b'"' {
+                in_quotes = true;
+            } else if b == b'[' {
+                bracket_depth += 1;
+            } else if b == b']' {
+                bracket_depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            bracket_depth += 1;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b'#' | b'!' | b':') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    // Trim trailing sentence punctuation (`.`, `:`, `/`) outside brackets
+    let mut end = i;
+    while end > 0 && matches!(bytes[end - 1], b'.' | b':' | b'/') {
+        end -= 1;
+    }
+    end
+}
+
+fn match_ws_ref_at(
+    line: &str,
+    lower: &str,
+    pos: usize,
+    candidates: &[(String, String)],
+) -> Option<(usize, String, String)> {
+    // Check optional `@` prefix right before filename
+    let rest_low = &lower[pos..];
+    for (needle, canon_rel) in candidates {
+        if rest_low.starts_with(needle.as_str()) {
+            let after_name = pos + needle.len();
+            if !line.is_char_boundary(after_name) {
+                continue;
+            }
+            // Check if followed by `::` dataspace node path
+            if line[after_name..].starts_with("::") {
+                let tail_start = after_name + 2;
+                let tail_len = scan_dataspace_tail_end(&line[tail_start..]);
+                if tail_len > 0 {
+                    let full_end = tail_start + tail_len;
+                    let display = line[pos..full_end].to_string();
+                    let target = format!("{canon_rel}::{}", &line[tail_start..full_end]);
+                    return Some((full_end, display, target));
+                }
+            }
+            // Standalone filename: verify clean right boundary (not mid-identifier/extension)
+            let next_ch = line[after_name..].chars().next();
+            let valid_right = next_ch.is_none_or(|c| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/'))
+            });
+            if valid_right {
+                let display = line[pos..after_name].to_string();
+                return Some((after_name, display, canon_rel.clone()));
+            }
+        }
+    }
+    None
+}
+
+fn linkify_ws_line(line: &str, candidates: &[(String, String)]) -> String {
+    let lower = line.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len() + 32);
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // Skip existing Markdown links `[...](...)` and images `![...](...)` untouched
+        if bytes[i] == b'[' || (bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[') {
+            let open_br = if bytes[i] == b'!' { i + 1 } else { i };
+            let mut depth = 1usize;
+            let mut j = open_br + 1;
+            let mut close_br = None;
+            while j < bytes.len() {
+                if bytes[j] == b'[' {
+                    depth += 1;
+                } else if bytes[j] == b']' {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_br = Some(j);
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if let Some(cb) = close_br
+                && cb + 1 < bytes.len()
+                && bytes[cb + 1] == b'('
+                && let Some(paren_rel) = line[cb + 2..].find(')')
+            {
+                let link_end = cb + 2 + paren_rel + 1;
+                out.push_str(&line[i..link_end]);
+                i = link_end;
+                continue;
+            }
+        }
+        // Skip raw URLs (`http://`, `https://`, `jinrai://`, `file://`)
+        if lower[i..].starts_with("http://")
+            || lower[i..].starts_with("https://")
+            || lower[i..].starts_with("jinrai://")
+            || lower[i..].starts_with("file://")
+        {
+            let url_end = line[i..]
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>'))
+                .map(|d| i + d)
+                .unwrap_or(line.len());
+            out.push_str(&line[i..url_end]);
+            i = url_end;
+            continue;
+        }
+        // Inline backtick span `` `budget.xlsx::Projections.col[revenue]` `` -> clickable link!
+        if bytes[i] == b'`' {
+            let tick_run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            if tick_run == 1 {
+                if let Some(close_rel) = line[i + 1..].find('`') {
+                    let inner_start = i + 1;
+                    let inner_end = inner_start + close_rel;
+                    let raw_inner = line[inner_start..inner_end].trim();
+                    let inner = raw_inner.strip_prefix('@').unwrap_or(raw_inner);
+                    let inner_low = inner.to_ascii_lowercase();
+                    if let Some((m_end, display, target)) =
+                        match_ws_ref_at(inner, &inner_low, 0, candidates)
+                        && m_end == inner.len()
+                    {
+                        let enc = jinrai_core::encode_guide_uri_component(&target);
+                        out.push_str(&format!("[`{display}`](jinrai://open-doc/{enc})"));
+                        i = inner_end + 1;
+                        continue;
+                    }
+                    // Preserve non-doc inline code span untouched
+                    out.push_str(&line[i..=inner_end]);
+                    i = inner_end + 1;
+                    continue;
+                }
+            } else {
+                let delim = &line[i..i + tick_run];
+                if let Some(close_rel) = line[i + tick_run..].find(delim) {
+                    let end = i + tick_run + close_rel + tick_run;
+                    out.push_str(&line[i..end]);
+                    i = end;
+                    continue;
+                }
+                out.push_str(delim);
+                i += tick_run;
+                continue;
+            }
+        }
+        // Bare workspace file or `file::node` reference at clean boundary
+        if is_ws_boundary_before(line, i)
+            && let Some((m_end, display, target)) = match_ws_ref_at(line, &lower, i, candidates)
+        {
+            let enc = jinrai_core::encode_guide_uri_component(&target);
+            out.push_str(&format!("[`{display}`](jinrai://open-doc/{enc})"));
+            i = m_end;
+            continue;
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+

@@ -914,6 +914,21 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                 && trimmed.to_lowercase().starts_with(&prompt_low)
                 && seen_full.insert(trimmed.to_string())
             {
+                // Never recycle invalid 0-based tabular/document axes from history into autocomplete
+                // unless the active document literally defines that exact structural symbol.
+                let t_low = trimmed.to_ascii_lowercase();
+                let has_zero_axis = ["col[0]", "row[0]", "section[0]", "page[0]", "slide[0]"]
+                    .iter()
+                    .any(|pat| {
+                        t_low.contains(pat)
+                            && !ctx
+                                .doc_structures
+                                .iter()
+                                .any(|s| s.to_ascii_lowercase().contains(pat))
+                    });
+                if has_zero_axis {
+                    continue;
+                }
                 if !ctx.doc_structures.is_empty()
                     && let Some((spec, arg)) = parse_slash_command(trimmed)
                     && matches!(spec.cmd, "/go" | "/yank" | "/edit")

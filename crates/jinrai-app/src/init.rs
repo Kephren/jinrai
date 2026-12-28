@@ -134,8 +134,7 @@ impl JinraiApp {
             PickerKind::TableDelimiter,
             PickerKind::TableWriteQuotes,
             PickerKind::TableSheet,
-            PickerKind::TableRow,
-            PickerKind::TableColumn,
+            PickerKind::TableAxis,
             PickerKind::TableCell,
             PickerKind::StructuredPath,
             PickerKind::PdfPage,
@@ -1444,6 +1443,7 @@ impl JinraiApp {
                 gloss_cache: HashMap::new(),
                 help_open: false,
                 list_viewport_h: Rc::new(Cell::new(0.0)),
+                list_row_offset: Rc::new(Cell::new(0)),
                 spark_category: SparkCategory::All,
                 spark_card: None,
                 spark_board: Vec::new(),
@@ -1631,6 +1631,7 @@ impl JinraiApp {
                 zen_redline_focus: cx.focus_handle(),
                 zen_ref_tabs: Vec::new(),
                 zen_ref_active: None,
+                discussed_doc_return: None,
             },
             doc: DocViewState {
                 title: SharedString::from("shortcuts.md"),
@@ -1645,6 +1646,7 @@ impl JinraiApp {
                 active_table_selected_col: None,
                 active_table_selected_row: None,
                 active_table_selected_cell: None,
+                active_table_axis_is_col: false,
                 active_table_page: 0,
                 active_table_loading: false,
                 active_table_load_seq: 0,
@@ -1787,6 +1789,8 @@ impl JinraiApp {
                 pending_delete_turn: None,
                 pending_delete_session: None,
                 pending_delete_provider: None,
+                kbd_focus: None,
+                kbd_focus_return: None,
             },
         };
 

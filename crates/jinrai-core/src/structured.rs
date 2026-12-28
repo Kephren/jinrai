@@ -2484,18 +2484,11 @@ pub fn find_markdown_section<'a>(
         return None;
     }
     let low = q.to_ascii_lowercase();
-    // Line number query (`L12`, `line 12`, `12`)
-    let line_num = low
-        .strip_prefix("line ")
-        .or_else(|| low.strip_prefix('l'))
-        .unwrap_or(&low)
-        .trim()
-        .parse::<usize>()
-        .ok();
-    if let Some(lnum) = line_num
+    // 0a. Explicit line-number query (`L12`, `l12`, `line 12`)
+    if let Some(rest_ln) = low.strip_prefix("line ").or_else(|| low.strip_prefix('l'))
+        && let Ok(lnum) = rest_ln.trim().parse::<usize>()
         && lnum >= 1
     {
-        // Pick the deepest / most specific section containing `lnum`
         if let Some(sec) = sections
             .iter()
             .filter(|s| lnum >= s.line_start && lnum <= s.line_end)
@@ -2503,6 +2496,13 @@ pub fn find_markdown_section<'a>(
         {
             return Some(sec);
         }
+    }
+    // 0b. 1-based section index (`section[1]`, `section[2]`, `1`, `2`) — consistent with HTML & Word!
+    if let Ok(sec_one_based) = low.parse::<usize>() {
+        if sec_one_based >= 1 {
+            return sections.get(sec_one_based - 1);
+        }
+        return None;
     }
 
     let q_no_hash = low.trim_start_matches('#').trim();
@@ -2815,6 +2815,20 @@ Launch Q3.
             find_markdown_section(&sections, "L15").unwrap().slug,
             "#dark-mode"
         );
+        // 1-based section index matches HTML & Word (and 0 returns None)
+        assert_eq!(
+            find_markdown_section(&sections, "section[1]").unwrap().slug,
+            "#design-concept"
+        );
+        assert_eq!(
+            find_markdown_section(&sections, "section[2]").unwrap().slug,
+            "#visual-themes"
+        );
+        assert_eq!(
+            find_markdown_section(&sections, "section[3]").unwrap().slug,
+            "#dark-mode"
+        );
+        assert!(find_markdown_section(&sections, "section[0]").is_none());
 
         // Splice Dark Mode while preserving surrounding sections and blank separators!
         let dark = find_markdown_section(&sections, "#dark-mode").unwrap();

@@ -373,6 +373,7 @@ impl JinraiApp {
                             this.doc.active_table_selected_col = Some(ci);
                             this.doc.active_table_selected_row = None;
                             this.doc.active_table_selected_cell = None;
+                            this.doc.active_table_axis_is_col = true;
                             this.workspace.dataspace_depth = 2;
                             if editor_on_this_sheet {
                                 this.table_editor_select_cell(
@@ -503,6 +504,7 @@ impl JinraiApp {
                                         this.doc.active_table_selected_row = Some(data_row_idx);
                                         this.doc.active_table_selected_col = None;
                                         this.doc.active_table_selected_cell = None;
+                                        this.doc.active_table_axis_is_col = false;
                                         this.workspace.dataspace_depth = 2;
                                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
                                     } else {
@@ -515,6 +517,7 @@ impl JinraiApp {
                                             this.doc.active_table_selected_row = Some(data_row_idx);
                                             this.doc.active_table_selected_col = None;
                                             this.doc.active_table_selected_cell = None;
+                                            this.doc.active_table_axis_is_col = false;
                                             this.workspace.dataspace_depth = 2;
                                         }
                                         cx.notify();
@@ -567,6 +570,9 @@ impl JinraiApp {
                                 let (eff_row, eff_col) = if ev.click_count == 1 || !same_spot_dbl {
                                     this.doc.last_doc_click_pos =
                                         Some((ev.position, std::time::Instant::now()));
+                                    if this.workspace.dataspace_depth <= 1 {
+                                        this.doc.active_table_axis_is_col = false;
+                                    }
                                     this.doc.active_table_selected_row = Some(data_row_idx);
                                     this.doc.active_table_selected_col = Some(ci);
                                     this.doc.active_table_selected_cell = Some((data_row_idx, ci));

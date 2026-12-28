@@ -1617,24 +1617,53 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
         window.render_frame(cx);
         assert!(!app_entity.read(cx).workspace.panel_open);
 
-        // Press Ctrl+Tab (L1 zero-conflict lens cycle) -> Ideation mode surfaces slang "lit"
-        window.press("ctrl-tab", cx);
+        // Press Alt+R (macOS ⌘⌥R) -> Ideation mode surfaces slang "lit" (frees Ctrl+Tab globally!)
+        let lex_reg_key = if cfg!(target_os = "macos") {
+            "cmd-alt-r"
+        } else {
+            "alt-r"
+        };
+        window.press(lex_reg_key, cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).lexicon.register, LexiconRegister::Ideation);
         assert!(app_entity.read(cx).lexicon.candidates.iter().any(|s| s.word == "lit"));
 
-        // Tab toggles Full Def & Etymology and back
-        window.press("tab", cx);
+        // Ctrl+E toggles Full Def & Etymology and back; plain Tab now steps Lexicon controls!
+        window.press("ctrl-e", cx);
         assert!(app_entity.read(cx).lexicon.tab_full_def);
-        window.press("tab", cx);
+        window.press("ctrl-e", cx);
         assert!(!app_entity.read(cx).lexicon.tab_full_def);
 
-        // Ctrl+J navigates down; Enter replaces "Bright" in place with matched Title Case!
+        // Tab steps through Lexicon focus stops (trapped inside Lexicon!) and Space activates them
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::LexiconRegisterCycle)
+        );
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).lexicon.register,
+            LexiconRegister::Literary
+        );
+        // Step back to LexiconSearch via Shift+Tab so Enter replaces candidate cleanly
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.kbd_focus,
+            Some(KbdFocusTarget::LexiconSearch)
+        );
+
+        // Index 0 = originating headword ("bright"); Ctrl+J steps to synonyms (`1` = first, `2` = second)!
         let first_word = app_entity.read(cx).lexicon.candidates[0].word.clone();
         let second_word = app_entity.read(cx).lexicon.candidates[1].word.clone();
         assert_ne!(first_word, second_word);
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 0);
         window.press("ctrl-j", cx);
         assert_eq!(app_entity.read(cx).lexicon.selected_idx, 1);
+        window.press("ctrl-j", cx);
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 2);
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(!app_entity.read(cx).lexicon.open);
@@ -1659,6 +1688,213 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
         assert!(window.find("jinrai-lexicon-install-error").visible());
         assert!(window.find("lexicon-install-retry-btn").visible());
         assert!(window.find("lexicon-install-insecure-btn").visible());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn lexicon_empty_search_arrow_nav_keeps_selected_row_visible_without_jumping(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-lexicon-scroll-nav-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let lex_path = tmp_dir.join("lexicon.db");
+
+    // Seed a word ("clear") with 8 long definitions (fills viewport above synonyms!) and 26 synonyms
+    {
+        let mut lstore = LexiconStore::create_fresh(&lex_path).unwrap();
+        let wk = concat!(
+            r#"{"word":"clear","pos":"adj","sounds":[{"ipa":"/klɪəɹ/","tags":["US"]}],"etymology_text":"From Old French cler, from Latin clarus.","senses":["#,
+            r#"{"glosses":["Readily apparent to the mind and easy to perceive without any ambiguity or haze whatsoever."]},"#,
+            r#"{"glosses":["Free from cloudiness, mist, fog, smoke, or visual obstruction across the entire horizon."]},"#,
+            r#"{"glosses":["Transparent and allowing light to pass cleanly through so distant objects appear sharp."]},"#,
+            r#"{"glosses":["Easily heard and distinct in tone without background crackle or distortion."]}"#,
+            r#"]}"#,
+            "\n",
+            r#"{"word":"clear","pos":"verb","senses":["#,
+            r#"{"glosses":["Free of doubt, confusion, hesitation, or lingering uncertainty about next steps."]},"#,
+            r#"{"glosses":["Unencumbered by debt, legal claim, obligation, or conflicting ownership."]},"#,
+            r#"{"glosses":["Free of obstacles, debris, or traffic so passage remains wide open."]},"#,
+            r#"{"glosses":["Net amount remaining after all deductions, fees, and expenses are subtracted."]}"#,
+            r#"]}"#,
+            "\n"
+        );
+        lstore.import_kaikki_reader(wk.as_bytes()).unwrap();
+        let moby = "clear,lucid,pellucid,limpid,transparent,crystal,crystalline,plain,obvious,evident,apparent,manifest,distinct,unmistakable,sharp,crisp,vivid,bright,brightened,unclouded,cloudless,sunny,fair,pure,clean,open\n";
+        lstore.import_moby_reader(moby.as_bytes()).unwrap();
+        lstore.create_indexes().unwrap();
+        lstore.set_meta("pack", "full").unwrap();
+    }
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1400.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.lexicon.db_path = lex_path.clone();
+            app.lexicon.store = None;
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Open Lexicon empty, type "clear", press Enter twice -> inserts "clear" (NOT synonym 0!)
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.open);
+        assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
+        app_entity.update(cx, |app, cx| {
+            app.lexicon
+                .search_input
+                .update(cx, |inp, cx| inp.set_value("clear", window, cx));
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_lexicon_word().as_deref(),
+            Some("clear")
+        );
+        assert_eq!(
+            app_entity.read(cx).lexicon.selected_idx,
+            0,
+            "Initial selection must be the originating headword (index 0)"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon.open);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "clear",
+            "Typing a word and hitting Enter twice must insert the originating word, not synonym 0!"
+        );
+
+        // Reopen empty, look up "clear" again to test arrow navigation across headword + 18 synonyms
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.lexicon
+                .search_input
+                .update(cx, |inp, cx| inp.set_value("clear", window, cx));
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_lexicon_word().as_deref(),
+            Some("clear")
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .lexicon
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.senses.len() >= 8),
+            "Test fixture must include >= 8 long definitions so synonyms start below the fold"
+        );
+        assert!(app_entity.read(cx).lexicon.candidates.len() >= 20);
+
+        let popup_bounds_initial = window.find("jinrai-lexicon-popup").bounds();
+        let list_b = window.find("jinrai-lexicon-list").bounds();
+
+        // 2. Press Down 18 times (`selected_idx` 1..=18 -> `lexicon-syn-0..=17`, crossing lazy hydration at 16!)
+        //    and verify AFTER EVERY PRESS:
+        //    - Popup card bounds never jump
+        //    - Selected synonym row is 100% visible inside `jinrai-lexicon-list`
+        //    - Scroll offset moves monotonically downward (never jumps back up!)
+        let mut prev_scroll_down: f32 = 0.0;
+        for step in 1..=18usize {
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).lexicon.selected_idx, step);
+            let popup_b = window.find("jinrai-lexicon-popup").bounds();
+            assert_eq!(
+                popup_b, popup_bounds_initial,
+                "Lexicon popup must never jump position/size on Down step {step}"
+            );
+            let syn_idx = step - 1;
+            let row_id = format!("lexicon-syn-{syn_idx}");
+            let row_b = window.find(SharedString::from(row_id.clone())).bounds();
+            let cur_off = app_entity.read(cx).lexicon.scroll.offset();
+            let max_off = app_entity.read(cx).lexicon.scroll.max_offset();
+            let child_ix = app_entity.read(cx).lexicon_scroll_child_index(step);
+            let item_b = app_entity.read(cx).lexicon.scroll.bounds_for_item(child_ix);
+            assert!(
+                row_b.top() >= list_b.top() - px(1.0) && row_b.bottom() <= list_b.bottom() + px(1.0),
+                "Selected row {row_id} ({row_b:?}) must be fully visible inside lexicon list ({list_b:?}) on Down step {step} (off={cur_off:?}, max={max_off:?}, child_ix={child_ix}, item_b={item_b:?})"
+            );
+            let cur_scroll_down = -f32::from(app_entity.read(cx).lexicon.scroll.offset().y);
+            assert!(
+                cur_scroll_down + 0.5 >= prev_scroll_down,
+                "Scroll jumped backward on Down step {step}: prev={prev_scroll_down}, cur={cur_scroll_down}"
+            );
+            prev_scroll_down = cur_scroll_down;
+        }
+
+        // 3. Press Up 18 times back to row 0 (originating headword!) and verify every selected row
+        //    stays 100% visible and scroll moves monotonically upward!
+        let mut prev_scroll_up = prev_scroll_down;
+        for step in (0..18usize).rev() {
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).lexicon.selected_idx, step);
+            let row_id = if step == 0 {
+                "lexicon-hero-header".to_string()
+            } else {
+                format!("lexicon-syn-{}", step - 1)
+            };
+            let row_b = window.find(SharedString::from(row_id.clone())).bounds();
+            assert!(
+                row_b.top() >= list_b.top() - px(1.0) && row_b.bottom() <= list_b.bottom() + px(1.0),
+                "Selected row {row_id} ({row_b:?}) must be fully visible inside lexicon list ({list_b:?}) on Up to {step}"
+            );
+            let cur_scroll_up = -f32::from(app_entity.read(cx).lexicon.scroll.offset().y);
+            assert!(
+                cur_scroll_up <= prev_scroll_up + 0.5,
+                "Scroll jumped downward on Up to {step}: prev={prev_scroll_up}, cur={cur_scroll_up}"
+            );
+            prev_scroll_up = cur_scroll_up;
+        }
+
+        // 4. Expand full definitions (Ctrl+E) -> Down MUST still navigate to synonym 0 (`lexicon-syn-0`) & keep visible!
+        window.press("ctrl-e", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.tab_full_def);
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 1);
+        let row_b = window.find("lexicon-syn-0").bounds();
+        assert!(
+            row_b.top() >= list_b.top() - px(1.0) && row_b.bottom() <= list_b.bottom() + px(1.0),
+            "Selected synonym must remain fully visible even when full definitions are expanded"
+        );
     })
     .unwrap();
 

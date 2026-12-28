@@ -2559,12 +2559,33 @@ impl JinraiApp {
             web_search_query = Some(prompt.clone());
         }
 
-        let addr_file = extract_dataspace_addresses(&prompt)
+        let explicit_addr = extract_dataspace_addresses(&prompt)
             .into_iter()
-            .find_map(|a| a.file)
-            .map(|f| self.resolve_workspace_rel_by_name(&f).unwrap_or(f));
-        let target_ws_doc = addr_file
-            .or_else(|| find_mentioned_workspace_file(&prompt, &self.workspace.files))
+            .find_map(|a| {
+                let raw_f = a.file.as_ref()?;
+                let resolved = self.resolve_workspace_rel_by_name(raw_f)?;
+                let target = if !a.segments.is_empty() {
+                    let mut canon = a.clone();
+                    canon.file = Some(resolved.clone());
+                    canon.format_canonical()
+                } else {
+                    resolved.clone()
+                };
+                Some((resolved, target))
+            });
+        let explicit_doc_ref: Option<(String, String)> = explicit_addr.or_else(|| {
+            find_mentioned_workspace_file(&prompt, &self.workspace.files)
+                .map(|rel| (rel.clone(), rel))
+        });
+
+        // Auto-focus Document panel on discussed workspace document (with 1-click / Alt+B return backlink).
+        // Safety guards: never interrupts active file/table edits, pending approval diffs, or Zen mode!
+        if let Some((ref mentioned_rel, ref mentioned_target)) = explicit_doc_ref {
+            self.focus_discussed_workspace_doc(mentioned_rel, mentioned_target, Some(window), cx);
+        }
+
+        let target_ws_doc = explicit_doc_ref
+            .map(|(rel, _)| rel)
             .or_else(|| self.workspace.active_doc.clone());
         let ws_write_armed = self.workspace.dir.is_some()
             && !auto_render_after_draw
@@ -3374,6 +3395,20 @@ impl JinraiApp {
                                         active_structured_ctx.as_deref(),
                                     );
                                 }
+                                // If the LLM reply discussed/cited a clear workspace document (and no
+                                // pending approval diff is open), switch Column 2 to show it with a
+                                // 1-click / Alt+B backlink to the previous doc!
+                                if app.workspace.pending_approvals.is_empty()
+                                    && let Some((llm_rel, llm_target)) =
+                                        app.detect_llm_discussed_workspace_target(&content)
+                                {
+                                    app.focus_discussed_workspace_doc(
+                                        &llm_rel,
+                                        &llm_target,
+                                        None,
+                                        cx,
+                                    );
+                                }
                             }
                             if let Some(repair) = validator_repair {
                                 app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
@@ -3632,6 +3667,187 @@ impl JinraiApp {
             }
         })
         .detach();
+    }
+
+    /// Switches Column 2 to display a discussed workspace document (and optional `file::node`
+    /// target), automatically opening the Document panel if closed and recording a 1-click /
+    /// `Alt+B` (`⌘⌥B`) backlink to the previous document. Never interrupts active edits,
+    /// pending approval diffs, or Zen mode.
+    pub(crate) fn focus_discussed_workspace_doc(
+        &mut self,
+        rel: &str,
+        target: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.dir.is_none()
+            || self.workspace.editing_file.is_some()
+            || self.doc.active_table_editor.is_some()
+            || !self.workspace.pending_approvals.is_empty()
+            || self.layout.zen_mode
+        {
+            return;
+        }
+        let prev_doc = self.workspace.active_doc.clone();
+        let switching = prev_doc.as_deref() != Some(rel);
+        let needs_open = !self.layout.doc_col_open;
+        if needs_open {
+            self.layout.doc_col_open = true;
+            self.persist_session_layout();
+        }
+        if switching || needs_open || target.contains("::") {
+            self.navigate_to_dataspace_address(target, false, window, cx);
+        }
+        if switching
+            && prev_doc.is_some()
+            && self.workspace.active_doc.as_deref() == Some(rel)
+        {
+            self.workspace.discussed_doc_return = prev_doc;
+        }
+        cx.notify();
+    }
+
+    /// `Alt+B` (`⌘⌥B` on macOS) or clicking the `[↩ prev_doc]` backlink chip to the left of the
+    /// breadcrumbs: returns Column 2 directly to the previous document.
+    pub(crate) fn return_to_previous_doc(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prev_rel) = self
+            .workspace
+            .discussed_doc_return
+            .as_ref()
+            .filter(|r| self.workspace.active_doc.as_deref() != Some(r.as_str()))
+            .cloned()
+        else {
+            return;
+        };
+        if self.workspace.editing_file.is_some()
+            || self.doc.active_table_editor.is_some()
+            || !self.workspace.pending_approvals.is_empty()
+        {
+            return;
+        }
+        self.workspace.discussed_doc_return = None;
+        if !self.layout.doc_col_open && !self.layout.zen_mode {
+            self.layout.doc_col_open = true;
+            self.persist_session_layout();
+        }
+        self.open_workspace_doc(&prev_rel, Some(window), cx);
+        cx.notify();
+    }
+
+    /// Inspects an assistant reply (outside fenced code blocks) for a clear discussed workspace
+    /// document or `file::node` reference so Column 2 follows when the LLM answers about a
+    /// different workspace file.
+    pub(crate) fn detect_llm_discussed_workspace_target(
+        &self,
+        reply: &str,
+    ) -> Option<(String, String)> {
+        if self.workspace.files.is_empty() || reply.trim().is_empty() {
+            return None;
+        }
+        // Strip fenced code blocks so illustrative snippets don't hijack document focus.
+        let mut prose = String::with_capacity(reply.len());
+        let mut in_fence: Option<(char, usize)> = None;
+        for line in reply.lines() {
+            let trimmed = line.trim_start();
+            if let Some((fch, flen)) = in_fence {
+                let run = trimmed.chars().take_while(|&c| c == fch).count();
+                if run >= flen && trimmed[run..].trim().is_empty() {
+                    in_fence = None;
+                }
+                continue;
+            }
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                let fch = trimmed.chars().next().unwrap();
+                let flen = trimmed.chars().take_while(|&c| c == fch).count();
+                if flen >= 3 {
+                    in_fence = Some((fch, flen));
+                    continue;
+                }
+            }
+            prose.push_str(line);
+            prose.push('\n');
+        }
+        if prose.trim().is_empty() {
+            return None;
+        }
+
+        // 1. Prefer explicit `file::node` canonical dataspace addresses in the reply.
+        let mut addr_hits: Vec<(String, String)> = Vec::new();
+        for a in extract_dataspace_addresses(&prose) {
+            let Some(raw_f) = a.file.as_ref() else {
+                continue;
+            };
+            let Some(resolved) = self.resolve_workspace_rel_by_name(raw_f) else {
+                continue;
+            };
+            let target = if !a.segments.is_empty() {
+                let mut canon = a.clone();
+                canon.file = Some(resolved.clone());
+                canon.format_canonical()
+            } else {
+                resolved.clone()
+            };
+            addr_hits.push((resolved, target));
+        }
+        if let Some((first_rel, first_target)) = addr_hits.first() {
+            let all_same_file = addr_hits.iter().all(|(r, _)| r == first_rel);
+            if all_same_file {
+                return Some((first_rel.clone(), first_target.clone()));
+            }
+        }
+
+        // 2. Count exact workspace filename mentions in prose; switch when one doc is clearly primary.
+        let prose_low = prose.to_ascii_lowercase();
+        let mut best: Option<(String, usize, usize)> = None; // (rel, count, first_pos)
+        let mut distinct_non_active = 0usize;
+        let mut total_distinct = 0usize;
+        for f in &self.workspace.files {
+            let rel_low = f.rel.to_ascii_lowercase();
+            let base_low = std::path::Path::new(&f.rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| rel_low.clone());
+            let mut count = prose_low.matches(&rel_low).count();
+            if base_low != rel_low && base_low.len() >= 3 {
+                count = count.max(prose_low.matches(&base_low).count());
+            }
+            if count > 0 {
+                total_distinct += 1;
+                if self.workspace.active_doc.as_deref() != Some(f.rel.as_str()) {
+                    distinct_non_active += 1;
+                }
+                let first_pos = prose_low
+                    .find(&rel_low)
+                    .or_else(|| prose_low.find(&base_low))
+                    .unwrap_or(usize::MAX);
+                let replace = match &best {
+                    None => true,
+                    Some((_, bc, bp)) => count > *bc || (count == *bc && first_pos < *bp),
+                };
+                if replace {
+                    best = Some((f.rel.clone(), count, first_pos));
+                }
+            }
+        }
+        if let Some((rel, count, _)) = best {
+            // Switch if it's the sole referenced doc, clearly dominant (count >= 2), or the only
+            // non-active doc cited while the panel is closed/empty.
+            if total_distinct == 1
+                || count >= 2
+                || (distinct_non_active == 1 && !self.layout.doc_col_open)
+            {
+                return Some((rel.clone(), rel));
+            }
+        }
+
+        // 3. Fallback: unique stem / humanized name mention in prose (e.g. "business plan budget")
+        find_mentioned_workspace_file(&prose, &self.workspace.files)
+            .map(|rel| (rel.clone(), rel))
     }
 
 }

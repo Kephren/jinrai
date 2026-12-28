@@ -361,12 +361,15 @@ impl JinraiApp {
                         self.doc.active_table_selected_col = Some(*col_idx);
                         self.doc.active_table_selected_row = None;
                         self.doc.active_table_selected_cell = None;
+                        self.doc.active_table_axis_is_col = true;
                         self.workspace.dataspace_depth = 2;
                         self.scroll_table_row_col_into_view(None, Some(*col_idx), false);
                     }
                     TableSnippetTarget::Row { row_idx, .. } => {
                         self.doc.active_table_selected_row = Some(*row_idx);
+                        self.doc.active_table_selected_col = None;
                         self.doc.active_table_selected_cell = None;
+                        self.doc.active_table_axis_is_col = false;
                         self.workspace.dataspace_depth = 2;
                         self.scroll_table_row_col_into_view(Some(*row_idx), None, true);
                     }
@@ -409,10 +412,15 @@ impl JinraiApp {
                 cx.notify();
                 return true;
             }
-            self.status_text = SharedString::from(format!(
-                "No sheet, cell, row, or column matching '{q}' in {}",
-                wb.rel_path
-            ));
+            let msg = zero_based_axis_hint(q)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!(
+                        "No sheet, cell, row, or column matching '{q}' in {} (try row[1], col[1], col[A], or col[<header>])",
+                        wb.rel_path
+                    )
+                });
+            self.status_text = SharedString::from(msg);
             cx.notify();
             return false;
         }
@@ -480,9 +488,14 @@ impl JinraiApp {
                 self.select_md_section(Some(sec.index), None, cx);
                 return true;
             }
-            self.status_text = SharedString::from(format!(
-                "No Markdown section matching '{q}' in {rel} (use `/path all` to show full doc)"
-            ));
+            let msg = zero_based_axis_hint(q)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!(
+                        "No Markdown section matching '{q}' in {rel} (use section[1], section[<slug>], or `/path all`)"
+                    )
+                });
+            self.status_text = SharedString::from(msg);
             cx.notify();
             return false;
         }
@@ -1659,11 +1672,12 @@ impl JinraiApp {
                 let sh_ident = format_dataspace_ident(&sh.name);
                 let has_header = sh.has_header;
                 if self.workspace.dataspace_depth == 2 {
-                    // Column mode: if a column header was selected (no row), step columns cleanly!
-                    if self.doc.active_table_selected_col.is_some()
-                        && self.doc.active_table_selected_row.is_none()
-                        && cols > 0
-                    {
+                    // Column axis: step columns cleanly (col[1] <-> col[2] ...)
+                    let is_col_mode = (self.doc.active_table_axis_is_col
+                        && self.doc.active_table_selected_row.is_none())
+                        || (self.doc.active_table_selected_col.is_some()
+                            && self.doc.active_table_selected_row.is_none());
+                    if is_col_mode && cols > 0 {
                         let cur_c = self.doc.active_table_selected_col.unwrap_or(0) as i32;
                         let next_c = (cur_c + delta).clamp(0, cols as i32 - 1) as usize;
                         let col_key = sh
@@ -1671,6 +1685,7 @@ impl JinraiApp {
                             .get(next_c)
                             .map(|c| c.key.clone())
                             .unwrap_or_else(|| excel_col_letter(next_c));
+                        self.doc.active_table_axis_is_col = true;
                         self.doc.active_table_selected_col = Some(next_c);
                         self.doc.active_table_selected_row = None;
                         self.doc.active_table_selected_cell = None;
@@ -1681,10 +1696,11 @@ impl JinraiApp {
                         cx.notify();
                         return;
                     }
-                    // Row mode: step rows without accidentally reviving stale col/cell selections!
+                    // Row axis: step rows cleanly (row[1] <-> row[2] ...)
                     if rows > 0 {
                         let cur = self.doc.active_table_selected_row.unwrap_or(0) as i32;
                         let next = (cur + delta).clamp(0, rows as i32 - 1) as usize;
+                        self.doc.active_table_axis_is_col = false;
                         self.doc.active_table_selected_row = Some(next);
                         self.doc.active_table_selected_col = None;
                         self.doc.active_table_selected_cell = None;
@@ -1697,15 +1713,57 @@ impl JinraiApp {
                         return;
                     }
                 }
-                if self.workspace.dataspace_depth >= 3 && cols > 0 {
-                    let r = self.doc.active_table_selected_row.unwrap_or(0).min(rows.saturating_sub(1));
-                    let cur_c = self.doc.active_table_selected_col.unwrap_or(0) as i32;
+                if self.workspace.dataspace_depth >= 3 && cols > 0 && rows > 0 {
+                    if self.doc.active_table_axis_is_col {
+                        // Symmetric Column-anchored Depth 3: Alt+←/→ steps cells DOWN/UP the active column!
+                        let c = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(_, cc)| cc)
+                            .or(self.doc.active_table_selected_col)
+                            .unwrap_or(0)
+                            .min(cols.saturating_sub(1));
+                        let cur_r = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(rr, _)| rr)
+                            .or(self.doc.active_table_selected_row)
+                            .unwrap_or(0) as i32;
+                        let next_r = (cur_r + delta).clamp(0, rows as i32 - 1) as usize;
+                        self.doc.active_table_selected_row = Some(next_r);
+                        self.doc.active_table_selected_col = Some(c);
+                        self.doc.active_table_selected_cell = Some((next_r, c));
+                        self.scroll_table_row_col_into_view(Some(next_r), Some(c), false);
+                        let coord = format!(
+                            "{}{}",
+                            excel_col_letter(c),
+                            if has_header { next_r + 2 } else { next_r + 1 }
+                        );
+                        self.status_text = SharedString::from(format!(
+                            "{rel}::{sh_ident}.cell[{coord}]"
+                        ));
+                        cx.notify();
+                        return;
+                    }
+                    // Row-anchored Depth 3: Alt+←/→ steps cells ACROSS the active row!
+                    let r = self
+                        .doc
+                        .active_table_selected_cell
+                        .map(|(rr, _)| rr)
+                        .or(self.doc.active_table_selected_row)
+                        .unwrap_or(0)
+                        .min(rows.saturating_sub(1));
+                    let cur_c = self
+                        .doc
+                        .active_table_selected_cell
+                        .map(|(_, cc)| cc)
+                        .or(self.doc.active_table_selected_col)
+                        .unwrap_or(0) as i32;
                     let next_c = (cur_c + delta).clamp(0, cols as i32 - 1) as usize;
-                    let row_opt = (rows > 0).then_some(r);
-                    self.doc.active_table_selected_row = row_opt;
+                    self.doc.active_table_selected_row = Some(r);
                     self.doc.active_table_selected_col = Some(next_c);
-                    self.doc.active_table_selected_cell = row_opt.map(|rr| (rr, next_c));
-                    self.scroll_table_row_col_into_view(row_opt, Some(next_c), false);
+                    self.doc.active_table_selected_cell = Some((r, next_c));
+                    self.scroll_table_row_col_into_view(Some(r), Some(next_c), false);
                     let coord = format!(
                         "{}{}",
                         excel_col_letter(next_c),
@@ -1891,14 +1949,21 @@ impl JinraiApp {
             return;
         }
 
-        // Tables: File(0) <-> Sheet(1) <-> Row(2) <-> Cell(3)
+        // Tables: File(0) <-> Sheet(1) <-> Row|Col(2) <-> Cell(3)
         if let Some(wb) = self.doc.active_table.as_ref() {
             let rel = wb.rel_path.clone();
             let num_sheets = wb.sheets.len();
-            let sh_name = wb
-                .active_sheet(self.doc.active_table_sheet)
-                .map(|s| s.name.clone())
+            let sh = wb.active_sheet(self.doc.active_table_sheet);
+            let sh_name = sh.map(|s| s.name.clone()).unwrap_or_default();
+            let col_keys: Vec<String> = sh
+                .map(|s| s.columns.iter().map(|col| col.key.clone()).collect())
                 .unwrap_or_default();
+            let col_key_at = |c: usize| -> String {
+                col_keys
+                    .get(c)
+                    .cloned()
+                    .unwrap_or_else(|| excel_col_letter(c))
+            };
             if ascend {
                 let next_d = if self.workspace.dataspace_depth == 2 && num_sheets <= 1 {
                     0
@@ -1907,22 +1972,33 @@ impl JinraiApp {
                 };
                 self.workspace.dataspace_depth = next_d;
                 if next_d <= 1 {
-                    // Ascending to Sheet (1) or File (0) clears row/col/cell sub-selections so
-                    // breadcrumbs and Alt+←/→ stay 100% synchronized with the active level.
                     self.doc.active_table_selected_cell = None;
                     self.doc.active_table_selected_row = None;
                     self.doc.active_table_selected_col = None;
                 } else if next_d == 2 {
-                    // Ascending from Cell (3) -> Row (2) clears cell & column focus, keeping the row.
-                    let kept_row = self
-                        .doc
-                        .active_table_selected_cell
-                        .map(|(r, _)| r)
-                        .or(self.doc.active_table_selected_row)
-                        .or(Some(0));
-                    self.doc.active_table_selected_cell = None;
-                    self.doc.active_table_selected_col = None;
-                    self.doc.active_table_selected_row = kept_row;
+                    if self.doc.active_table_axis_is_col {
+                        // Symmetric Column-anchored ascend: Cell(3) -> Col(2) keeps the active column!
+                        let kept_col = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(_, c)| c)
+                            .or(self.doc.active_table_selected_col)
+                            .or(Some(0));
+                        self.doc.active_table_selected_cell = None;
+                        self.doc.active_table_selected_row = None;
+                        self.doc.active_table_selected_col = kept_col;
+                    } else {
+                        // Row-anchored ascend: Cell(3) -> Row(2) keeps the active row!
+                        let kept_row = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(r, _)| r)
+                            .or(self.doc.active_table_selected_row)
+                            .or(Some(0));
+                        self.doc.active_table_selected_cell = None;
+                        self.doc.active_table_selected_col = None;
+                        self.doc.active_table_selected_row = kept_row;
+                    }
                 }
                 if next_d == 0 {
                     self.status_text = SharedString::from(sc_hint(format!(
@@ -1932,6 +2008,12 @@ impl JinraiApp {
                     self.status_text = SharedString::from(sc_hint(format!(
                         "Depth 1 (Sheets): {rel}::{} — Alt+←/→ cycles worksheets",
                         format_dataspace_ident(&sh_name)
+                    )));
+                } else if self.doc.active_table_axis_is_col {
+                    let ck = col_key_at(self.doc.active_table_selected_col.unwrap_or(0));
+                    self.status_text = SharedString::from(sc_hint(format!(
+                        "Depth 2 (Columns): {rel}::{}.col[{ck}] — Alt+←/→ cycles columns",
+                        format_dataspace_ident(&sh_name),
                     )));
                 } else {
                     self.status_text = SharedString::from(sc_hint(format!(
@@ -1956,7 +2038,11 @@ impl JinraiApp {
                     if self.doc.active_table_selected_row.is_none()
                         && self.doc.active_table_selected_col.is_none()
                     {
-                        self.doc.active_table_selected_row = Some(0);
+                        if self.doc.active_table_axis_is_col {
+                            self.doc.active_table_selected_col = Some(0);
+                        } else {
+                            self.doc.active_table_selected_row = Some(0);
+                        }
                     }
                 } else if next_d >= 3 {
                     let r = self.doc.active_table_selected_row.unwrap_or(0);
@@ -1974,7 +2060,16 @@ impl JinraiApp {
                 }
                 self.status_text = SharedString::from(match next_d {
                     1 => format!("Depth 1 (Sheets): {rel}::{}", format_dataspace_ident(&sh_name)),
-                    2 => format!("Depth 2 (Rows): {rel}::{}.row[{}]", format_dataspace_ident(&sh_name), self.doc.active_table_selected_row.unwrap_or(0) + 1),
+                    2 if self.doc.active_table_axis_is_col => format!(
+                        "Depth 2 (Columns): {rel}::{}.col[{}]",
+                        format_dataspace_ident(&sh_name),
+                        col_key_at(self.doc.active_table_selected_col.unwrap_or(0))
+                    ),
+                    2 => format!(
+                        "Depth 2 (Rows): {rel}::{}.row[{}]",
+                        format_dataspace_ident(&sh_name),
+                        self.doc.active_table_selected_row.unwrap_or(0) + 1
+                    ),
                     _ => format!("Depth 3 (Cells): {rel}::{}", format_dataspace_ident(&sh_name)),
                 });
             }
@@ -3035,6 +3130,23 @@ impl JinraiApp {
         }
     }
 
+}
+
+/// Returns a clear 1-based indexing hint if a query targets a 0-based table/doc axis
+/// (`col[0]`, `row[0]`, `section[0]`, `page[0]`, `slide[0]`).
+pub(crate) fn zero_based_axis_hint(raw: &str) -> Option<&'static str> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.contains("col[0]") || low.ends_with("col 0") || low == "col 0" || low.contains("column 0") {
+        Some("Columns are 1-based — use col[1], col[A], or col[<header>]")
+    } else if low.contains("row[0]") || low.ends_with("row 0") || low == "row 0" {
+        Some("Rows are 1-based — use row[1] for the first data row")
+    } else if low.contains("section[0]") || low == "#0" {
+        Some("Sections are 1-based — use section[1] or section[<slug>]")
+    } else if low.contains("page[0]") || low.contains("slide[0]") {
+        Some("Pages and slides are 1-based — use page[1] or slide[1]")
+    } else {
+        None
+    }
 }
 
 /// Computes the enclosing heading ancestor chain `[root_idx, ..., active_idx]` from heading levels.

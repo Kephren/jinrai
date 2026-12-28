@@ -431,6 +431,53 @@ pub fn find_mentioned_workspace_file(
             }
         }
     }
+    // Tier 3: Unambiguous file stem / humanized name match at word boundaries
+    // (e.g. "business plan budget" or "assumptions" -> `business_plan_budget.xlsx` / `assumptions.yaml`).
+    // Only matches when length >= 4 and strictly 1 workspace file shares that stem so generic words never collide.
+    let mut stem_candidates: Vec<(String, String)> = Vec::new();
+    let mut stem_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for entry in &by_len {
+        if let Some(stem) = Path::new(&entry.rel).file_stem().and_then(|s| s.to_str()) {
+            let raw_low = stem.to_lowercase();
+            let human_low: String = raw_low
+                .chars()
+                .map(|c| if c == '_' || c == '-' { ' ' } else { c })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if raw_low.len() >= 4 {
+                *stem_counts.entry(raw_low.clone()).or_insert(0) += 1;
+                stem_candidates.push((raw_low.clone(), entry.rel.clone()));
+            }
+            if human_low.len() >= 4 && human_low != raw_low {
+                *stem_counts.entry(human_low.clone()).or_insert(0) += 1;
+                stem_candidates.push((human_low, entry.rel.clone()));
+            }
+        }
+    }
+    stem_candidates.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    let is_word_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let p_bytes = prompt_low.as_bytes();
+    for (needle, rel) in stem_candidates {
+        if stem_counts.get(&needle).copied().unwrap_or(0) != 1 {
+            continue;
+        }
+        let mut search_from = 0usize;
+        while let Some(pos) = prompt_low[search_from..].find(&needle) {
+            let start = search_from + pos;
+            let end = start + needle.len();
+            let left_ok = start == 0 || !is_word_char(p_bytes[start - 1]);
+            let right_ok = end == p_bytes.len() || !is_word_char(p_bytes[end]);
+            if left_ok && right_ok {
+                return Some(rel);
+            }
+            search_from = start + 1;
+            while search_from < prompt_low.len() && !prompt_low.is_char_boundary(search_from) {
+                search_from += 1;
+            }
+        }
+    }
     None
 }
 
@@ -2140,6 +2187,51 @@ mod tests {
                 Some("notes.md"),
             ),
             None
+        );
+    }
+
+    #[test]
+    fn find_mentioned_workspace_file_resolves_exact_and_unambiguous_stems() {
+        let ws_files = vec![
+            WorkspaceFileEntry {
+                rel: "business_plan_budget.xlsx".into(),
+                size_bytes: 512,
+                est_tokens: 128,
+            },
+            WorkspaceFileEntry {
+                rel: "assumptions.yaml".into(),
+                size_bytes: 256,
+                est_tokens: 64,
+            },
+            WorkspaceFileEntry {
+                rel: "notes.md".into(),
+                size_bytes: 120,
+                est_tokens: 30,
+            },
+            WorkspaceFileEntry {
+                rel: "notes.txt".into(),
+                size_bytes: 120,
+                est_tokens: 30,
+            },
+        ];
+
+        assert_eq!(
+            find_mentioned_workspace_file("Let's review the business plan budget for Q2", &ws_files),
+            Some("business_plan_budget.xlsx".to_string())
+        );
+        assert_eq!(
+            find_mentioned_workspace_file("What do our assumptions say about margin?", &ws_files),
+            Some("assumptions.yaml".to_string())
+        );
+        // Ambiguous stem (`notes.md` vs `notes.txt`) must NOT guess randomly
+        assert_eq!(
+            find_mentioned_workspace_file("Check the notes from yesterday", &ws_files),
+            None
+        );
+        // Exact filename still resolves even when stems collide
+        assert_eq!(
+            find_mentioned_workspace_file("Open notes.md please", &ws_files),
+            Some("notes.md".to_string())
         );
     }
 }
