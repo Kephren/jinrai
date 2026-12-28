@@ -501,6 +501,7 @@ impl JinraiApp {
                                         );
                                     } else if ev.click_count >= 2 && can_yank_table {
                                         this.doc.active_table_selected_row = Some(data_row_idx);
+                                        this.doc.active_table_selected_col = None;
                                         this.doc.active_table_selected_cell = None;
                                         this.workspace.dataspace_depth = 2;
                                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -509,8 +510,10 @@ impl JinraiApp {
                                             && this.doc.active_table_selected_cell.is_none()
                                         {
                                             this.doc.active_table_selected_row = None;
+                                            this.doc.active_table_selected_col = None;
                                         } else {
                                             this.doc.active_table_selected_row = Some(data_row_idx);
+                                            this.doc.active_table_selected_col = None;
                                             this.doc.active_table_selected_cell = None;
                                             this.workspace.dataspace_depth = 2;
                                         }
@@ -555,14 +558,29 @@ impl JinraiApp {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                this.doc.active_table_selected_row = Some(data_row_idx);
-                                this.doc.active_table_selected_col = Some(ci);
-                                this.doc.active_table_selected_cell = Some((data_row_idx, ci));
-                                this.workspace.dataspace_depth = 3;
+                                let same_spot_dbl = ev.click_count >= 2
+                                    && this.doc.last_doc_click_pos.is_some_and(|(p, t)| {
+                                        t.elapsed().as_millis() <= 600
+                                            && (f32::from(p.x - ev.position.x)).abs() <= 6.0
+                                            && (f32::from(p.y - ev.position.y)).abs() <= 6.0
+                                    });
+                                let (eff_row, eff_col) = if ev.click_count == 1 || !same_spot_dbl {
+                                    this.doc.last_doc_click_pos =
+                                        Some((ev.position, std::time::Instant::now()));
+                                    this.doc.active_table_selected_row = Some(data_row_idx);
+                                    this.doc.active_table_selected_col = Some(ci);
+                                    this.doc.active_table_selected_cell = Some((data_row_idx, ci));
+                                    this.workspace.dataspace_depth = 3;
+                                    (data_row_idx, ci)
+                                } else {
+                                    this.doc
+                                        .active_table_selected_cell
+                                        .unwrap_or((data_row_idx, ci))
+                                };
                                 if editor_on_this_sheet {
                                     this.table_editor_select_cell(
-                                        Some(data_row_idx),
-                                        ci,
+                                        Some(eff_row),
+                                        eff_col,
                                         ev.click_count >= 2,
                                         Some(window),
                                         cx,
@@ -1713,7 +1731,17 @@ impl JinraiApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            this.jump_to_structured_line(line_no, cx);
+                            let same_spot_dbl = ev.click_count >= 2
+                                && this.doc.last_doc_click_pos.is_some_and(|(p, t)| {
+                                    t.elapsed().as_millis() <= 600
+                                        && (f32::from(p.x - ev.position.x)).abs() <= 6.0
+                                        && (f32::from(p.y - ev.position.y)).abs() <= 6.0
+                                });
+                            if ev.click_count == 1 || !same_spot_dbl {
+                                this.doc.last_doc_click_pos =
+                                    Some((ev.position, std::time::Instant::now()));
+                                this.jump_to_structured_line(line_no, cx);
+                            }
                             if ev.click_count >= 2 && this.workspace.pending_approvals.is_empty() {
                                 this.start_edit_ws_snippet_in_prompt(None, window, cx);
                             }

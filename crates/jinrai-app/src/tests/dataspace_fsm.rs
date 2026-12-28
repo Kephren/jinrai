@@ -77,11 +77,11 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
             assert_eq!(app.current_document_view_state(), DocumentViewState::Preview);
         }
 
-        // Alt+Right steps sections inside notes.md; Alt+. inserts section path at cursor without disturbing existing text!
+        // Alt+Right selects top-level # Strategy; Alt+Down descends to ## Risks; Alt+Right steps sibling ## Goals!
         window.press("alt-right", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0));
-        window.press("alt-right", cx);
+        window.press("alt-down", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1));
         app_entity.update(cx, |app, cx| {
@@ -104,6 +104,11 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Compare notes.md::section[risks]"
         );
+        // Alt+Up ascends ## Risks -> # Strategy (drops tail level), then Alt+Up ascends # Strategy -> Depth 0 (Files)
+        window.press("alt-up", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0));
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 1);
         window.press("alt-up", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
@@ -652,6 +657,441 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
             }
         })
         .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-alt-arrow-nav-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // Multi-sheet XLSX
+    let mut wb = jinrai_core::load_delimited_str(
+        "budget.xlsx",
+        "Item,Revenue,Cost\nAlpha,100,40\nBeta,200,80\n",
+        TableFileKind::Xlsx,
+        None,
+    )
+    .unwrap();
+    wb.sheets[0].name = "Q1".to_string();
+    let mut q2_wb = jinrai_core::load_delimited_str(
+        "budget.xlsx",
+        "Item,Revenue\nGamma,300\n",
+        TableFileKind::Xlsx,
+        None,
+    )
+    .unwrap();
+    q2_wb.sheets[0].name = "Q2".to_string();
+    wb.sheets.push(q2_wb.sheets.remove(0));
+    wb.delimited = None;
+    write_workbook_file_with_backup(&ws_dir, "budget.xlsx", &wb, false).unwrap();
+
+    // Nested YAML
+    std::fs::write(
+        ws_dir.join("assumptions.yaml"),
+        "title: Launch\nchannels:\n  - name: DTC\n    share_pct: 60\n    margin: 42\nother:\n  flag: true\n",
+    )
+    .unwrap();
+
+    // Hierarchical Markdown
+    std::fs::write(
+        ws_dir.join("guide.md"),
+        "# Plan\nIntro.\n\n## Summary\nDetails.\n\n### Milestones\nLaunch Q1.\n\n## Risks\nWatch out.\n",
+    )
+    .unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1400.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    let nav_left = if cfg!(target_os = "macos") { "cmd-alt-left" } else { "alt-left" };
+    let nav_right = if cfg!(target_os = "macos") { "cmd-alt-right" } else { "alt-right" };
+    let nav_up = if cfg!(target_os = "macos") { "cmd-alt-up" } else { "alt-up" };
+    let nav_down = if cfg!(target_os = "macos") { "cmd-alt-down" } else { "alt-down" };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.open_workspace_doc("budget.xlsx", Some(window), cx);
+            // Explicitly focus Prompt Editor with text to prove Editor/Input never steals Alt+Arrows!
+            app.set_prompt_text_at("hello world".to_string(), 5, true, window, cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Multi-sheet XLSX: Depth 1 (Sheets) -> Depth 2 (Rows) -> Depth 3 (Cells) -> Ascend back to Depth 0 (Files)
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 1);
+        assert_eq!(app_entity.read(cx).doc.active_table_sheet, 0);
+        window.press(nav_right, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_table_sheet, 1);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).cursor(),
+            5,
+            "Alt+Right must drive Dataspace without moving Prompt cursor"
+        );
+        window.press(nav_left, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_table_sheet, 0);
+
+        // Descend Sheet (1) -> Row (2), step Row 1 -> Row 2 (stays Row, no stale cell!)
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 2);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(0));
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_cell, None);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("row[1]")
+        );
+        window.press(nav_right, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(1));
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_cell, None);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("row[2]")
+        );
+
+        // Descend Row (2) -> Cell (3), step A3 -> B3
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 3);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_cell, Some((1, 0)));
+        window.press(nav_right, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_cell, Some((1, 1)));
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("cell[B3]")
+        );
+
+        // Ascend Cell (3) -> Row (2): MUST clear cell & show row[2]!
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 2);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_cell, None);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("row[2]")
+        );
+
+        // Ascend Row (2) -> Sheet (1): MUST clear row & hide leaf pill!
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 1);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, None);
+        assert!(window.try_find("jinrai-doc-subfocus-chip").is_none());
+
+        // Column header click -> Alt+Right steps columns cleanly (col[item] -> col[revenue])!
+        window.click("table-col-hdr-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("col[item]")
+        );
+        window.press(nav_right, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("col[revenue]")
+        );
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, None);
+
+        // Ascend Col (2) -> Sheet (1) -> File (0) -> Alt+Right cycles ALL files while STAYING at Depth 0!
+        window.press(nav_up, cx);
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+        let mut visited_at_depth_zero: Vec<String> = Vec::new();
+        for _ in 0..4 {
+            window.press(nav_right, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).workspace.dataspace_depth,
+                0,
+                "Depth 0 (Files) MUST stay sticky at Depth 0 across every file type!"
+            );
+            assert!(
+                window.try_find("jinrai-doc-subfocus-chip").is_none(),
+                "Depth 0 file cycling must never jump down to a leaf/section/page!"
+            );
+            visited_at_depth_zero.push(
+                app_entity
+                    .read(cx)
+                    .workspace
+                    .active_doc
+                    .clone()
+                    .unwrap_or_default(),
+            );
+        }
+        assert!(visited_at_depth_zero.contains(&"assumptions.yaml".to_string()));
+        assert!(visited_at_depth_zero.contains(&"guide.md".to_string()));
+        assert!(visited_at_depth_zero.contains(&"budget.xlsx".to_string()));
+
+        // 2. Nested YAML: verify EVERY level renders its OWN independent scoped sibling dropdown
+        //    (`assumptions.yaml ▾ :: channels ▾ [0] ▾ . [name | ▾]`) — NEVER a flat rolled-up bread pile!
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dataspace_depth = 1;
+            app.open_workspace_doc("assumptions.yaml", Some(window), cx);
+        });
+        window.render_frame(cx);
+        window.click("structured-line-3", cx); // `- name: DTC`
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("name")
+        );
+        // Ancestor levels 0 (`channels`) and 1 (`[0]`) plus active tail (`name`) each have their own dropdown!
+        assert!(window.find("structured-crumb-0").visible());
+        assert!(window.find("structured-crumb-1").visible());
+        assert!(window.find("structured-path-select").visible());
+
+        // Clicking level 0 (`channels`) shows ONLY top-level keys (NOT `name` or `share_pct`)!
+        window.click("structured-crumb-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::StructuredLevel(0))
+        );
+        {
+            let items = &app_entity.read(cx).overlays.picker_all_items;
+            assert!(
+                items.iter().any(|s| s.starts_with("channels")),
+                "level 0 picker must include top-level 'channels': {items:?}"
+            );
+            assert!(
+                !items.iter().any(|s| s.contains("share_pct") || s.contains("name")),
+                "level 0 picker must NOT roll up deep children into a flat bread pile: {items:?}"
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Clicking tail level (`name`) shows ONLY siblings inside `channels[0]` (`name`, `share_pct`)!
+        window.click("structured-path-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::StructuredLevel(2))
+        );
+        {
+            let items = &app_entity.read(cx).overlays.picker_all_items;
+            assert!(items.iter().any(|s| s.starts_with("name")));
+            assert!(items.iter().any(|s| s.starts_with("share_pct")));
+            assert!(
+                !items.iter().any(|s| s.starts_with("channels")),
+                "tail level picker must ONLY list siblings of `name`, NOT ancestors: {items:?}"
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Alt+Right steps sibling `share_pct` inside `channels[0]`
+        window.press(nav_right, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("share_pct")
+        );
+
+        // Alt+Up drops tail level one crumb at a time: `share_pct` -> `[0]` -> `channels` -> Depth 0 (Files)!
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("structured-crumb-1").is_none(),
+            "ascending from level 2 to level 1 must drop level 2 off the tail"
+        );
+        assert!(window.find("structured-crumb-0").visible());
+        assert!(window.find("structured-path-select").visible());
+
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("structured-crumb-0").is_none(),
+            "ascending from level 1 to level 0 must drop level 1 off the tail"
+        );
+        assert!(window.find("structured-path-select").visible());
+
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+        assert!(app_entity.read(cx).doc.active_structured_node.is_none());
+        assert!(
+            window.try_find("structured-path-select").is_none(),
+            "ascending to Depth 0 must drop ALL structural crumbs off the tail"
+        );
+
+        // 3. Markdown: Alt+Down reveals H1 -> H2 -> H3 crumbs; each heading level has its OWN scoped dropdown;
+        //    Alt+Up drops each level off the tail cleanly back to Depth 0!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("guide.md", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+        assert!(window.try_find("md-section-select").is_none());
+
+        // Alt+Down reveals Level 0 (# Plan)
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0)); // # Plan
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("section[plan]")
+        );
+        assert!(window.try_find("md-crumb-0").is_none());
+        assert!(window.find("md-section-select").visible());
+
+        // Alt+Down reveals Level 1 (## Summary) with `Plan ▾` as its own level-0 crumb!
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1)); // ## Summary
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("section[summary]")
+        );
+        assert!(window.find("md-crumb-0").visible());
+        assert!(window.find("md-section-select").visible());
+
+        // Alt+Down reveals Level 2 (### Milestones) with `Plan ▾ . Summary ▾ . [section[milestones] | ▾]`!
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(2)); // ### Milestones
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("section[milestones]")
+        );
+        assert!(window.find("md-crumb-0").visible());
+        assert!(window.find("md-crumb-1").visible());
+        assert!(window.find("md-section-select").visible());
+
+        // Clicking `md-crumb-1` (## Summary) opens ONLY H2 siblings under # Plan (NOT H1 or H3)!
+        window.click("md-crumb-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::MarkdownLevel(1))
+        );
+        {
+            let items = &app_entity.read(cx).overlays.picker_all_items;
+            assert!(items.iter().any(|s| s.contains("Summary")));
+            assert!(
+                !items.iter().any(|s| s.contains("Plan") || s.contains("Milestones")),
+                "H2 level picker must contain ONLY H2 children of # Plan: {items:?}"
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Alt+Up drops ### Milestones -> ## Summary -> # Plan -> Depth 0!
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1));
+        assert!(window.try_find("md-crumb-1").is_none());
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0));
+        assert!(window.try_find("md-crumb-0").is_none());
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, None);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+        assert!(window.try_find("md-section-select").is_none());
+
+        // 4. Multi-sheet Excel: verify Sheet, Row, and Cell EACH have their own independent dropdowns!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("budget.xlsx", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+        assert!(window.try_find("table-sheet-select").is_none());
+        window.press(nav_down, cx); // Depth 1: Sheet
+        window.render_frame(cx);
+        assert!(window.find("table-sheet-select").visible());
+        assert!(window.try_find("table-row-select").is_none());
+        window.press(nav_down, cx); // Depth 2: Row
+        window.render_frame(cx);
+        assert!(window.find("table-sheet-select").visible());
+        assert!(window.find("table-row-select").visible());
+        assert!(window.try_find("table-cell-select").is_none());
+        window.press(nav_down, cx); // Depth 3: Cell
+        window.render_frame(cx);
+        assert!(window.find("table-sheet-select").visible());
+        assert!(window.find("table-row-select").visible());
+        assert!(window.find("table-cell-select").visible());
+        // Click `table-row-select` -> opens TableRow picker listing rows ONLY!
+        window.click("table-row-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::TableRow)
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .overlays
+                .picker_all_items
+                .iter()
+                .all(|s| s.starts_with("row["))
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        // Click `table-cell-select` -> opens TableCell picker listing cells on active row ONLY!
+        window.click("table-cell-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::TableCell)
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .overlays
+                .picker_all_items
+                .iter()
+                .all(|s| s.starts_with("cell["))
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        // Alt+Up 3x drops Cell -> Row -> Sheet -> File cleanly!
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("table-cell-select").is_none());
+        assert!(window.find("table-row-select").visible());
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("table-row-select").is_none());
+        assert!(window.find("table-sheet-select").visible());
+        window.press(nav_up, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("table-sheet-select").is_none());
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+    })
+    .unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

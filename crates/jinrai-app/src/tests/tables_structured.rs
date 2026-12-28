@@ -387,16 +387,47 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
             assert!(doc.find_node_by_target("pricing.tiers[1]").is_some());
         }
 
-        // Open Dataspace Breadcrumb picker (`model.json / pricing.tiers[1]`) and select pricing.tiers[1]
+        // Open Level-0 Dataspace Breadcrumb picker, pick top-level `pricing`, then descend
+        // `pricing` -> `tiers` -> `tiers[0]` and switch to sibling `tiers[1]` via its scoped level-2 dropdown!
         window.click("structured-path-select", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::StructuredPath)
+            Some(PickerKind::StructuredLevel(0))
         );
         app_entity.update(cx, |app, cx| {
             app.overlays.picker_search_input.update(cx, |inp, cx| {
-                inp.set_value("pricing.tiers[1]", window, cx);
+                inp.set_value("pricing", window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let nav_down = if cfg!(target_os = "macos") {
+            "cmd-alt-down"
+        } else {
+            "alt-down"
+        };
+        let nav_right = if cfg!(target_os = "macos") {
+            "cmd-alt-right"
+        } else {
+            "alt-right"
+        };
+        // Descend `pricing` -> `pricing.currency`, step sibling -> `pricing.tiers`, descend -> `pricing.tiers[0]`
+        window.press(nav_down, cx);
+        window.press(nav_right, cx);
+        window.press(nav_down, cx);
+        window.render_frame(cx);
+        // Active tail dropdown at level 2 contains ONLY siblings `[0]` and `[1]`!
+        window.click("structured-path-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::StructuredLevel(2))
+        );
+        app_entity.update(cx, |app, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("[1]", window, cx);
             });
             app.recompute_picker_matches(cx);
         });
@@ -3538,7 +3569,7 @@ fn e2e_all_formats_breadcrumb_leaf_click_double_click_yank_and_commit(cx: &mut T
         window.render_frame(cx);
         window.click("doc-tbl-c-0-1", cx);
         window.render_frame(cx);
-        assert_leaf_pill_inserts(&app_entity, window, cx, "B2", "budget.xlsx::Projections.cell[B2]");
+        assert_leaf_pill_inserts(&app_entity, window, cx, "cell[B2]", "budget.xlsx::Projections.cell[B2]");
         window.double_click("doc-tbl-c-0-1", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
@@ -3563,7 +3594,7 @@ fn e2e_all_formats_breadcrumb_leaf_click_double_click_yank_and_commit(cx: &mut T
         window.render_frame(cx);
         window.click("doc-tbl-c-0-1", cx);
         window.render_frame(cx);
-        assert_leaf_pill_inserts(&app_entity, window, cx, "B2", "sales.csv::cell[B2]");
+        assert_leaf_pill_inserts(&app_entity, window, cx, "cell[B2]", "sales.csv::cell[B2]");
         window.double_click("doc-tbl-c-0-1", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
@@ -3694,7 +3725,7 @@ fn e2e_all_formats_breadcrumb_leaf_click_double_click_yank_and_commit(cx: &mut T
             app.select_md_section(Some(1), Some(window), cx);
         });
         window.render_frame(cx);
-        assert_leaf_pill_inserts(&app_entity, window, cx, "#summary", "guide.md::section[summary]");
+        assert_leaf_pill_inserts(&app_entity, window, cx, "section[summary]", "guide.md::section[summary]");
         app_entity.update(cx, |app, cx| {
             app.start_edit_ws_snippet_in_prompt(None, window, cx);
             app.prompt.input.update(cx, |ed, cx| {

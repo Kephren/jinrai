@@ -38,7 +38,7 @@ impl JinraiApp {
         self.workspace.active_doc = Some(norm_rel.clone());
         self.doc.title = SharedString::from(norm_rel.clone());
         self.doc.active_table_error = None;
-        if self.workspace.dataspace_depth == 0 {
+        if !same_doc && self.workspace.dataspace_depth > 1 {
             self.workspace.dataspace_depth = 1;
         }
         if open_column && !self.layout.zen_mode {

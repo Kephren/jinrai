@@ -670,7 +670,9 @@ impl JinraiApp {
                 }
                 self.workspace.active_doc = Some(norm_rel.clone());
                 self.doc.title = SharedString::from(norm_rel.clone());
-                if self.workspace.dataspace_depth == 0 {
+                // Strictly preserve Depth 0 (Files) when cycling across documents; only clamp
+                // deeper stale depths (>1) back to Depth 1 when switching files at Depth 1+.
+                if switching_doc && self.workspace.dataspace_depth > 1 {
                     self.workspace.dataspace_depth = 1;
                 }
                 self.refresh_active_structured_from_doc(&norm_rel, &content);
@@ -736,7 +738,22 @@ impl JinraiApp {
             .unwrap_or(0);
         let next = ((cur + delta) % len + len) % len;
         let rel = self.workspace.files[next as usize].rel.clone();
+        let keep_depth_zero = self.workspace.dataspace_depth == 0;
         self.open_workspace_doc(&rel, Some(window), cx);
+        if keep_depth_zero {
+            self.workspace.dataspace_depth = 0;
+            self.doc.active_structured_node = None;
+            self.doc.active_md_section = None;
+            self.doc.active_html_section = None;
+            self.doc.active_word_section = None;
+            self.doc.active_table_selected_cell = None;
+            self.doc.active_table_selected_row = None;
+            self.doc.active_table_selected_col = None;
+            self.status_text = SharedString::from(sc_hint(format!(
+                "Depth 0 (Files): {rel} — Alt+←/→ cycles files • Alt+↓ enters document"
+            )));
+            cx.notify();
+        }
     }
 
 

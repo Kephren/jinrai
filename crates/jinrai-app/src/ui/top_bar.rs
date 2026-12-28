@@ -795,7 +795,7 @@ impl JinraiApp {
                                                 .small()
                                                 .text_base()
                                                 .accessibility_label("Megapixels")
-                                                .menu_width(px(90.)),
+                                                .menu_width(self.select_menu_width(116.)),
                                         ),
                                 ),
                         )
@@ -832,7 +832,7 @@ impl JinraiApp {
                                                 .small()
                                                 .text_base()
                                                 .accessibility_label("Batch count")
-                                                .menu_width(px(72.)),
+                                                .menu_width(self.select_menu_width(92.)),
                                         ),
                                 ),
                         )
@@ -869,7 +869,7 @@ impl JinraiApp {
                                                 .small()
                                                 .text_base()
                                                 .accessibility_label("Sampling steps")
-                                                .menu_width(px(82.)),
+                                                .menu_width(self.select_menu_width(108.)),
                                         ),
                                 ),
                         )
@@ -906,7 +906,7 @@ impl JinraiApp {
                                                 .small()
                                                 .text_base()
                                                 .accessibility_label("CFG scale")
-                                                .menu_width(px(88.)),
+                                                .menu_width(self.select_menu_width(112.)),
                                         ),
                                 ),
                         )
@@ -1106,7 +1106,7 @@ impl JinraiApp {
                                                 .id("ctx-select")
                                                 .small().text_base()
                                                 .accessibility_label("Context size")
-                                                .menu_width(px(120.)),
+                                                .menu_width(self.select_menu_width(152.)),
                                         ),
                                 ),
                         )
@@ -1135,7 +1135,7 @@ impl JinraiApp {
                                                 .id("temp-select")
                                                 .small().text_base()
                                                 .accessibility_label("Temperature")
-                                                .menu_width(px(96.)),
+                                                .menu_width(self.select_menu_width(140.)),
                                         ),
                                 ),
                         )
@@ -1164,7 +1164,7 @@ impl JinraiApp {
                                                 .id("rep-select")
                                                 .small().text_base()
                                                 .accessibility_label("Repeat penalty")
-                                                .menu_width(px(100.)),
+                                                .menu_width(self.select_menu_width(140.)),
                                         ),
                                 ),
                         )
@@ -1586,7 +1586,7 @@ impl JinraiApp {
                                                     .small()
                                                     .text_base()
                                                     .accessibility_label("Deck view")
-                                                    .menu_width(px(136.)),
+                                                    .menu_width(self.select_menu_width(160.)),
                                             ),
                                     )
                                     .when(self.deck.view.is_image_view(), |row| {
@@ -1607,7 +1607,7 @@ impl JinraiApp {
                                                         .small()
                                                         .text_base()
                                                         .accessibility_label("Deck scope")
-                                                        .menu_width(px(136.)),
+                                                        .menu_width(self.select_menu_width(160.)),
                                                 ),
                                         )
                                         .child(deck_refresh_btn)
@@ -1933,6 +1933,7 @@ impl JinraiApp {
     /// for PDF; `slide[2]` for Slide Decks) whenever the active selection focuses a leaf/field/node.
     /// Strictly synchronized with `focused_dataspace_address()` so clicking the leaf chip always
     /// inserts the exact canonical structural address into the Prompt across EVERY file type.
+    #[cfg(test)]
     pub(crate) fn doc_breadcrumb_subfocus_label(&self) -> Option<String> {
         if !self.workspace.pending_approvals.is_empty() || self.workspace.dataspace_depth == 0 {
             return None;
@@ -1943,7 +1944,7 @@ impl JinraiApp {
             let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
             if let Some((r, c)) = self.doc.active_table_selected_cell {
                 let row_num = if sheet.has_header { r + 2 } else { r + 1 };
-                return Some(format!("{}{}", excel_col_letter(c), row_num));
+                return Some(format!("cell[{}{}]", excel_col_letter(c), row_num));
             }
             if let Some(r) = self.doc.active_table_selected_row {
                 return Some(format!("row[{}]", r + 1));
@@ -1956,15 +1957,14 @@ impl JinraiApp {
             }
             return None;
         }
-        if let Some(doc) = self.doc.active_structured.as_ref()
-            && let Some(node) = self
-                .doc
-                .active_structured_node
-                .and_then(|i| doc.nodes.get(i))
-        {
-            let (_, _, leaf) = Self::split_breadcrumb_path_parts(&node.path);
-            if !leaf.is_empty() {
-                return Some(leaf);
+        if let Some(doc) = self.doc.active_structured.as_ref() {
+            let chain = self.structured_ancestor_chain();
+            if let Some(&idx) = chain.last() {
+                let parent = chain.len().checked_sub(2).and_then(|p| chain.get(p).copied());
+                let seg = Self::structured_segment_label(doc, idx, parent);
+                if !seg.is_empty() {
+                    return Some(seg);
+                }
             }
         }
         if let Some(pdf) = self.doc.active_pdf.as_ref() {
@@ -1977,7 +1977,7 @@ impl JinraiApp {
                 .active_html_section
                 .and_then(|i| html.sections.get(i))
         {
-            return Some(format!("#{}", sec.slug.trim_start_matches('#')));
+            return Some(format!("section[{}]", sec.slug.trim_start_matches('#')));
         }
         if let Some(word) = self.doc.active_word.as_ref()
             && let Some(sec) = self
@@ -1985,7 +1985,7 @@ impl JinraiApp {
                 .active_word_section
                 .and_then(|i| word.sections.get(i))
         {
-            return Some(format!("#{}", sec.slug.trim_start_matches('#')));
+            return Some(format!("section[{}]", sec.slug.trim_start_matches('#')));
         }
         if let Some(deck) = self.doc.active_deck.as_ref() {
             let s = self
@@ -2000,57 +2000,26 @@ impl JinraiApp {
             .active_md_section
             .and_then(|i| self.doc.active_md_sections.get(i))
         {
-            return Some(format!("#{}", sec.slug.trim_start_matches('#')));
+            return Some(format!("section[{}]", sec.slug.trim_start_matches('#')));
         }
         None
-    }
-
-    /// Splits a structured path (`milestones.q1.initial_skus`, `channels[0].name`,
-    /// `/order/shipping/method`, or top-level `title`) into:
-    /// `(collapsed_ancestors_tooltip, immediate_parent_crumb, leaf_segment)`.
-    /// - 3+ segments -> `(Some("milestones"), Some("q1"), "initial_skus")`
-    /// - 2 segments  -> `(None, Some("channels[0]"), "name")`
-    /// - 1 segment   -> `(None, None, "title")`
-    fn split_breadcrumb_path_parts(label: &str) -> (Option<String>, Option<String>, String) {
-        let trimmed = label.trim();
-        if trimmed.is_empty() {
-            return (None, None, String::new());
-        }
-        let parts: Vec<&str> = if trimmed.starts_with('/') {
-            trimmed.split('/').filter(|s| !s.is_empty()).collect()
-        } else if trimmed.contains('.') && !trimmed.contains(' ') {
-            trimmed.split('.').filter(|s| !s.is_empty()).collect()
-        } else {
-            vec![trimmed]
-        };
-        match parts.len() {
-            0 => (None, None, String::new()),
-            1 => (None, None, parts[0].to_string()),
-            2 => (None, Some(parts[0].to_string()), parts[1].to_string()),
-            n => {
-                let leaf = parts[n - 1].to_string();
-                let parent = parts[n - 2].to_string();
-                let ancestors = parts[..n - 2].join(" → ");
-                (Some(ancestors), Some(parent), leaf)
-            }
-        }
     }
 
     /// Compact, borderless, content-fitted inline picker crumb for the Document navigation bar.
     /// Hovering reveals a subtle tinted pill; clicking opens the exact same searchable floating
     /// picker anchored below the crumb.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_breadcrumb_picker_crumb(
+    pub(crate) fn render_breadcrumb_picker_crumb<T: Into<SharedString>>(
         &self,
         kind: PickerKind,
-        trigger_id: &'static str,
+        trigger_id: T,
         display_label: SharedString,
         placeholder: &'static str,
         tooltip_text: SharedString,
         max_w_px: f32,
         emphasize: bool,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> impl IntoElement + use<T> {
         let theme = cx.theme();
         let is_empty = display_label.trim().is_empty();
         let is_open = self.overlays.active_picker == Some(kind);
@@ -2061,23 +2030,33 @@ impl JinraiApp {
             .cloned()
             .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
 
+        let is_icon_only = display_label.is_empty() && placeholder.is_empty();
+        let trig_id: SharedString = trigger_id.into();
         div()
-            .id(trigger_id)
+            .id(trig_id)
             .test_support()
-            .flex_shrink(1.0)
-            .min_w(px(36.))
-            .max_w(px(max_w_px))
+            .flex_shrink(if is_icon_only { 0.0 } else { 1.0 })
+            .when(!is_icon_only, |d| d.min_w(px(28.)).max_w(px(max_w_px)))
             .h(px(24.))
-            .px_1p5()
+            .px(if is_icon_only { px(3.) } else { px(4.) })
             .rounded_sm()
-            .bg(if is_open {
-                theme.primary.opacity(0.14)
-            } else {
-                gpui_kit::gpui::transparent_black()
+            .when(emphasize && !is_icon_only, |d| {
+                d.border_1()
+                    .border_color(theme.primary.opacity(0.35))
+                    .bg(theme.primary.opacity(0.12))
+            })
+            .when(!emphasize || is_icon_only, |d| {
+                d.bg(if is_open {
+                    theme.primary.opacity(0.14)
+                } else {
+                    gpui_kit::gpui::transparent_black()
+                })
             })
             .hover(|s| {
                 if is_open {
                     s
+                } else if emphasize && !is_icon_only {
+                    s.bg(theme.primary.opacity(0.20))
                 } else {
                     s.bg(theme.list_hover)
                 }
@@ -2095,34 +2074,34 @@ impl JinraiApp {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_picker(kind, window, cx);
             }))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_shrink(1.0)
-                    .text_base()
-                    .when(emphasize, |d| d.font_medium())
-                    .truncate()
-                    .text_color(if is_empty {
-                        theme.muted_foreground
-                    } else if is_open {
-                        theme.primary
-                    } else if emphasize {
-                        theme.foreground
-                    } else {
-                        theme.foreground.opacity(0.88)
-                    })
-                    .child(if is_empty {
-                        SharedString::from(placeholder)
-                    } else {
-                        display_label
-                    }),
-            )
+            .when(!is_icon_only, |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink(1.0)
+                        .text_base()
+                        .when(emphasize, |d| d.font_medium())
+                        .truncate()
+                        .text_color(if is_empty {
+                            theme.muted_foreground
+                        } else if is_open || emphasize {
+                            theme.primary
+                        } else {
+                            theme.foreground.opacity(0.88)
+                        })
+                        .child(if is_empty {
+                            SharedString::from(placeholder)
+                        } else {
+                            display_label
+                        }),
+                )
+            })
             .child(
                 Icon::new(IconName::ChevronDown)
                     .w(px(12.))
                     .h(px(12.))
                     .flex_shrink_0()
-                    .text_color(if is_open {
+                    .text_color(if is_open || (emphasize && !is_icon_only) {
                         theme.primary
                     } else {
                         theme.muted_foreground.opacity(0.75)
@@ -2130,95 +2109,148 @@ impl JinraiApp {
             )
     }
 
-    /// Compact, single-line Interactive `::` Structural Navigation Breadcrumb (Row 1):
-    /// `[⌖]` (insert canonical `@file::node` into Prompt) + borderless content-fitted crumbs
-    /// (`budget.xlsx ▾ :: Q1 Budget ▾ . col[revenue]`), auto-collapsing deep intermediate
-    /// ancestors into a clickable `… ▾` crumb so the bar never balloons horizontally.
+    /// Unified split active-tail pill for the deepest active breadcrumb level:
+    /// left half (`jinrai-doc-subfocus-chip`) inserts the exact canonical path into Prompt;
+    /// right half (`picker_id`) opens THAT level's scoped sibling dropdown.
+    #[allow(clippy::too_many_arguments)]
+    fn render_breadcrumb_active_leaf_crumb<T: Into<SharedString>>(
+        &self,
+        label: String,
+        insert_tip: String,
+        picker_kind: PickerKind,
+        picker_id: T,
+        picker_tip: SharedString,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<T> {
+        let theme = cx.theme();
+        let primary = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+        let is_open = self.overlays.active_picker == Some(picker_kind);
+        let bounds_cell = self
+            .overlays
+            .picker_trigger_bounds
+            .get(&picker_kind)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
+        let trig_id: SharedString = picker_id.into();
+
+        div()
+            .max_w_full()
+            .min_w_0()
+            .h(px(24.))
+            .rounded_sm()
+            .border_1()
+            .border_color(primary.opacity(if is_open { 0.55 } else { 0.35 }))
+            .bg(primary.opacity(if is_open { 0.18 } else { 0.12 }))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .on_prepaint(move |bounds, _window, _cx| {
+                bounds_cell.set(bounds);
+            })
+            .child(
+                div()
+                    .id("jinrai-doc-subfocus-chip")
+                    .test_support()
+                    .max_w_full()
+                    .min_w_0()
+                    .h_full()
+                    .px_1p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(primary.opacity(0.22)))
+                    .flex()
+                    .items_center()
+                    .font_family(mono_font)
+                    .text_base()
+                    .font_medium()
+                    .text_color(primary)
+                    .truncate()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(insert_tip.clone())
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.doc.active_table_selected_cell.is_some() {
+                            this.workspace.dataspace_depth =
+                                this.workspace.dataspace_depth.max(3);
+                        } else if this.doc.active_table_selected_row.is_some()
+                            || this.doc.active_table_selected_col.is_some()
+                        {
+                            this.workspace.dataspace_depth =
+                                this.workspace.dataspace_depth.max(2);
+                        } else if this.workspace.dataspace_depth == 0 {
+                            this.workspace.dataspace_depth = 1;
+                        }
+                        this.insert_focused_dataspace_path(true, window, cx);
+                    }))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .flex_shrink_0()
+                    .bg(primary.opacity(0.26)),
+            )
+            .child(
+                div()
+                    .id(trig_id)
+                    .test_support()
+                    .h_full()
+                    .px(px(5.))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(primary.opacity(0.22)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(picker_tip.clone())
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_picker(picker_kind, window, cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .w(px(12.))
+                            .h(px(12.))
+                            .text_color(primary),
+                    ),
+            )
+    }
+
+    /// True Per-Level Interactive `::` Structural Navigation Breadcrumb (Row 1):
+    /// `[↵]` (insert canonical `file::node` into Prompt) + one independent sibling dropdown per
+    /// active hierarchy level (`file ▾ :: sheet ▾ . row[2] ▾ . [cell[B3] | ▾]`,
+    /// `file ▾ :: milestones ▾ . q1 ▾ . [initial_skus | ▾]`,
+    /// `guide.md ▾ :: Plan ▾ . Summary ▾ . [section[milestones] | ▾]`).
+    /// `Alt+↓` reveals the next level crumb on the tail; `Alt+←/→` steps siblings at the active
+    /// tail level; `Alt+↑` ascends to the parent crumb so the tail level drops off cleanly.
     pub(crate) fn render_doc_breadcrumb_indicator(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let primary = theme.primary;
         let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
         let mono_font = theme.mono_font_family.clone();
         let has_ws = self.workspace.dir.is_some();
+        let depth = self.workspace.dataspace_depth;
+        let no_pending = self.workspace.pending_approvals.is_empty();
 
         let (_addr, tip) = self.doc_breadcrumb_address();
         let tip_icon = tip.clone();
         let tip_chip = tip.clone();
 
-        let show_sheet_crumb = self
-            .doc
-            .active_table
-            .as_ref()
-            .is_some_and(|wb| !wb.kind.is_delimited() || wb.sheets.len() > 1);
-        let show_structured_crumb = !show_sheet_crumb
-            && self.workspace.pending_approvals.is_empty()
-            && self
-                .doc
-                .active_structured
-                .as_ref()
-                .is_some_and(|d| !d.nodes.is_empty());
-        let show_pdf_crumb = !show_sheet_crumb
-            && !show_structured_crumb
-            && self.workspace.pending_approvals.is_empty()
-            && self.doc.active_pdf.is_some();
-        let show_html_crumb = !show_sheet_crumb
-            && !show_structured_crumb
-            && !show_pdf_crumb
-            && self.workspace.pending_approvals.is_empty()
-            && self
-                .doc
-                .active_html
-                .as_ref()
-                .is_some_and(|h| !h.sections.is_empty());
-        let show_word_crumb = !show_sheet_crumb
-            && !show_structured_crumb
-            && !show_pdf_crumb
-            && !show_html_crumb
-            && self.workspace.pending_approvals.is_empty()
-            && self
-                .doc
-                .active_word
-                .as_ref()
-                .is_some_and(|w| !w.sections.is_empty());
-        let show_deck_crumb = !show_sheet_crumb
-            && !show_structured_crumb
-            && !show_pdf_crumb
-            && !show_html_crumb
-            && !show_word_crumb
-            && self.workspace.pending_approvals.is_empty()
-            && self.doc.active_deck.is_some();
-        let show_md_crumb = !show_sheet_crumb
-            && !show_structured_crumb
-            && !show_pdf_crumb
-            && !show_html_crumb
-            && !show_word_crumb
-            && !show_deck_crumb
-            && self.workspace.pending_approvals.is_empty()
-            && !self.doc.active_md_sections.is_empty();
-
-        let has_second_crumb = show_sheet_crumb
-            || show_structured_crumb
-            || show_pdf_crumb
-            || show_html_crumb
-            || show_word_crumb
-            || show_deck_crumb
-            || show_md_crumb;
-        let subfocus = self.doc_breadcrumb_subfocus_label();
-        let has_leaf = subfocus.is_some();
-
-        let sep = || {
+        let make_sep = |txt: &'static str| {
             div()
                 .flex_shrink_0()
                 .font_family(mono_font.clone())
                 .text_base()
                 .font_semibold()
                 .text_color(primary.opacity(0.80))
-                .child("::")
+                .child(txt)
         };
 
-        // Document crumb: show compact basename (`budget.xlsx`) with full relative path in tooltip,
-        // and tighten max width automatically when deeper levels are active (depth-weighted flex).
+        let is_file_depth = depth == 0 || !no_pending;
         let file_crumb = if has_ws && !self.workspace.files.is_empty() {
             let full_rel = self.picker_display_label(PickerKind::WorkspaceDoc);
             let basename = full_rel
@@ -2228,19 +2260,21 @@ impl JinraiApp {
                 .unwrap_or(full_rel.as_ref())
                 .to_string();
             let doc_tip = if full_rel.contains('/') {
-                SharedString::from(format!("{full_rel} — {}", PickerKind::WorkspaceDoc.tooltip()))
+                SharedString::from(sc_hint(format!(
+                    "{full_rel} — {}",
+                    PickerKind::WorkspaceDoc.tooltip()
+                )))
             } else {
-                SharedString::from(PickerKind::WorkspaceDoc.tooltip())
+                SharedString::from(sc_hint(PickerKind::WorkspaceDoc.tooltip()))
             };
-            let doc_max_w = 240.0;
             self.render_breadcrumb_picker_crumb(
                 PickerKind::WorkspaceDoc,
                 "ws-doc-select",
                 SharedString::from(basename),
                 "Select document…",
                 doc_tip,
-                doc_max_w,
-                !has_second_crumb && !has_leaf,
+                240.0,
+                is_file_depth,
                 cx,
             )
             .into_any_element()
@@ -2279,25 +2313,422 @@ impl JinraiApp {
                 .into_any_element()
         };
 
-        let second_max_w = 220.0;
+        let mut trail: Vec<AnyElement> = Vec::new();
+        let crumb_max_w = 210.0;
 
-        // Split active structured node into `(collapsed_ancestors, immediate_parent_crumb, leaf_chip)`
-        // so the clickable leaf pill sits at the tail of the breadcrumb consistently across ALL formats!
-        let structured_label = if show_structured_crumb {
-            self.doc
-                .active_structured
-                .as_ref()
-                .and_then(|d| self.doc.active_structured_node.and_then(|i| d.nodes.get(i)))
-                .map(|n| SharedString::from(n.path.clone()))
-                .unwrap_or_else(|| self.picker_display_label(PickerKind::StructuredPath))
-        } else {
-            SharedString::default()
-        };
-        let structured_parts = if show_structured_crumb {
-            Some(Self::split_breadcrumb_path_parts(structured_label.as_ref()))
-        } else {
-            None
-        };
+        if depth >= 1 && no_pending {
+            // 1. Tables (.xlsx / .xls / .ods / .csv / .tsv):
+            //    file ▾ [:: sheet ▾] [. row[r] ▾ | . col[k] ▾] [. cell[B3] ▾]
+            if let Some(wb) = self.doc.active_table.as_ref()
+                && let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet)
+            {
+                let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
+                let has_cell = self.doc.active_table_selected_cell.is_some();
+                let has_row = self.doc.active_table_selected_row.is_some();
+                let has_col_only = !has_row
+                    && !has_cell
+                    && (depth >= 2 || !include_sheet)
+                    && self.doc.active_table_selected_col.is_some();
+
+                if include_sheet {
+                    let sheet_lbl = SharedString::from(sheet.name.clone());
+                    let tip_s = SharedString::from(sc_hint(format!(
+                        "{} ({} rows) — {}",
+                        sheet.name,
+                        sheet.rows.len(),
+                        PickerKind::TableSheet.tooltip()
+                    )));
+                    trail.push(make_sep("::").into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_picker_crumb(
+                            PickerKind::TableSheet,
+                            "table-sheet-select",
+                            sheet_lbl,
+                            "Sheet…",
+                            tip_s,
+                            crumb_max_w,
+                            !has_row && !has_col_only && !has_cell,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+
+                if let Some((r, c)) = self.doc.active_table_selected_cell {
+                    // Row ancestor crumb + Cell active tail pill
+                    let row_sep = if include_sheet { "." } else { "::" };
+                    trail.push(make_sep(row_sep).into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_picker_crumb(
+                            PickerKind::TableRow,
+                            "table-row-select",
+                            SharedString::from(format!("row[{}]", r + 1)),
+                            "Row…",
+                            SharedString::from(sc_hint(PickerKind::TableRow.tooltip())),
+                            120.0,
+                            false,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                    let row_num = if sheet.has_header { r + 2 } else { r + 1 };
+                    let cell_lbl = format!("cell[{}{row_num}]", excel_col_letter(c));
+                    trail.push(make_sep(".").into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_active_leaf_crumb(
+                            cell_lbl,
+                            tip_chip.clone(),
+                            PickerKind::TableCell,
+                            "table-cell-select",
+                            SharedString::from(sc_hint(PickerKind::TableCell.tooltip())),
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                } else if let Some(r) = self.doc.active_table_selected_row {
+                    let row_sep = if include_sheet { "." } else { "::" };
+                    trail.push(make_sep(row_sep).into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_active_leaf_crumb(
+                            format!("row[{}]", r + 1),
+                            tip_chip.clone(),
+                            PickerKind::TableRow,
+                            "table-row-select",
+                            SharedString::from(sc_hint(PickerKind::TableRow.tooltip())),
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                } else if has_col_only
+                    && let Some(c) = self.doc.active_table_selected_col
+                    && let Some(col) = sheet.columns.get(c)
+                {
+                    let col_sep = if include_sheet { "." } else { "::" };
+                    trail.push(make_sep(col_sep).into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_active_leaf_crumb(
+                            format!("col[{}]", col.key),
+                            tip_chip.clone(),
+                            PickerKind::TableColumn,
+                            "table-col-select",
+                            SharedString::from(sc_hint(PickerKind::TableColumn.tooltip())),
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+            // 2. Structured Data (JSON / YAML / TOML / XML):
+            //    file ▾ :: level0 ▾ . level1 ▾ . [leaf | ▾] [›]
+            else if let Some(doc) = self.doc.active_structured.as_ref()
+                && !doc.nodes.is_empty()
+            {
+                let chain = self.structured_ancestor_chain();
+                if chain.is_empty() {
+                    trail.push(make_sep("::").into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_picker_crumb(
+                            PickerKind::StructuredLevel(0),
+                            "structured-path-select",
+                            SharedString::from("Keys"),
+                            "Keys…",
+                            SharedString::from(sc_hint(
+                                PickerKind::StructuredLevel(0).tooltip(),
+                            )),
+                            crumb_max_w,
+                            true,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                } else {
+                    let last_lvl = chain.len() - 1;
+                    for (lvl, &node_idx) in chain.iter().enumerate() {
+                        let parent_idx =
+                            lvl.checked_sub(1).and_then(|p| chain.get(p).copied());
+                        let seg = Self::structured_segment_label(doc, node_idx, parent_idx);
+                        let full_path = doc
+                            .nodes
+                            .get(node_idx)
+                            .map(|n| n.path.as_str())
+                            .unwrap_or("");
+                        if lvl == 0 {
+                            trail.push(make_sep("::").into_any_element());
+                        } else if !seg.starts_with('[') {
+                            trail.push(make_sep(".").into_any_element());
+                        }
+                        let kind = PickerKind::StructuredLevel(lvl);
+                        let lvl_tip = SharedString::from(sc_hint(format!(
+                            "{full_path} — {}",
+                            kind.tooltip()
+                        )));
+                        if lvl < last_lvl {
+                            trail.push(
+                                self.render_breadcrumb_picker_crumb(
+                                    kind,
+                                    format!("structured-crumb-{lvl}"),
+                                    SharedString::from(seg),
+                                    "",
+                                    lvl_tip,
+                                    crumb_max_w,
+                                    false,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        } else {
+                            trail.push(
+                                self.render_breadcrumb_active_leaf_crumb(
+                                    seg,
+                                    tip_chip.clone(),
+                                    kind,
+                                    "structured-path-select",
+                                    lvl_tip,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            }
+            // 3. PDF: file ▾ :: [page[n] | ▾]
+            else if let Some(pdf) = self.doc.active_pdf.as_ref() {
+                let p = self
+                    .doc
+                    .active_pdf_page
+                    .min(pdf.pages.len().saturating_sub(1))
+                    + 1;
+                trail.push(make_sep("::").into_any_element());
+                trail.push(
+                    self.render_breadcrumb_active_leaf_crumb(
+                        format!("page[{p}]"),
+                        tip_chip.clone(),
+                        PickerKind::PdfPage,
+                        "pdf-page-select",
+                        SharedString::from(sc_hint(PickerKind::PdfPage.tooltip())),
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+            // 4. HTML: file ▾ :: H1 ▾ . H2 ▾ . [section[slug] | ▾] [›]
+            else if let Some(html) = self.doc.active_html.as_ref()
+                && !html.sections.is_empty()
+            {
+                let chain = self.html_ancestor_chain();
+                if chain.is_empty() {
+                    let lbl = SharedString::from(format!("All sections ({})", html.sections.len()));
+                    trail.push(make_sep("::").into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_picker_crumb(
+                            PickerKind::HtmlLevel(0),
+                            "html-section-select",
+                            lbl,
+                            "Sections…",
+                            SharedString::from(sc_hint(PickerKind::HtmlLevel(0).tooltip())),
+                            crumb_max_w,
+                            true,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                } else {
+                    let last_lvl = chain.len() - 1;
+                    for (lvl, &sec_idx) in chain.iter().enumerate() {
+                        let Some(sec) = html.sections.get(sec_idx) else {
+                            continue;
+                        };
+                        trail.push(make_sep(if lvl == 0 { "::" } else { "." }).into_any_element());
+                        let kind = PickerKind::HtmlLevel(lvl);
+                        let lvl_tip = SharedString::from(sc_hint(format!(
+                            "{} — {}",
+                            sec.title,
+                            kind.tooltip()
+                        )));
+                        if lvl < last_lvl {
+                            trail.push(
+                                self.render_breadcrumb_picker_crumb(
+                                    kind,
+                                    format!("html-crumb-{lvl}"),
+                                    SharedString::from(sec.title.clone()),
+                                    "",
+                                    lvl_tip,
+                                    crumb_max_w,
+                                    false,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        } else {
+                            let slug_lbl = format!("section[{}]", sec.slug.trim_start_matches('#'));
+                            trail.push(
+                                self.render_breadcrumb_active_leaf_crumb(
+                                    slug_lbl,
+                                    tip_chip.clone(),
+                                    kind,
+                                    "html-section-select",
+                                    lvl_tip,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            }
+            // 5. Word / OpenDocument (.docx / .odt): file ▾ :: H1 ▾ . H2 ▾ . [section[slug] | ▾] [›]
+            else if let Some(word) = self.doc.active_word.as_ref()
+                && !word.sections.is_empty()
+            {
+                let chain = self.word_ancestor_chain();
+                if chain.is_empty() {
+                    let lbl = SharedString::from(format!("All sections ({})", word.sections.len()));
+                    trail.push(make_sep("::").into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_picker_crumb(
+                            PickerKind::WordLevel(0),
+                            "word-section-select",
+                            lbl,
+                            "Sections…",
+                            SharedString::from(sc_hint(PickerKind::WordLevel(0).tooltip())),
+                            crumb_max_w,
+                            true,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                } else {
+                    let last_lvl = chain.len() - 1;
+                    for (lvl, &sec_idx) in chain.iter().enumerate() {
+                        let Some(sec) = word.sections.get(sec_idx) else {
+                            continue;
+                        };
+                        trail.push(make_sep(if lvl == 0 { "::" } else { "." }).into_any_element());
+                        let kind = PickerKind::WordLevel(lvl);
+                        let lvl_tip = SharedString::from(sc_hint(format!(
+                            "{} — {}",
+                            sec.title,
+                            kind.tooltip()
+                        )));
+                        if lvl < last_lvl {
+                            trail.push(
+                                self.render_breadcrumb_picker_crumb(
+                                    kind,
+                                    format!("word-crumb-{lvl}"),
+                                    SharedString::from(sec.title.clone()),
+                                    "",
+                                    lvl_tip,
+                                    crumb_max_w,
+                                    false,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        } else {
+                            let slug_lbl = format!("section[{}]", sec.slug.trim_start_matches('#'));
+                            trail.push(
+                                self.render_breadcrumb_active_leaf_crumb(
+                                    slug_lbl,
+                                    tip_chip.clone(),
+                                    kind,
+                                    "word-section-select",
+                                    lvl_tip,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            }
+            // 6. Slide Decks (.pptx / .odp): file ▾ :: [slide[n] | ▾]
+            else if let Some(deck) = self.doc.active_deck.as_ref() {
+                let s = self
+                    .doc
+                    .active_deck_slide
+                    .min(deck.slides.len().saturating_sub(1))
+                    + 1;
+                trail.push(make_sep("::").into_any_element());
+                trail.push(
+                    self.render_breadcrumb_active_leaf_crumb(
+                        format!("slide[{s}]"),
+                        tip_chip.clone(),
+                        PickerKind::DeckSlide,
+                        "deck-slide-select",
+                        SharedString::from(sc_hint(PickerKind::DeckSlide.tooltip())),
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+            // 7. Markdown (.md): file ▾ :: H1 ▾ . H2 ▾ . [section[slug] | ▾] [›]
+            else if !self.doc.active_md_sections.is_empty() {
+                let chain = self.md_ancestor_chain();
+                if chain.is_empty() {
+                    let lbl = SharedString::from(format!(
+                        "All sections ({})",
+                        self.doc.active_md_sections.len()
+                    ));
+                    trail.push(make_sep("::").into_any_element());
+                    trail.push(
+                        self.render_breadcrumb_picker_crumb(
+                            PickerKind::MarkdownLevel(0),
+                            "md-section-select",
+                            lbl,
+                            "Sections…",
+                            SharedString::from(sc_hint(PickerKind::MarkdownLevel(0).tooltip())),
+                            crumb_max_w,
+                            true,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                } else {
+                    let last_lvl = chain.len() - 1;
+                    for (lvl, &sec_idx) in chain.iter().enumerate() {
+                        let Some(sec) = self.doc.active_md_sections.get(sec_idx) else {
+                            continue;
+                        };
+                        trail.push(make_sep(if lvl == 0 { "::" } else { "." }).into_any_element());
+                        let kind = PickerKind::MarkdownLevel(lvl);
+                        let lvl_tip = SharedString::from(sc_hint(format!(
+                            "{} — {}",
+                            sec.title,
+                            kind.tooltip()
+                        )));
+                        if lvl < last_lvl {
+                            trail.push(
+                                self.render_breadcrumb_picker_crumb(
+                                    kind,
+                                    format!("md-crumb-{lvl}"),
+                                    SharedString::from(sec.title.clone()),
+                                    "",
+                                    lvl_tip,
+                                    crumb_max_w,
+                                    false,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        } else {
+                            let slug_lbl = format!("section[{}]", sec.slug.trim_start_matches('#'));
+                            trail.push(
+                                self.render_breadcrumb_active_leaf_crumb(
+                                    slug_lbl,
+                                    tip_chip.clone(),
+                                    kind,
+                                    "md-section-select",
+                                    lvl_tip,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
 
         div()
             .id("jinrai-doc-breadcrumb-trigger")
@@ -2313,7 +2744,7 @@ impl JinraiApp {
                 Button::new("jinrai-doc-breadcrumb-icon")
                     .outline()
                     .xsmall()
-                    .icon(Icon::new(IconName::Waypoints))
+                    .icon(Icon::new(IconName::CornerDownLeft))
                     .tooltip(tip_icon)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.workspace.active_doc.is_none()
@@ -2326,263 +2757,7 @@ impl JinraiApp {
                     })),
             )
             .child(file_crumb)
-            .when(show_sheet_crumb, |row| {
-                let lbl = self.picker_display_label(PickerKind::TableSheet);
-                let tip_s = SharedString::from(format!(
-                    "{lbl} — {}",
-                    PickerKind::TableSheet.tooltip()
-                ));
-                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
-                    PickerKind::TableSheet,
-                    "table-sheet-select",
-                    lbl,
-                    "Sheet…",
-                    tip_s,
-                    second_max_w,
-                    !has_leaf,
-                    cx,
-                ))
-            })
-            .when(show_structured_crumb, |row| {
-                let (collapsed_ancestors, parent_crumb) = match structured_parts.clone() {
-                    Some((anc, parent, _leaf)) if has_leaf => (
-                        anc,
-                        SharedString::from(parent.unwrap_or_else(|| "root".to_string())),
-                    ),
-                    _ => (None, structured_label.clone()),
-                };
-                let tip_full = SharedString::from(format!(
-                    "{structured_label} — {}",
-                    PickerKind::StructuredPath.tooltip()
-                ));
-                row.when_some(collapsed_ancestors, |r, anc| {
-                    let anc_tip = SharedString::from(format!(
-                        "Collapsed path: {anc} — Click to jump to any parent node"
-                    ));
-                    r.child(sep()).child(
-                        div()
-                            .id("jinrai-doc-crumb-ellipsis")
-                            .test_support()
-                            .flex_shrink_0()
-                            .h(px(24.))
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.list_hover))
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(anc_tip.clone())
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_picker(PickerKind::StructuredPath, window, cx);
-                            }))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(muted_fg)
-                                    .child("…"),
-                            )
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .w(px(11.))
-                                    .h(px(11.))
-                                    .text_color(muted_fg.opacity(0.75)),
-                            ),
-                    )
-                })
-                .child(sep())
-                .child(self.render_breadcrumb_picker_crumb(
-                    PickerKind::StructuredPath,
-                    "structured-path-select",
-                    parent_crumb,
-                    "Node…",
-                    tip_full,
-                    second_max_w,
-                    !has_leaf,
-                    cx,
-                ))
-            })
-            .when(show_pdf_crumb, |row| {
-                let lbl = if has_leaf {
-                    SharedString::from("Pages")
-                } else {
-                    self.picker_display_label(PickerKind::PdfPage)
-                };
-                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
-                    PickerKind::PdfPage,
-                    "pdf-page-select",
-                    lbl,
-                    "Page…",
-                    SharedString::from(PickerKind::PdfPage.tooltip()),
-                    120.0,
-                    !has_leaf,
-                    cx,
-                ))
-            })
-            .when(show_html_crumb, |row| {
-                let full_lbl = self.picker_display_label(PickerKind::HtmlSection);
-                let lbl = if has_leaf {
-                    SharedString::from("Sections")
-                } else {
-                    full_lbl.clone()
-                };
-                let tip_h = SharedString::from(format!(
-                    "{full_lbl} — {}",
-                    PickerKind::HtmlSection.tooltip()
-                ));
-                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
-                    PickerKind::HtmlSection,
-                    "html-section-select",
-                    lbl,
-                    "Section…",
-                    tip_h,
-                    second_max_w,
-                    !has_leaf,
-                    cx,
-                ))
-            })
-            .when(show_word_crumb, |row| {
-                let full_lbl = self.picker_display_label(PickerKind::WordSection);
-                let lbl = if has_leaf {
-                    SharedString::from("Sections")
-                } else {
-                    full_lbl.clone()
-                };
-                let tip_w = SharedString::from(format!(
-                    "{full_lbl} — {}",
-                    PickerKind::WordSection.tooltip()
-                ));
-                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
-                    PickerKind::WordSection,
-                    "word-section-select",
-                    lbl,
-                    "Section…",
-                    tip_w,
-                    second_max_w,
-                    !has_leaf,
-                    cx,
-                ))
-            })
-            .when(show_deck_crumb, |row| {
-                let lbl = if has_leaf {
-                    SharedString::from("Slides")
-                } else {
-                    self.picker_display_label(PickerKind::DeckSlide)
-                };
-                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
-                    PickerKind::DeckSlide,
-                    "deck-slide-select",
-                    lbl,
-                    "Slide…",
-                    SharedString::from(PickerKind::DeckSlide.tooltip()),
-                    136.0,
-                    !has_leaf,
-                    cx,
-                ))
-            })
-            .when(show_md_crumb, |row| {
-                let full_lbl = self.picker_display_label(PickerKind::MarkdownSection);
-                let lbl = if has_leaf {
-                    let parent_title = self
-                        .doc
-                        .active_md_section
-                        .and_then(|idx| {
-                            let cur = self.doc.active_md_sections.get(idx)?;
-                            self.doc.active_md_sections[..idx]
-                                .iter()
-                                .rev()
-                                .find(|s| s.level < cur.level)
-                                .map(|s| s.title.clone())
-                        })
-                        .unwrap_or_else(|| "Sections".to_string());
-                    SharedString::from(parent_title)
-                } else {
-                    full_lbl.clone()
-                };
-                let tip_m = SharedString::from(format!(
-                    "{full_lbl} — {}",
-                    PickerKind::MarkdownSection.tooltip()
-                ));
-                row.child(sep()).child(self.render_breadcrumb_picker_crumb(
-                    PickerKind::MarkdownSection,
-                    "md-section-select",
-                    lbl,
-                    "Section…",
-                    tip_m,
-                    second_max_w,
-                    !has_leaf,
-                    cx,
-                ))
-            })
-            .when_some(subfocus, |row, sf| {
-                let chip_sep = if has_second_crumb { "." } else { "::" };
-                row.child(
-                    div()
-                        .max_w_full()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(mono_font.clone())
-                                .text_base()
-                                .font_semibold()
-                                .text_color(primary.opacity(0.80))
-                                .child(chip_sep),
-                        )
-                        .child(
-                            div()
-                                .id("jinrai-doc-subfocus-chip")
-                                .test_support()
-                                .max_w_full()
-                                .min_w_0()
-                                .h(px(24.))
-                                .px_1p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(primary.opacity(0.35))
-                                .bg(primary.opacity(0.12))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(primary.opacity(0.22)))
-                                .flex()
-                                .items_center()
-                                .font_family(mono_font.clone())
-                                .text_base()
-                                .font_medium()
-                                .text_color(primary)
-                                .truncate()
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(tip_chip.clone())
-                                        .build(window, cx)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    // Always promote depth to match the clicked leaf so the exact
-                                    // structural leaf address (e.g. `col[revenue]`, `row[1]`, `cell[B4]`,
-                                    // `channels[0].name`, `section[summary]`, `page[3]`) is inserted into
-                                    // the Prompt, never truncated to its parent.
-                                    if this.doc.active_table_selected_cell.is_some() {
-                                        this.workspace.dataspace_depth =
-                                            this.workspace.dataspace_depth.max(3);
-                                    } else if this.doc.active_table_selected_row.is_some()
-                                        || this.doc.active_table_selected_col.is_some()
-                                    {
-                                        this.workspace.dataspace_depth =
-                                            this.workspace.dataspace_depth.max(2);
-                                    } else if this.workspace.dataspace_depth == 0 {
-                                        this.workspace.dataspace_depth = 1;
-                                    }
-                                    this.insert_focused_dataspace_path(true, window, cx);
-                                }))
-                                .child(sf),
-                        ),
-                )
-            })
+            .children(trail)
     }
 
 

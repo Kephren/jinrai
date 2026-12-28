@@ -216,6 +216,7 @@ impl JinraiApp {
     pub(crate) fn render_active_picker_overlay(
         &self,
         kind: PickerKind,
+        vp_size: (f32, f32),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -226,9 +227,53 @@ impl JinraiApp {
             .map(|c| c.get())
             .unwrap_or_default();
 
-        let popup_w = f32::from(bounds.size.width)
-            .max(kind.min_popup_width())
-            .min(460.0);
+        let total = self.overlays.picker_filtered.len();
+        let count_hint = if total == self.overlays.picker_all_items.len() {
+            format!("{total} • ↑↓ Enter/Tab Esc")
+        } else {
+            format!(
+                "{total}/{} • ↑↓ Enter/Tab Esc",
+                self.overlays.picker_all_items.len()
+            )
+        };
+
+        let ui_font_px = self.config.ui.font_size.clamp(10.0, 28.0);
+        let font_scale = (ui_font_px / 14.0).max(1.0);
+        let char_px = ui_font_px * 0.58;
+        let max_item_chars = self
+            .overlays
+            .picker_all_items
+            .iter()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(0);
+        let items_auto_w = if max_item_chars > 0 {
+            (max_item_chars as f32 * char_px) + 88.0
+        } else {
+            0.0
+        };
+        let header_auto_w =
+            ((kind.title().chars().count() + count_hint.chars().count()) as f32 * char_px) + 56.0;
+        let placeholder_auto_w =
+            (kind.search_placeholder().chars().count() as f32 * (ui_font_px * 0.52)) + 44.0;
+        let max_vp_w = (vp_size.0 - 24.0).clamp(260.0, 1080.0);
+        let max_vp_h = (vp_size.1 * 0.80).clamp(200.0, 680.0);
+        let auto_w = f32::from(bounds.size.width)
+            .max(kind.min_popup_width() * font_scale)
+            .max(items_auto_w)
+            .max(header_auto_w)
+            .max(placeholder_auto_w.min(460.0 * font_scale))
+            .clamp(280.0 * font_scale, 760.0)
+            .min(max_vp_w);
+
+        let default_list_h = (280.0 * font_scale)
+            .clamp(220.0, 420.0)
+            .min((max_vp_h - 92.0).max(120.0));
+        let estimated_auto_h =
+            (88.0 + (total.clamp(1, 9) as f32 * (28.0 * font_scale))).clamp(200.0, default_list_h + 88.0);
+        let custom_size = self.overlays.picker_custom_sizes.get(&kind).copied();
+        let popup_w = custom_size.map(|(w, _)| w).unwrap_or(auto_w).min(max_vp_w);
+        let custom_h = custom_size.map(|(_, h)| h.min(max_vp_h));
 
         let (anchor_pos, anchor) = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
             if kind.opens_above() {
@@ -248,15 +293,14 @@ impl JinraiApp {
             (point(px(140.), px(96.)), Anchor::TopLeft)
         };
 
-        let total = self.overlays.picker_filtered.len();
-
         let mut rows = div()
             .id("jinrai-picker-list")
             .w_full()
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(280.))
+            .when(custom_h.is_some(), |d| d.flex_1().min_h_0())
+            .when(custom_h.is_none(), |d| d.max_h(px(default_list_h)))
             .overflow_y_scroll()
             .track_scroll(&self.overlays.picker_scroll)
             .pr_3();
@@ -355,11 +399,14 @@ impl JinraiApp {
                 } else {
                     row.cursor_pointer()
                 };
-                if is_online {
-                    row = row.tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(online_tip).build(window, cx)
-                    });
-                }
+                let row_tip = if is_online {
+                    SharedString::from(format!("{} — {online_tip}", item.as_ref()))
+                } else {
+                    item.clone()
+                };
+                row = row.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(row_tip.clone()).build(window, cx)
+                });
                 rows = rows.child(
                     row.child(
                         div()
@@ -392,18 +439,47 @@ impl JinraiApp {
             }
         }
 
-        let count_hint = if total == self.overlays.picker_all_items.len() {
-            format!("{total} • ↑↓ Enter/Tab Esc")
+        let opens_above = kind.opens_above();
+        let v_edge = if opens_above {
+            LexiconResizeEdge::Top
         } else {
-            format!("{total}/{} • ↑↓ Enter/Tab Esc", self.overlays.picker_all_items.len())
+            LexiconResizeEdge::Bottom
+        };
+        let corner_edge = if opens_above {
+            LexiconResizeEdge::TopRight
+        } else {
+            LexiconResizeEdge::BottomRight
+        };
+        let start_picker_drag = |edge: LexiconResizeEdge| {
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if ev.click_count >= 2 {
+                    this.overlays.picker_custom_sizes.remove(&kind);
+                    this.overlays.popover_resize_drag = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                let (w, h) = this
+                    .overlays
+                    .picker_custom_sizes
+                    .get(&kind)
+                    .copied()
+                    .unwrap_or((popup_w, estimated_auto_h));
+                this.overlays.popover_resize_drag =
+                    Some((PopoverResizeKind::Picker(kind), edge, ev.position, w, h));
+                cx.stop_propagation();
+            })
         };
 
         let popup_card = div()
             .id("jinrai-picker-popup")
             .test_support()
+            .relative()
             .occlude()
             .w(px(popup_w))
-            .max_w(px(460.))
+            .max_w(px(max_vp_w))
+            .when_some(custom_h, |d, h| d.h(px(h)))
+            .max_h(px(max_vp_h))
             .p_2()
             .gap_1p5()
             .rounded_lg()
@@ -426,13 +502,23 @@ impl JinraiApp {
                 gpui_kit::base::GlobalState::suppress_text_selection(cx);
                 cx.stop_propagation();
             })
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_popover_resize(cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_popover_resize_move(ev, cx);
+                cx.stop_propagation();
+            }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -440,6 +526,9 @@ impl JinraiApp {
                     .px_1()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_base()
                             .font_semibold()
                             .text_color(theme.primary)
@@ -447,23 +536,64 @@ impl JinraiApp {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_base()
                             .text_color(theme.muted_foreground)
                             .child(count_hint),
                     ),
             )
             .child(
-                Input::new(&self.overlays.picker_search_input)
-                    .id("picker-search-input")
-                    .aria_label(kind.search_placeholder())
-                    .text_base(),
+                div().flex_shrink_0().w_full().child(
+                    Input::new(&self.overlays.picker_search_input)
+                        .id("picker-search-input")
+                        .aria_label(kind.search_placeholder())
+                        .text_base(),
+                ),
             )
             .child(
                 div()
                     .relative()
                     .w_full()
+                    .when(custom_h.is_some(), |d| d.flex_1().min_h_0().flex().flex_col())
                     .child(rows)
                     .child(Scrollbar::vertical(&self.overlays.picker_scroll)),
+            )
+            .child(
+                div()
+                    .id("picker-resize-right")
+                    .test_support()
+                    .absolute()
+                    .top(if opens_above { px(12.) } else { px(0.) })
+                    .bottom(if opens_above { px(0.) } else { px(12.) })
+                    .right_0()
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_mouse_down(MouseButton::Left, start_picker_drag(LexiconResizeEdge::Right)),
+            )
+            .child(
+                div()
+                    .id("picker-resize-v")
+                    .test_support()
+                    .absolute()
+                    .when(opens_above, |d| d.top_0())
+                    .when(!opens_above, |d| d.bottom_0())
+                    .left_0()
+                    .right(px(12.))
+                    .h(px(6.))
+                    .cursor_row_resize()
+                    .on_mouse_down(MouseButton::Left, start_picker_drag(v_edge)),
+            )
+            .child(
+                div()
+                    .id("picker-resize-corner")
+                    .test_support()
+                    .absolute()
+                    .when(opens_above, |d| d.top_0().cursor_nesw_resize())
+                    .when(!opens_above, |d| d.bottom_0().cursor_nwse_resize())
+                    .right_0()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .on_mouse_down(MouseButton::Left, start_picker_drag(corner_edge)),
             );
 
         deferred(
@@ -475,10 +605,14 @@ impl JinraiApp {
                 .occlude()
                 .cursor_default()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    this.handle_popover_resize_move(ev, cx);
+                    cx.stop_propagation();
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
+                        this.finish_popover_resize(cx);
                         this.arm_pointer_release_shield(cx);
                         this.close_picker(window, cx);
                         cx.stop_propagation();
@@ -487,6 +621,7 @@ impl JinraiApp {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, _, window, cx| {
+                        this.finish_popover_resize(cx);
                         this.arm_pointer_release_shield(cx);
                         this.close_picker(window, cx);
                         cx.stop_propagation();
@@ -495,6 +630,7 @@ impl JinraiApp {
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(|this, _, window, cx| {
+                        this.finish_popover_resize(cx);
                         this.arm_pointer_release_shield(cx);
                         this.close_picker(window, cx);
                         cx.stop_propagation();
@@ -503,6 +639,7 @@ impl JinraiApp {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
+                        this.finish_popover_resize(cx);
                         this.disarm_pointer_release_shield(cx);
                         cx.stop_propagation();
                     }),
@@ -3201,6 +3338,7 @@ impl JinraiApp {
                                             Select::new(&self.comfy.thumb_select)
                                                 .small()
                                                 .text_base()
+                                                .menu_width(self.select_menu_width(112.))
                                                 .w_full(),
                                         ),
                                 )
@@ -4958,10 +5096,10 @@ impl JinraiApp {
                         };
                         let mut items_col = div().flex().flex_col().gap_1();
                         for item in &sec.items {
-                            let item_text = if let Some(lead) = &item.lead {
-                                format!("{lead}: {}", item.body)
+                            let item_md = if let Some(lead) = &item.lead {
+                                sc_hint(format!("**{lead}:** {}", item.body))
                             } else {
-                                item.body.clone()
+                                sc_hint(&item.body)
                             };
                             items_col = items_col.child(
                                 div()
@@ -4981,7 +5119,7 @@ impl JinraiApp {
                                             .min_w_0()
                                             .text_base()
                                             .text_color(fg)
-                                            .child(item_text),
+                                            .child(render_inline_markdown_text(&item_md, accent, fg)),
                                     ),
                             );
                         }
@@ -5112,7 +5250,7 @@ impl JinraiApp {
                                     .min_w_0()
                                     .text_base()
                                     .text_color(fg)
-                                    .child(sc_hint(step.replace("**", ""))),
+                                    .child(render_inline_markdown_text(&sc_hint(step), accent, fg)),
                             ),
                     );
                 }
@@ -5283,7 +5421,7 @@ impl JinraiApp {
                         div()
                             .text_base()
                             .text_color(muted_fg)
-                            .child(pb.goal),
+                            .child(render_inline_markdown_text(&sc_hint(pb.goal), accent, fg)),
                     )
                     .child(steps_col)
                     .when(!pb.next_step.is_empty(), |el| {
@@ -5291,7 +5429,11 @@ impl JinraiApp {
                             div()
                                 .text_base()
                                 .text_color(muted_fg)
-                                .child(format!("Next → {}", pb.next_step)),
+                                .child(render_inline_markdown_text(
+                                    &sc_hint(format!("Next → {}", pb.next_step)),
+                                    accent,
+                                    fg,
+                                )),
                         )
                     })
                     .when(!pb.shortcuts.is_empty() || !pb.commands.is_empty(), |el| {
@@ -5409,8 +5551,12 @@ impl JinraiApp {
                                 div()
                                     .text_base()
                                     .text_color(muted_fg)
-                                    .child(format!(
-                                        "No matching guides for \"{query}\". Try `/guide {query}` in Prompt for an AI walkthrough."
+                                    .child(render_inline_markdown_text(
+                                        &format!(
+                                            "No matching guides for \"{query}\". Try `/guide {query}` in Prompt for an AI walkthrough."
+                                        ),
+                                        accent,
+                                        fg,
                                     )),
                             )
                             .when(other_matched > 0, |el| {
@@ -5597,7 +5743,11 @@ impl JinraiApp {
                                         .text_base()
                                         .text_color(muted_fg)
                                         .truncate()
-                                        .child(sum_s),
+                                        .child(render_inline_markdown_text(
+                                            &sc_hint(&sum_s),
+                                            accent,
+                                            fg,
+                                        )),
                                 ),
                         );
                     }
@@ -7531,6 +7681,7 @@ impl JinraiApp {
                 .items_center()
                 .gap_2()
                 .text_base()
+                .whitespace_nowrap()
                 .text_color(text_col)
                 .hover(move |s| s.bg(pop_hover))
                 .child(icon)
@@ -7549,7 +7700,8 @@ impl JinraiApp {
             .id("jinrai-image-context-menu")
             .test_support()
             .occlude()
-            .w(px(236.))
+            .min_w(self.select_menu_width(236.))
+            .max_w(self.select_menu_width(460.))
             .p_1()
             .flex()
             .flex_col()
@@ -8091,6 +8243,7 @@ impl JinraiApp {
                 .items_center()
                 .gap_2()
                 .text_base()
+                .whitespace_nowrap()
                 .text_color(fg)
                 .hover(move |s| s.bg(pop_hover))
                 .child(icon)
@@ -8101,7 +8254,8 @@ impl JinraiApp {
             .id("jinrai-wordweb-context-menu")
             .test_support()
             .occlude()
-            .w(px(230.))
+            .min_w(self.select_menu_width(230.))
+            .max_w(self.select_menu_width(460.))
             .p_1()
             .flex()
             .flex_col()
@@ -8319,6 +8473,7 @@ impl JinraiApp {
                 .items_center()
                 .gap_2()
                 .text_base()
+                .whitespace_nowrap()
                 .text_color(fg)
                 .hover(move |s| s.bg(pop_hover))
                 .child(icon)
@@ -8329,7 +8484,8 @@ impl JinraiApp {
             .id("jinrai-spark-context-menu")
             .test_support()
             .occlude()
-            .w(px(230.))
+            .min_w(self.select_menu_width(230.))
+            .max_w(self.select_menu_width(460.))
             .p_1()
             .flex()
             .flex_col()
@@ -8557,6 +8713,7 @@ impl JinraiApp {
                 .items_center()
                 .gap_2()
                 .text_base()
+                .whitespace_nowrap()
                 .text_color(text_col)
                 .hover(move |s| s.bg(pop_hover))
                 .child(icon)
@@ -8567,7 +8724,8 @@ impl JinraiApp {
             .id("jinrai-timeline-context-menu")
             .test_support()
             .occlude()
-            .w(px(244.))
+            .min_w(self.select_menu_width(244.))
+            .max_w(self.select_menu_width(460.))
             .p_1()
             .flex()
             .flex_col()

@@ -1681,16 +1681,20 @@ impl JinraiApp {
             PopoverResizeKind::History => (380.0, 1080.0, 200.0, 680.0),
             PopoverResizeKind::Slash => (380.0, 1080.0, 200.0, 680.0),
             PopoverResizeKind::Predictive => (320.0, 920.0, 180.0, 640.0),
+            PopoverResizeKind::Picker(_) => (260.0, 1080.0, 180.0, 680.0),
         };
         let new_w = match edge {
-            LexiconResizeEdge::Right | LexiconResizeEdge::TopRight => {
-                (start_w + dx).clamp(min_w, max_w)
-            }
-            LexiconResizeEdge::Top => start_w,
+            LexiconResizeEdge::Right
+            | LexiconResizeEdge::TopRight
+            | LexiconResizeEdge::BottomRight => (start_w + dx).clamp(min_w, max_w),
+            LexiconResizeEdge::Top | LexiconResizeEdge::Bottom => start_w,
         };
         let new_h = match edge {
             LexiconResizeEdge::Top | LexiconResizeEdge::TopRight => {
                 (start_h - dy).clamp(min_h, max_h)
+            }
+            LexiconResizeEdge::Bottom | LexiconResizeEdge::BottomRight => {
+                (start_h + dy).clamp(min_h, max_h)
             }
             LexiconResizeEdge::Right => start_h,
         };
@@ -1698,9 +1702,17 @@ impl JinraiApp {
             PopoverResizeKind::History => self.prompt.history_size = (new_w, new_h),
             PopoverResizeKind::Slash => self.prompt.slash_size = (new_w, new_h),
             PopoverResizeKind::Predictive => self.prompt.predictive_size = (new_w, new_h),
+            PopoverResizeKind::Picker(pk) => {
+                self.overlays.picker_custom_sizes.insert(pk, (new_w, new_h));
+            }
         }
         cx.notify();
         true
+    }
+
+    pub(crate) fn select_menu_width(&self, base_px: f32) -> Pixels {
+        let scale = (self.config.ui.font_size.clamp(10.0, 28.0) / 14.0).max(1.0);
+        px((base_px * scale).round())
     }
 
     pub(crate) fn finish_popover_resize(&mut self, cx: &mut Context<Self>) {
@@ -3006,6 +3018,48 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Sheet1".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::TableRow => {
+                let lbl = self
+                    .doc
+                    .active_table_selected_row
+                    .map(|r| format!("row[{}]", r + 1))
+                    .unwrap_or_else(|| "Rows…".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::TableColumn => {
+                let lbl = self
+                    .doc
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
+                    .and_then(|sh| {
+                        self.doc
+                            .active_table_selected_col
+                            .map(|c| {
+                                sh.columns
+                                    .get(c)
+                                    .map(|col| format!("col[{}]", col.key))
+                                    .unwrap_or_else(|| format!("col[{}]", excel_col_letter(c)))
+                            })
+                    })
+                    .unwrap_or_else(|| "Columns…".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::TableCell => {
+                let lbl = self
+                    .doc
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
+                    .and_then(|sh| {
+                        self.doc.active_table_selected_cell.map(|(r, c)| {
+                            let row_num = if sh.has_header { r + 2 } else { r + 1 };
+                            format!("cell[{}{row_num}]", excel_col_letter(c))
+                        })
+                    })
+                    .unwrap_or_else(|| "Cells…".to_string());
+                SharedString::from(lbl)
+            }
             PickerKind::StructuredPath => {
                 let lbl = self
                     .doc.active_structured
@@ -3022,6 +3076,22 @@ impl JinraiApp {
                         }
                     })
                     .unwrap_or_else(|| "Path…".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::StructuredLevel(lvl) => {
+                let chain = self.structured_ancestor_chain();
+                let lbl = self
+                    .doc
+                    .active_structured
+                    .as_ref()
+                    .and_then(|doc| {
+                        let idx = *chain.get(lvl)?;
+                        let parent = lvl.checked_sub(1).and_then(|p| chain.get(p).copied());
+                        let seg = Self::structured_segment_label(doc, idx, parent);
+                        let n = doc.nodes.get(idx)?;
+                        Some(format!("{seg}  ({})", n.line_span_label()))
+                    })
+                    .unwrap_or_default();
                 SharedString::from(lbl)
             }
             PickerKind::PdfPage => {
@@ -3055,6 +3125,17 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Sections…".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::HtmlLevel(lvl) => {
+                let chain = self.html_ancestor_chain();
+                let lbl = self
+                    .doc
+                    .active_html
+                    .as_ref()
+                    .and_then(|doc| chain.get(lvl).and_then(|&i| doc.sections.get(i)))
+                    .map(|s| s.breadcrumb_label())
+                    .unwrap_or_default();
+                SharedString::from(lbl)
+            }
             PickerKind::WordSection => {
                 let lbl = self
                     .doc.active_word
@@ -3070,6 +3151,17 @@ impl JinraiApp {
                         }
                     })
                     .unwrap_or_else(|| "Sections…".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::WordLevel(lvl) => {
+                let chain = self.word_ancestor_chain();
+                let lbl = self
+                    .doc
+                    .active_word
+                    .as_ref()
+                    .and_then(|doc| chain.get(lvl).and_then(|&i| doc.sections.get(i)))
+                    .map(|s| s.breadcrumb_label())
+                    .unwrap_or_default();
                 SharedString::from(lbl)
             }
             PickerKind::DeckSlide => {
@@ -3095,6 +3187,15 @@ impl JinraiApp {
                 } else {
                     format!("All sections ({})", self.doc.active_md_sections.len())
                 };
+                SharedString::from(lbl)
+            }
+            PickerKind::MarkdownLevel(lvl) => {
+                let chain = self.md_ancestor_chain();
+                let lbl = chain
+                    .get(lvl)
+                    .and_then(|&i| self.doc.active_md_sections.get(i))
+                    .map(|s| s.picker_label())
+                    .unwrap_or_default();
                 SharedString::from(lbl)
             }
             PickerKind::ExportDoc => SharedString::from("Export"),
@@ -3681,6 +3782,116 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::TableRow => {
+                if let Some(wb) = self.doc.active_table.as_ref()
+                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
+                {
+                    let items: Vec<SharedString> = sh
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(r, row)| {
+                            let preview: String = row
+                                .iter()
+                                .take(2)
+                                .map(|c| c.display())
+                                .map(|s| s.trim().to_string())
+                                .filter(|c| !c.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            if preview.is_empty() {
+                                SharedString::from(format!("row[{}]", r + 1))
+                            } else {
+                                let short: String = preview.chars().take(40).collect();
+                                SharedString::from(format!("row[{}] · {short}", r + 1))
+                            }
+                        })
+                        .collect();
+                    let idx = self
+                        .doc
+                        .active_table_selected_row
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::TableColumn => {
+                if let Some(wb) = self.doc.active_table.as_ref()
+                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
+                {
+                    let items: Vec<SharedString> = sh
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .map(|(c, col)| {
+                            SharedString::from(format!(
+                                "col[{}] ({} · {})",
+                                col.key,
+                                excel_col_letter(c),
+                                col.header
+                            ))
+                        })
+                        .collect();
+                    let idx = self
+                        .doc
+                        .active_table_selected_col
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::TableCell => {
+                if let Some(wb) = self.doc.active_table.as_ref()
+                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
+                    && !sh.rows.is_empty()
+                {
+                    let r = self
+                        .doc
+                        .active_table_selected_cell
+                        .map(|(rr, _)| rr)
+                        .or(self.doc.active_table_selected_row)
+                        .unwrap_or(0)
+                        .min(sh.rows.len().saturating_sub(1));
+                    let row_num = if sh.has_header { r + 2 } else { r + 1 };
+                    let items: Vec<SharedString> = sh
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .map(|(c, col)| {
+                            let val = sh
+                                .rows
+                                .get(r)
+                                .and_then(|row| row.get(c))
+                                .map(|s| s.display())
+                                .unwrap_or_default();
+                            let short: String = val.trim().chars().take(32).collect();
+                            let coord = format!("{}{row_num}", excel_col_letter(c));
+                            if short.is_empty() {
+                                SharedString::from(format!("cell[{coord}] ({})", col.header))
+                            } else {
+                                SharedString::from(format!(
+                                    "cell[{coord}] ({}: {short})",
+                                    col.header
+                                ))
+                            }
+                        })
+                        .collect();
+                    let idx = self
+                        .doc
+                        .active_table_selected_cell
+                        .map(|(_, c)| c)
+                        .or(self.doc.active_table_selected_col)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
             PickerKind::StructuredPath => {
                 if let Some(doc) = self.doc.active_structured.as_ref() {
                     let items: Vec<SharedString> = doc
@@ -3693,6 +3904,37 @@ impl JinraiApp {
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
                     (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::StructuredLevel(lvl) => {
+                if let Some(doc) = self.doc.active_structured.as_ref() {
+                    let chain = self.structured_ancestor_chain();
+                    let parent = lvl.checked_sub(1).and_then(|p| chain.get(p).copied());
+                    let sibs = self.structured_siblings_at_level(lvl);
+                    let cur_at_lvl = chain.get(lvl).copied();
+                    let items: Vec<SharedString> = sibs
+                        .iter()
+                        .filter_map(|&idx| {
+                            let n = doc.nodes.get(idx)?;
+                            let seg = Self::structured_segment_label(doc, idx, parent);
+                            let val = if n.preview.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" = {}", n.preview)
+                            };
+                            Some(SharedString::from(format!(
+                                "{seg}{val}  ({})",
+                                n.line_span_label()
+                            )))
+                        })
+                        .collect();
+                    let sel_pos = cur_at_lvl
+                        .and_then(|c| sibs.iter().position(|&i| i == c))
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, sel_pos)
                 } else {
                     (Vec::new(), 0)
                 }
@@ -3732,6 +3974,36 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::HtmlLevel(lvl) => {
+                if let Some(doc) = self.doc.active_html.as_ref() {
+                    let chain = self.html_ancestor_chain();
+                    let sibs = self.html_siblings_at_level(lvl);
+                    let cur_at_lvl = chain.get(lvl).copied();
+                    let mut items = Vec::new();
+                    let offset = if lvl == 0 {
+                        items.push(SharedString::from(format!(
+                            "All sections ({})",
+                            doc.sections.len()
+                        )));
+                        1
+                    } else {
+                        0
+                    };
+                    for &idx in &sibs {
+                        if let Some(s) = doc.sections.get(idx) {
+                            items.push(SharedString::from(s.breadcrumb_label()));
+                        }
+                    }
+                    let sel_pos = cur_at_lvl
+                        .and_then(|c| sibs.iter().position(|&i| i == c))
+                        .map(|p| p + offset)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, sel_pos)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
             PickerKind::WordSection => {
                 if let Some(doc) = self.doc.active_word.as_ref() {
                     let mut items = vec![SharedString::from(format!(
@@ -3749,6 +4021,36 @@ impl JinraiApp {
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
                     (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::WordLevel(lvl) => {
+                if let Some(doc) = self.doc.active_word.as_ref() {
+                    let chain = self.word_ancestor_chain();
+                    let sibs = self.word_siblings_at_level(lvl);
+                    let cur_at_lvl = chain.get(lvl).copied();
+                    let mut items = Vec::new();
+                    let offset = if lvl == 0 {
+                        items.push(SharedString::from(format!(
+                            "All sections ({})",
+                            doc.sections.len()
+                        )));
+                        1
+                    } else {
+                        0
+                    };
+                    for &idx in &sibs {
+                        if let Some(s) = doc.sections.get(idx) {
+                            items.push(SharedString::from(s.breadcrumb_label()));
+                        }
+                    }
+                    let sel_pos = cur_at_lvl
+                        .and_then(|c| sibs.iter().position(|&i| i == c))
+                        .map(|p| p + offset)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, sel_pos)
                 } else {
                     (Vec::new(), 0)
                 }
@@ -3784,6 +4086,36 @@ impl JinraiApp {
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
                     (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::MarkdownLevel(lvl) => {
+                if !self.doc.active_md_sections.is_empty() {
+                    let chain = self.md_ancestor_chain();
+                    let sibs = self.md_siblings_at_level(lvl);
+                    let cur_at_lvl = chain.get(lvl).copied();
+                    let mut items = Vec::new();
+                    let offset = if lvl == 0 {
+                        items.push(SharedString::from(format!(
+                            "All sections ({})",
+                            self.doc.active_md_sections.len()
+                        )));
+                        1
+                    } else {
+                        0
+                    };
+                    for &idx in &sibs {
+                        if let Some(s) = self.doc.active_md_sections.get(idx) {
+                            items.push(SharedString::from(s.picker_label()));
+                        }
+                    }
+                    let sel_pos = cur_at_lvl
+                        .and_then(|c| sibs.iter().position(|&i| i == c))
+                        .map(|p| p + offset)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, sel_pos)
                 } else {
                     (Vec::new(), 0)
                 }
@@ -4392,12 +4724,95 @@ impl JinraiApp {
                     self.doc.active_table_selected_col = None;
                     self.doc.active_table_selected_row = None;
                     self.doc.active_table_selected_cell = None;
+                    self.workspace.dataspace_depth = 1;
                     self.doc.table_scroll.scroll_to_item(0);
                     self.doc.table_h_scroll.set_offset(point(px(0.), px(0.)));
                     self.doc.pending_table_scroll = None;
                     self.doc.pending_table_h_col = None;
                     self.refresh_predictive_sources();
                     self.status_text = SharedString::from(format!("Worksheet: {name}"));
+                }
+            }
+            PickerKind::TableRow => {
+                if let Some(rest) = chosen.as_ref().strip_prefix("row[")
+                    && let Some(num_str) = rest.split(']').next()
+                    && let Ok(row_1based) = num_str.parse::<usize>()
+                    && row_1based >= 1
+                    && let Some(wb) = self.doc.active_table.as_ref()
+                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
+                {
+                    let r = (row_1based - 1).min(sh.rows.len().saturating_sub(1));
+                    let sh_ident = format_dataspace_ident(&sh.name);
+                    let rel = wb.rel_path.clone();
+                    let keep_col = if self.workspace.dataspace_depth >= 3 {
+                        self.doc
+                            .active_table_selected_cell
+                            .map(|(_, c)| c)
+                            .or(self.doc.active_table_selected_col)
+                    } else {
+                        None
+                    };
+                    self.doc.active_table_selected_row = Some(r);
+                    if let Some(c) = keep_col {
+                        self.doc.active_table_selected_col = Some(c);
+                        self.doc.active_table_selected_cell = Some((r, c));
+                        self.workspace.dataspace_depth = 3;
+                        self.scroll_table_row_col_into_view(Some(r), Some(c), false);
+                    } else {
+                        self.doc.active_table_selected_col = None;
+                        self.doc.active_table_selected_cell = None;
+                        self.workspace.dataspace_depth = 2;
+                        self.scroll_table_row_col_into_view(Some(r), None, false);
+                    }
+                    self.status_text =
+                        SharedString::from(format!("{rel}::{sh_ident}.row[{}]", r + 1));
+                }
+            }
+            PickerKind::TableColumn => {
+                if let Some(rest) = chosen.as_ref().strip_prefix("col[")
+                    && let Some(key) = rest.split(']').next()
+                    && let Some(wb) = self.doc.active_table.as_ref()
+                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
+                    && let Some(c) = sh.columns.iter().position(|col| col.key == key)
+                {
+                    let sh_ident = format_dataspace_ident(&sh.name);
+                    let rel = wb.rel_path.clone();
+                    let col_key = sh.columns[c].key.clone();
+                    self.doc.active_table_selected_col = Some(c);
+                    self.doc.active_table_selected_row = None;
+                    self.doc.active_table_selected_cell = None;
+                    self.workspace.dataspace_depth = 2;
+                    self.scroll_table_row_col_into_view(None, Some(c), false);
+                    self.status_text =
+                        SharedString::from(format!("{rel}::{sh_ident}.col[{col_key}]"));
+                }
+            }
+            PickerKind::TableCell => {
+                if let Some(rest) = chosen.as_ref().strip_prefix("cell[")
+                    && let Some(coord) = rest.split(']').next()
+                    && let Some(wb) = self.doc.active_table.as_ref()
+                    && let Some(sh) = wb.active_sheet(self.doc.active_table_sheet)
+                {
+                    let letters: String =
+                        coord.chars().take_while(|ch| ch.is_ascii_alphabetic()).collect();
+                    if let Some(c) = sh.resolve_column_index(&letters) {
+                        let r = self
+                            .doc
+                            .active_table_selected_cell
+                            .map(|(rr, _)| rr)
+                            .or(self.doc.active_table_selected_row)
+                            .unwrap_or(0)
+                            .min(sh.rows.len().saturating_sub(1));
+                        let sh_ident = format_dataspace_ident(&sh.name);
+                        let rel = wb.rel_path.clone();
+                        self.doc.active_table_selected_row = Some(r);
+                        self.doc.active_table_selected_col = Some(c);
+                        self.doc.active_table_selected_cell = Some((r, c));
+                        self.workspace.dataspace_depth = 3;
+                        self.scroll_table_row_col_into_view(Some(r), Some(c), false);
+                        self.status_text =
+                            SharedString::from(format!("{rel}::{sh_ident}.cell[{coord}]"));
+                    }
                 }
             }
             PickerKind::StructuredPath => {
@@ -4422,8 +4837,44 @@ impl JinraiApp {
                         let span = node.line_span_label();
                         let line_start = node.line_start;
                         let span_lines = node.line_end.saturating_sub(node.line_start) + 1;
+                        let depth = node.depth;
                         self.doc.active_structured_node = Some(idx);
-                        self.workspace.dataspace_depth = self.workspace.dataspace_depth.max(1);
+                        self.workspace.dataspace_depth = (depth as u8).max(1);
+                        self.scroll_structured_line_into_view(line_start, span_lines, true);
+                        self.refresh_predictive_sources();
+                        self.status_text =
+                            SharedString::from(format!("Jumped to {path} ({span})"));
+                    }
+                }
+            }
+            PickerKind::StructuredLevel(lvl) => {
+                if let Some(doc) = self.doc.active_structured.as_ref() {
+                    let chain = self.structured_ancestor_chain();
+                    let parent = lvl.checked_sub(1).and_then(|p| chain.get(p).copied());
+                    let sibs = self.structured_siblings_at_level(lvl);
+                    let found_idx = sibs.iter().copied().find(|&idx| {
+                        let Some(n) = doc.nodes.get(idx) else {
+                            return false;
+                        };
+                        let seg = Self::structured_segment_label(doc, idx, parent);
+                        let val = if n.preview.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" = {}", n.preview)
+                        };
+                        let label = format!("{seg}{val}  ({})", n.line_span_label());
+                        label == chosen.as_ref() || seg == chosen.as_ref() || n.path == chosen.as_ref()
+                    });
+                    if let Some(idx) = found_idx
+                        && let Some(node) = doc.nodes.get(idx)
+                    {
+                        let path = node.path.clone();
+                        let span = node.line_span_label();
+                        let line_start = node.line_start;
+                        let span_lines = node.line_end.saturating_sub(node.line_start) + 1;
+                        let depth = node.depth;
+                        self.doc.active_structured_node = Some(idx);
+                        self.workspace.dataspace_depth = (depth as u8).max(1);
                         self.scroll_structured_line_into_view(line_start, span_lines, true);
                         self.refresh_predictive_sources();
                         self.status_text =
@@ -4463,8 +4914,28 @@ impl JinraiApp {
                         .position(|s| s.breadcrumb_label() == chosen.as_ref())
                         .or_else(|| doc.find_section_by_query(chosen.as_ref()))
                     {
-                        self.workspace.dataspace_depth = self.workspace.dataspace_depth.max(1);
                         self.select_html_section(Some(idx), Some(window), cx);
+                    }
+                }
+            }
+            PickerKind::HtmlLevel(lvl) => {
+                if let Some(doc) = self.doc.active_html.as_ref() {
+                    if chosen.as_ref().starts_with("All sections") {
+                        self.select_html_section(None, Some(window), cx);
+                    } else {
+                        let sibs = self.html_siblings_at_level(lvl);
+                        let found_idx = sibs
+                            .iter()
+                            .copied()
+                            .find(|&i| {
+                                doc.sections
+                                    .get(i)
+                                    .is_some_and(|s| s.breadcrumb_label() == chosen.as_ref())
+                            })
+                            .or_else(|| doc.find_section_by_query(chosen.as_ref()));
+                        if let Some(idx) = found_idx {
+                            self.select_html_section(Some(idx), Some(window), cx);
+                        }
                     }
                 }
             }
@@ -4478,8 +4949,28 @@ impl JinraiApp {
                         .position(|s| s.breadcrumb_label() == chosen.as_ref())
                         .or_else(|| doc.find_section_by_query(chosen.as_ref()))
                     {
-                        self.workspace.dataspace_depth = self.workspace.dataspace_depth.max(1);
                         self.select_word_section(Some(idx), Some(window), cx);
+                    }
+                }
+            }
+            PickerKind::WordLevel(lvl) => {
+                if let Some(doc) = self.doc.active_word.as_ref() {
+                    if chosen.as_ref().starts_with("All sections") {
+                        self.select_word_section(None, Some(window), cx);
+                    } else {
+                        let sibs = self.word_siblings_at_level(lvl);
+                        let found_idx = sibs
+                            .iter()
+                            .copied()
+                            .find(|&i| {
+                                doc.sections
+                                    .get(i)
+                                    .is_some_and(|s| s.breadcrumb_label() == chosen.as_ref())
+                            })
+                            .or_else(|| doc.find_section_by_query(chosen.as_ref()));
+                        if let Some(idx) = found_idx {
+                            self.select_word_section(Some(idx), Some(window), cx);
+                        }
                     }
                 }
             }
@@ -4518,6 +5009,29 @@ impl JinraiApp {
                     })
                 {
                     self.select_md_section(Some(idx), Some(window), cx);
+                }
+            }
+            PickerKind::MarkdownLevel(lvl) => {
+                if chosen.as_ref().starts_with("All sections") {
+                    self.select_md_section(None, Some(window), cx);
+                } else {
+                    let sibs = self.md_siblings_at_level(lvl);
+                    let found_idx = sibs
+                        .iter()
+                        .copied()
+                        .find(|&i| {
+                            self.doc
+                                .active_md_sections
+                                .get(i)
+                                .is_some_and(|s| s.picker_label() == chosen.as_ref())
+                        })
+                        .or_else(|| {
+                            find_markdown_section(&self.doc.active_md_sections, chosen.as_ref())
+                                .map(|s| s.index)
+                        });
+                    if let Some(idx) = found_idx {
+                        self.select_md_section(Some(idx), Some(window), cx);
+                    }
                 }
             }
             PickerKind::ExportDoc => {

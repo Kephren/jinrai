@@ -3193,7 +3193,7 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
         human_click_at(window, md_crumb_pos, cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::MarkdownSection)
+            Some(PickerKind::MarkdownLevel(0))
         );
         window.dispatch_event(
             gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
@@ -3214,13 +3214,14 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
         human_click_at(window, md_crumb_pos, cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::MarkdownSection)
+            Some(PickerKind::MarkdownLevel(0))
         );
         // Find any picker-hit row that overlaps a live link y-coordinate!
         let mut clicked_row = false;
         for idx in 0..8 {
-            let h = window.find(format!("picker-hit-{idx}"));
-            if h.visible() {
+            if let Some(h) = window.try_find(format!("picker-hit-{idx}"))
+                && h.visible()
+            {
                 let p = h.bounds().center();
                 window.dispatch_event(
                     gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
@@ -3238,8 +3239,9 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
                     "LEAK! Clicking picker-hit-{idx} at {:?} fired MouseUp on Markdown link behind it!",
                     p
                 );
-                // Re-open for next row check
-                human_click_at(window, md_crumb_pos, cx);
+                // Re-open for next row check (re-read live trigger position after crumb updates)
+                let cur_md_crumb_pos = window.find("md-section-select").bounds().center();
+                human_click_at(window, cur_md_crumb_pos, cx);
             }
         }
         assert!(clicked_row);
@@ -3253,6 +3255,12 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
             !app_entity.read(cx).overlays.swallow_pointer_until_up,
             "closing picker via Esc after clicking search input must NOT leave pointer shield stuck"
         );
+        // Return to full-doc view so `live_link_pos` aligns with the original full-doc link coordinate
+        if let Some(show_all) = window.try_find("md-show-all-btn")
+            && show_all.visible()
+        {
+            human_click_at(window, show_all.bounds().center(), cx);
+        }
 
         // 5. Open a `gpui_kit::Select` (`ctx-select`) and click outside directly on `live_link_pos`
         //    (shifted below the open Select menu if it overlaps `ctx-select` horizontally) with
@@ -3330,9 +3338,12 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
         );
 
         human_click_at(window, yaml_crumb_pos, cx);
-        assert_eq!(
-            app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::StructuredPath)
+        assert!(
+            matches!(
+                app_entity.read(cx).overlays.active_picker,
+                Some(PickerKind::StructuredLevel(_))
+            ),
+            "clicking YAML breadcrumb dropdown must open a scoped StructuredLevel picker"
         );
         let yaml_scroll_before = app_entity.read(cx).doc.structured_scroll.offset();
         let yaml_popup_center = window.find("jinrai-picker-popup").bounds().center();

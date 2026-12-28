@@ -3182,3 +3182,230 @@ fn global_search_surfaces_guides_help_and_app_meta_above_noisy_sessions(cx: &mut
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn dropdown_popovers_auto_size_for_long_labels_and_resize_smoothly(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-picker-autosize-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Long model IDs auto-expand Model dropdown past old 460px ceiling (zero truncation!)
+        let long_model = "anthropic/claude-sonnet-4-20250514:thinking-extended-context-preview";
+        app_entity.update(cx, |app, cx| {
+            app.llm.models = vec![
+                OllamaModelInfo {
+                    name: long_model.to_string(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                    is_cloud: false,
+                    supports_thinking: None,
+                },
+                OllamaModelInfo {
+                    name: "gemma4:latest".to_string(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                    is_cloud: false,
+                    supports_thinking: None,
+                },
+            ];
+            app.open_picker(PickerKind::Model, window, cx);
+        });
+        window.render_frame(cx);
+        let pop_b = window.find("jinrai-picker-popup").bounds();
+        assert!(
+            pop_b.size.width > px(500.),
+            "Model dropdown must auto-expand for 68-char model name (got width={:?})",
+            pop_b.size.width
+        );
+        assert!(
+            pop_b.right() <= px(1280.) && pop_b.bottom() <= px(820.),
+            "Auto-sized Model dropdown must fit inside viewport: {pop_b:?}"
+        );
+        assert!(window.find("picker-resize-right").visible());
+        assert!(window.find("picker-resize-v").visible());
+        assert!(window.find("picker-resize-corner").visible());
+
+        // 2. Dragging bottom-right resize corner smoothly resizes wider & taller; double-click resets
+        let corner_pt = window.find("picker-resize-corner").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: corner_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(corner_pt.x + px(110.), corner_pt.y + px(95.)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(corner_pt.x + px(110.), corner_pt.y + px(95.)),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let resized_b = window.find("jinrai-picker-popup").bounds();
+        assert!(
+            resized_b.size.width > pop_b.size.width + px(80.)
+                && resized_b.size.height > pop_b.size.height + px(60.),
+            "Dragging picker-resize-corner must resize dropdown wider and taller: before={pop_b:?}, after={resized_b:?}"
+        );
+        // Double-click right edge resets back to auto-fit width
+        let right_pt = window.find("picker-resize-right").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: right_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .overlays
+                .picker_custom_sizes
+                .get(&PickerKind::Model)
+                .is_none(),
+            "Double-clicking resize edge must reset custom picker size back to auto-fit"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 3. ProviderTimeout dropdown auto-sizes wide enough for full title + count + Unlimited option
+        app_entity.update(cx, |app, cx| {
+            app.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx);
+            app.open_picker(PickerKind::ProviderTimeout, window, cx);
+        });
+        window.render_frame(cx);
+        let timeout_b = window.find("jinrai-picker-popup").bounds();
+        assert!(
+            timeout_b.size.width >= px(380.),
+            "ProviderTimeout dropdown must auto-size for header + Unlimited label (got {:?})",
+            timeout_b.size.width
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 4. Upward-opening Session dropdown fits cleanly inside viewport and scales with font size
+        app_entity.update(cx, |app, cx| {
+            app.comfy.modal_open = false;
+            app.config.ui.font_size = 18.0;
+            app.open_picker(PickerKind::Session, window, cx);
+        });
+        window.render_frame(cx);
+        let sess_b = window.find("jinrai-picker-popup").bounds();
+        assert!(
+            sess_b.origin.x >= px(0.)
+                && sess_b.origin.y >= px(0.)
+                && sess_b.right() <= px(1280.)
+                && sess_b.bottom() <= px(820.),
+            "Session dropdown must stay inside viewport at 18px font: {sess_b:?}"
+        );
+        let scaled_menu = app_entity.read(cx).select_menu_width(140.0);
+        assert!(
+            scaled_menu > px(170.),
+            "select_menu_width must scale up proportionally at 18px font (got {scaled_menu:?})"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn inline_markdown_help_parser_and_fenced_markdown_results_unwrapping() {
+    // 1. Help & What's New inline markdown parser strips backticks/bold/italic cleanly into spans
+    let (clean, spans) = parse_inline_markdown_spans(
+        "Toggle **Global `Online`** ON, run `ollama pull qwen3:8b`, and press *Esc* (2 * 3 = 6).",
+    );
+    assert_eq!(
+        clean,
+        "Toggle Global Online ON, run ollama pull qwen3:8b, and press Esc (2 * 3 = 6)."
+    );
+    assert!(!clean.contains('`'), "No raw backticks should remain: {clean}");
+    assert!(spans.iter().any(|(r, k)| *k == InlineMdKind::Code && &clean[r.clone()] == "Online"));
+    assert!(spans.iter().any(|(r, k)| *k == InlineMdKind::Code && &clean[r.clone()] == "ollama pull qwen3:8b"));
+    assert!(spans.iter().any(|(r, k)| *k == InlineMdKind::Bold && &clean[r.clone()] == "Global Online"));
+    assert!(spans.iter().any(|(r, k)| *k == InlineMdKind::Italic && &clean[r.clone()] == "Esc"));
+
+    // 2. Results formatter unwraps ```markdown / ```md blocks with preamble, postscript & nested code fences
+    let reply = "Here is the guide you requested:\n\n```markdown\n# Setup Guide\n\nRun this:\n\n```bash\ncargo test --workspace\n```\n\n| Step | Status |\n| --- | --- |\n| Build | **Ready** |\n```\n\nLet me know if you want changes!";
+    let empty_exp = std::collections::HashSet::new();
+    let formatted = format_turn_data_blocks_for_display("t1", reply, &empty_exp);
+    assert!(
+        !formatted.contains("```markdown"),
+        "Outer ```markdown fence must unwrap cleanly for Results rendering: {formatted}"
+    );
+    assert!(formatted.contains("# Setup Guide"));
+    assert!(
+        formatted.contains("```bash\ncargo test --workspace\n```"),
+        "Nested code block inside ```markdown must stay intact: {formatted}"
+    );
+    assert!(formatted.contains("| Build | **Ready** |"));
+    assert!(formatted.contains("Let me know if you want changes!"));
+
+    // 3. Non-markdown code blocks (rust/json/etc.) stay fenced verbatim
+    let code_reply = "Snippet:\n\n```rust\nfn main() {}\n```";
+    let code_fmt = format_turn_data_blocks_for_display("t2", code_reply, &empty_exp);
+    assert!(code_fmt.contains("```rust\nfn main() {}\n```"));
+
+    // 4. Live streaming unwraps an opening ```markdown fence immediately while tokens arrive
+    let partial = "```markdown\n## Streaming Title\n\n- **Point 1**";
+    let live = format_streaming_markdown_for_display(partial);
+    assert!(live.starts_with("## Streaming Title"));
+    assert!(!live.contains("```markdown"));
+}
+

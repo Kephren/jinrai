@@ -134,6 +134,7 @@ use jinrai_core::{
     load_workbook_file,
     lookup_cached_thumbnail, match_replacement_case, match_word_case, materialize_markdown_diagrams, model_family_hint,
     extract_inline_think_blocks, normalize_assistant_output, normalize_draw_prompt_reply,
+    normalize_markdown_structure,
     normalize_lexicon_ai_markdown,
     ollama::DEFAULT_OLLAMA_URL,
     parse_ai_fit_response, parse_ai_reverse_response, parse_board_args, parse_changelog, parse_chart_command, parse_deck_matrix_args,
@@ -1486,7 +1487,12 @@ impl Render for JinraiApp {
                 el.child(self.render_negative_prompt_popover(cx))
             })
             .when_some(self.overlays.active_picker, |el, kind| {
-                el.child(self.render_active_picker_overlay(kind, cx))
+                let vp = window.viewport_size();
+                el.child(self.render_active_picker_overlay(
+                    kind,
+                    (f32::from(vp.width), f32::from(vp.height)),
+                    cx,
+                ))
             })
             .when(self.deck.matrix_menu_open, |el| {
                 el.child(self.render_deck_matrix_multiselect_overlay(cx))
@@ -1644,8 +1650,11 @@ impl Render for JinraiApp {
                         .occlude()
                         .map(|d| match edge {
                             LexiconResizeEdge::Right => d.cursor_col_resize(),
-                            LexiconResizeEdge::Top => d.cursor_row_resize(),
+                            LexiconResizeEdge::Top | LexiconResizeEdge::Bottom => {
+                                d.cursor_row_resize()
+                            }
                             LexiconResizeEdge::TopRight => d.cursor_nesw_resize(),
+                            LexiconResizeEdge::BottomRight => d.cursor_nwse_resize(),
                         })
                         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                             this.handle_lexicon_resize_move(ev, cx);

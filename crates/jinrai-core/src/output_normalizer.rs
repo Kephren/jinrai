@@ -227,7 +227,7 @@ fn unwrap_single_outer_markdown_fence(input: &str) -> String {
         return trimmed.to_string();
     };
     let info_trim = info.trim().to_ascii_lowercase();
-    if info_trim != "markdown" && info_trim != "md" {
+    if !matches!(info_trim.as_str(), "markdown" | "md" | "gfm" | "commonmark") {
         return trimmed.to_string();
     }
 
@@ -325,7 +325,7 @@ fn looks_like_table_row(line: &str) -> bool {
 /// - Inserts missing blank lines before & after GFM tables glued to prose.
 /// - Collapses 4+ consecutive blank lines outside code blocks down to 2 blank lines.
 /// - Auto-closes any unclosed code fence at EOF with matching fence char & length.
-fn normalize_markdown_structure(input: &str) -> String {
+pub fn normalize_markdown_structure(input: &str) -> String {
     let lines: Vec<&str> = input.split('\n').collect();
     let n = lines.len();
     let mut out: Vec<String> = Vec::with_capacity(n + 8);

@@ -144,7 +144,7 @@ pub use online::{
 pub use output_normalizer::{
     NormalizedAssistantOutput, build_validator_repair_prompt, clean_extracted_prompt_card,
     extract_best_snippet, extract_inline_think_blocks, extract_json_image_prompt,
-    looks_like_raw_json_blob, normalize_assistant_output,
+    looks_like_raw_json_blob, normalize_assistant_output, normalize_markdown_structure,
 };
 pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SLASH_COMMAND_ALIASES, SlashCommandSpec,

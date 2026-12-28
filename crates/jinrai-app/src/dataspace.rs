@@ -178,8 +178,10 @@ impl JinraiApp {
         let valid_idx = section_idx.filter(|&i| i < self.doc.active_md_sections.len());
         let changed = self.doc.active_md_section != valid_idx;
         self.doc.active_md_section = valid_idx;
-        if valid_idx.is_some() && self.workspace.dataspace_depth == 0 {
-            self.workspace.dataspace_depth = 1;
+        if let Some(idx) = valid_idx {
+            let levels: Vec<usize> = self.doc.active_md_sections.iter().map(|s| s.level).collect();
+            let chain_len = heading_ancestor_chain(&levels, idx).len();
+            self.workspace.dataspace_depth = (chain_len as u8).max(1);
         }
         self.sync_doc_views(window, cx);
         if changed {
@@ -222,9 +224,13 @@ impl JinraiApp {
                     .map(|n| n.path.clone())
             });
         let doc = analyze_structured_doc(rel, content, fmt);
-        let next_node = prev_path
-            .and_then(|p| doc.nodes.iter().position(|n| n.path == p))
-            .or_else(|| (!doc.nodes.is_empty()).then_some(0));
+        let next_node = if self.workspace.dataspace_depth == 0 {
+            None
+        } else {
+            prev_path
+                .and_then(|p| doc.nodes.iter().position(|n| n.path == p))
+                .or_else(|| (!doc.nodes.is_empty()).then_some(0))
+        };
         let total_pages = doc
             .line_index
             .line_count()
@@ -247,18 +253,19 @@ impl JinraiApp {
         let total_lines = doc.line_index.line_count().max(1);
         let line = line_1based.clamp(1, total_lines);
         let node_idx = doc.innermost_node_at_line(line);
-        let (node_label, span_lines) = node_idx
+        let (node_label, span_lines, node_depth) = node_idx
             .and_then(|i| doc.nodes.get(i))
             .map(|n| {
                 (
                     format!(" ({})", n.path),
                     n.line_end.saturating_sub(n.line_start) + 1,
+                    (n.depth as u8).max(1),
                 )
             })
-            .unwrap_or_else(|| (String::new(), 1));
+            .unwrap_or_else(|| (String::new(), 1, 0));
         self.doc.active_structured_node = node_idx;
-        if node_idx.is_some() && self.workspace.dataspace_depth == 0 {
-            self.workspace.dataspace_depth = 1;
+        if node_depth > 0 {
+            self.workspace.dataspace_depth = node_depth;
         }
         self.scroll_structured_line_into_view(line, span_lines, true);
         self.status_text = SharedString::from(format!("Jumped to L{line}{node_label}"));
@@ -639,6 +646,9 @@ impl JinraiApp {
         if !same_doc {
             self.doc.active_pdf_page = 0;
             self.doc.active_pdf_page_image = None;
+            if self.workspace.dataspace_depth > 1 {
+                self.workspace.dataspace_depth = 1;
+            }
         }
         self.persist_active_workspace();
 
@@ -847,6 +857,9 @@ impl JinraiApp {
                 self.workspace.editing_snippet = None;
                 self.workspace.active_doc = Some(norm_rel.clone());
                 self.doc.title = SharedString::from(norm_rel.clone());
+                if self.workspace.dataspace_depth > 1 {
+                    self.workspace.dataspace_depth = 1;
+                }
                 if open_column && !self.layout.zen_mode {
                     self.layout.doc_col_open = true;
                 }
@@ -895,8 +908,10 @@ impl JinraiApp {
             .unwrap_or_else(|| format!("All sections ({})", doc.sections.len()));
         let changed = self.doc.active_html_section != valid_idx;
         self.doc.active_html_section = valid_idx;
-        if valid_idx.is_some() && self.workspace.dataspace_depth == 0 {
-            self.workspace.dataspace_depth = 1;
+        if let Some(idx) = valid_idx {
+            let levels: Vec<usize> = doc.sections.iter().map(|s| s.level as usize).collect();
+            let chain_len = heading_ancestor_chain(&levels, idx).len();
+            self.workspace.dataspace_depth = (chain_len as u8).max(1);
         }
         self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
@@ -947,6 +962,9 @@ impl JinraiApp {
                 self.workspace.editing_snippet = None;
                 self.workspace.active_doc = Some(norm_rel.clone());
                 self.doc.title = SharedString::from(norm_rel.clone());
+                if self.workspace.dataspace_depth > 1 {
+                    self.workspace.dataspace_depth = 1;
+                }
                 if open_column && !self.layout.zen_mode {
                     self.layout.doc_col_open = true;
                 }
@@ -1002,8 +1020,10 @@ impl JinraiApp {
             .unwrap_or_else(|| format!("All sections ({})", doc.sections.len()));
         let changed = self.doc.active_word_section != valid_idx;
         self.doc.active_word_section = valid_idx;
-        if valid_idx.is_some() && self.workspace.dataspace_depth == 0 {
-            self.workspace.dataspace_depth = 1;
+        if let Some(idx) = valid_idx {
+            let levels: Vec<usize> = doc.sections.iter().map(|s| s.level as usize).collect();
+            let chain_len = heading_ancestor_chain(&levels, idx).len();
+            self.workspace.dataspace_depth = (chain_len as u8).max(1);
         }
         self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
@@ -1246,6 +1266,9 @@ impl JinraiApp {
         self.clear_pending_ws_approvals();
         if !same_doc {
             self.doc.active_deck_slide = 0;
+            if self.workspace.dataspace_depth > 1 {
+                self.workspace.dataspace_depth = 1;
+            }
         }
         self.persist_active_workspace();
 
@@ -1635,19 +1658,44 @@ impl JinraiApp {
                 let rel = wb.rel_path.clone();
                 let sh_ident = format_dataspace_ident(&sh.name);
                 let has_header = sh.has_header;
-                if self.workspace.dataspace_depth == 2 && rows > 0 {
-                    let cur = self.doc.active_table_selected_row.unwrap_or(0) as i32;
-                    let next = (cur + delta).clamp(0, rows as i32 - 1) as usize;
-                    let cur_col = self.doc.active_table_selected_col;
-                    self.doc.active_table_selected_row = Some(next);
-                    self.doc.active_table_selected_cell = cur_col.map(|c| (next, c));
-                    self.scroll_table_row_col_into_view(Some(next), cur_col, false);
-                    self.status_text = SharedString::from(format!(
-                        "{rel}::{sh_ident}.row[{}]",
-                        next + 1
-                    ));
-                    cx.notify();
-                    return;
+                if self.workspace.dataspace_depth == 2 {
+                    // Column mode: if a column header was selected (no row), step columns cleanly!
+                    if self.doc.active_table_selected_col.is_some()
+                        && self.doc.active_table_selected_row.is_none()
+                        && cols > 0
+                    {
+                        let cur_c = self.doc.active_table_selected_col.unwrap_or(0) as i32;
+                        let next_c = (cur_c + delta).clamp(0, cols as i32 - 1) as usize;
+                        let col_key = sh
+                            .columns
+                            .get(next_c)
+                            .map(|c| c.key.clone())
+                            .unwrap_or_else(|| excel_col_letter(next_c));
+                        self.doc.active_table_selected_col = Some(next_c);
+                        self.doc.active_table_selected_row = None;
+                        self.doc.active_table_selected_cell = None;
+                        self.scroll_table_row_col_into_view(None, Some(next_c), false);
+                        self.status_text = SharedString::from(format!(
+                            "{rel}::{sh_ident}.col[{col_key}]"
+                        ));
+                        cx.notify();
+                        return;
+                    }
+                    // Row mode: step rows without accidentally reviving stale col/cell selections!
+                    if rows > 0 {
+                        let cur = self.doc.active_table_selected_row.unwrap_or(0) as i32;
+                        let next = (cur + delta).clamp(0, rows as i32 - 1) as usize;
+                        self.doc.active_table_selected_row = Some(next);
+                        self.doc.active_table_selected_col = None;
+                        self.doc.active_table_selected_cell = None;
+                        self.scroll_table_row_col_into_view(Some(next), None, false);
+                        self.status_text = SharedString::from(format!(
+                            "{rel}::{sh_ident}.row[{}]",
+                            next + 1
+                        ));
+                        cx.notify();
+                        return;
+                    }
                 }
                 if self.workspace.dataspace_depth >= 3 && cols > 0 {
                     let r = self.doc.active_table_selected_row.unwrap_or(0).min(rows.saturating_sub(1));
@@ -1692,65 +1740,100 @@ impl JinraiApp {
             return;
         }
 
-        // 4. HTML: Prev / Next section
-        if let Some(html) = self.doc.active_html.as_ref() {
-            let total = html.sections.len();
-            if total > 0 {
-                let next = match self.doc.active_html_section {
-                    None => if delta >= 0 { 0 } else { total - 1 },
-                    Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
-                };
+        // 4. HTML: Prev / Next sibling heading at the active hierarchy level
+        if let Some(html) = self.doc.active_html.as_ref()
+            && !html.sections.is_empty()
+        {
+            let levels: Vec<usize> = html.sections.iter().map(|s| s.level as usize).collect();
+            let next_opt = if let Some(cur) = self.doc.active_html_section {
+                let chain = heading_ancestor_chain(&levels, cur);
+                let parent = chain.len().checked_sub(2).and_then(|i| chain.get(i).copied());
+                let siblings = heading_direct_children(&levels, parent);
+                siblings
+                    .iter()
+                    .position(|&i| i == cur)
+                    .map(|pos| siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize])
+                    .or_else(|| siblings.first().copied())
+            } else {
+                let roots = heading_direct_children(&levels, None);
+                if delta >= 0 {
+                    roots.first().copied()
+                } else {
+                    roots.last().copied()
+                }
+            };
+            if let Some(next) = next_opt {
                 self.select_html_section(Some(next), Some(window), cx);
             }
             return;
         }
 
-        // 4b. Word / OpenDocument (.docx/.odt): Prev / Next section
-        if let Some(word) = self.doc.active_word.as_ref() {
-            let total = word.sections.len();
-            if total > 0 {
-                let next = match self.doc.active_word_section {
-                    None => if delta >= 0 { 0 } else { total - 1 },
-                    Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
-                };
+        // 4b. Word / OpenDocument (.docx/.odt): Prev / Next sibling heading at the active hierarchy level
+        if let Some(word) = self.doc.active_word.as_ref()
+            && !word.sections.is_empty()
+        {
+            let levels: Vec<usize> = word.sections.iter().map(|s| s.level as usize).collect();
+            let next_opt = if let Some(cur) = self.doc.active_word_section {
+                let chain = heading_ancestor_chain(&levels, cur);
+                let parent = chain.len().checked_sub(2).and_then(|i| chain.get(i).copied());
+                let siblings = heading_direct_children(&levels, parent);
+                siblings
+                    .iter()
+                    .position(|&i| i == cur)
+                    .map(|pos| siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize])
+                    .or_else(|| siblings.first().copied())
+            } else {
+                let roots = heading_direct_children(&levels, None);
+                if delta >= 0 {
+                    roots.first().copied()
+                } else {
+                    roots.last().copied()
+                }
+            };
+            if let Some(next) = next_opt {
                 self.select_word_section(Some(next), Some(window), cx);
             }
             return;
         }
 
-        // 5. Structured Data (JSON / YAML / TOML / XML): Prev / Next sibling node at current depth
+        // 5. Structured Data (JSON / YAML / TOML / XML): Prev / Next sibling ONLY at the active level
         if let Some(doc) = self.doc.active_structured.as_ref()
             && !doc.nodes.is_empty()
         {
-            let target_depth = self
-                .doc.active_structured_node
-                .and_then(|i| doc.nodes.get(i))
-                .map(|n| n.depth)
-                .unwrap_or(1);
-            let siblings: Vec<usize> = doc
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.depth == target_depth)
-                .map(|(i, _)| i)
-                .collect();
+            let chain = self.structured_ancestor_chain();
+            let siblings = if chain.is_empty() {
+                Self::structured_direct_children(doc, None)
+            } else {
+                let parent = chain.len().checked_sub(2).and_then(|i| chain.get(i).copied());
+                Self::structured_direct_children(doc, parent)
+            };
             if !siblings.is_empty() {
                 let next_idx = match self
                     .doc.active_structured_node
                     .and_then(|cur| siblings.iter().position(|&i| i == cur))
                 {
-                    Some(pos) => siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize],
-                    None => if delta >= 0 { siblings[0] } else { *siblings.last().unwrap() },
+                    Some(pos) => {
+                        siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize]
+                    }
+                    None => {
+                        if delta >= 0 {
+                            siblings[0]
+                        } else {
+                            *siblings.last().unwrap()
+                        }
+                    }
                 };
-                let (path, line, span_lines) = {
+                let (path, line, span_lines, depth) = {
                     let n = &doc.nodes[next_idx];
                     (
                         n.path.clone(),
                         n.line_start,
                         n.line_end.saturating_sub(n.line_start) + 1,
+                        n.depth,
                     )
                 };
                 self.doc.active_structured_node = Some(next_idx);
+                self.workspace.dataspace_depth = (depth as u8).max(1);
                 self.scroll_structured_line_into_view(line, span_lines, false);
                 self.status_text = SharedString::from(format!("Dataspace: {path} (L{line})"));
                 cx.notify();
@@ -1758,14 +1841,34 @@ impl JinraiApp {
             return;
         }
 
-        // 6. Markdown: Prev / Next section
+        // 6. Markdown: Prev / Next sibling heading at the active hierarchy level
         if !self.doc.active_md_sections.is_empty() {
-            let total = self.doc.active_md_sections.len();
-            let next = match self.doc.active_md_section {
-                None => if delta >= 0 { 0 } else { total - 1 },
-                Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
+            let levels: Vec<usize> = self
+                .doc
+                .active_md_sections
+                .iter()
+                .map(|s| s.level)
+                .collect();
+            let next_opt = if let Some(cur) = self.doc.active_md_section {
+                let chain = heading_ancestor_chain(&levels, cur);
+                let parent = chain.len().checked_sub(2).and_then(|i| chain.get(i).copied());
+                let siblings = heading_direct_children(&levels, parent);
+                siblings
+                    .iter()
+                    .position(|&i| i == cur)
+                    .map(|pos| siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize])
+                    .or_else(|| siblings.first().copied())
+            } else {
+                let roots = heading_direct_children(&levels, None);
+                if delta >= 0 {
+                    roots.first().copied()
+                } else {
+                    roots.last().copied()
+                }
             };
-            self.select_md_section(Some(next), Some(window), cx);
+            if let Some(next) = next_opt {
+                self.select_md_section(Some(next), Some(window), cx);
+            }
             return;
         }
 
@@ -1803,20 +1906,39 @@ impl JinraiApp {
                     self.workspace.dataspace_depth.saturating_sub(1)
                 };
                 self.workspace.dataspace_depth = next_d;
+                if next_d <= 1 {
+                    // Ascending to Sheet (1) or File (0) clears row/col/cell sub-selections so
+                    // breadcrumbs and Alt+←/→ stay 100% synchronized with the active level.
+                    self.doc.active_table_selected_cell = None;
+                    self.doc.active_table_selected_row = None;
+                    self.doc.active_table_selected_col = None;
+                } else if next_d == 2 {
+                    // Ascending from Cell (3) -> Row (2) clears cell & column focus, keeping the row.
+                    let kept_row = self
+                        .doc
+                        .active_table_selected_cell
+                        .map(|(r, _)| r)
+                        .or(self.doc.active_table_selected_row)
+                        .or(Some(0));
+                    self.doc.active_table_selected_cell = None;
+                    self.doc.active_table_selected_col = None;
+                    self.doc.active_table_selected_row = kept_row;
+                }
                 if next_d == 0 {
-                    self.status_text = SharedString::from(format!(
+                    self.status_text = SharedString::from(sc_hint(format!(
                         "Depth 0 (Files): {rel} — Alt+←/→ cycles files"
-                    ));
+                    )));
                 } else if next_d == 1 {
-                    self.status_text = SharedString::from(format!(
+                    self.status_text = SharedString::from(sc_hint(format!(
                         "Depth 1 (Sheets): {rel}::{} — Alt+←/→ cycles worksheets",
                         format_dataspace_ident(&sh_name)
-                    ));
+                    )));
                 } else {
-                    self.status_text = SharedString::from(format!(
-                        "Depth 2 (Rows): {rel}::{} — Alt+←/→ cycles rows",
-                        format_dataspace_ident(&sh_name)
-                    ));
+                    self.status_text = SharedString::from(sc_hint(format!(
+                        "Depth 2 (Rows): {rel}::{}.row[{}] — Alt+←/→ cycles rows",
+                        format_dataspace_ident(&sh_name),
+                        self.doc.active_table_selected_row.unwrap_or(0) + 1
+                    )));
                 }
             } else {
                 let next_d = if self.workspace.dataspace_depth == 0 && num_sheets <= 1 {
@@ -1825,15 +1947,23 @@ impl JinraiApp {
                     (self.workspace.dataspace_depth + 1).min(3)
                 };
                 self.workspace.dataspace_depth = next_d;
-                if next_d >= 2 && self.doc.active_table_selected_row.is_none() {
-                    self.doc.active_table_selected_row = Some(0);
-                }
-                if next_d >= 3 && self.doc.active_table_selected_col.is_none() {
-                    self.doc.active_table_selected_col = Some(0);
-                    self.doc.active_table_selected_cell = Some((
-                        self.doc.active_table_selected_row.unwrap_or(0),
-                        0,
-                    ));
+                if next_d == 1 {
+                    self.doc.active_table_selected_cell = None;
+                    self.doc.active_table_selected_row = None;
+                    self.doc.active_table_selected_col = None;
+                } else if next_d == 2 {
+                    self.doc.active_table_selected_cell = None;
+                    if self.doc.active_table_selected_row.is_none()
+                        && self.doc.active_table_selected_col.is_none()
+                    {
+                        self.doc.active_table_selected_row = Some(0);
+                    }
+                } else if next_d >= 3 {
+                    let r = self.doc.active_table_selected_row.unwrap_or(0);
+                    let c = self.doc.active_table_selected_col.unwrap_or(0);
+                    self.doc.active_table_selected_row = Some(r);
+                    self.doc.active_table_selected_col = Some(c);
+                    self.doc.active_table_selected_cell = Some((r, c));
                 }
                 if next_d >= 2 {
                     self.scroll_table_row_col_into_view(
@@ -1895,13 +2025,13 @@ impl JinraiApp {
                 }
             } else {
                 let next_idx = if let Some(cur_idx) = self.doc.active_structured_node {
-                    let cur_depth = doc.nodes[cur_idx].depth;
-                    let cur_end = doc.nodes[cur_idx].line_end;
-                    ((cur_idx + 1)..doc.nodes.len()).find(|&i| {
-                        doc.nodes[i].line_start <= cur_end && doc.nodes[i].depth == cur_depth + 1
-                    })
+                    Self::structured_direct_children(doc, Some(cur_idx))
+                        .into_iter()
+                        .next()
                 } else {
-                    Some(0)
+                    Self::structured_direct_children(doc, None)
+                        .into_iter()
+                        .next()
                 };
                 if let Some(ni) = next_idx {
                     let (path, line_start, span_lines, depth) = {
@@ -1927,49 +2057,134 @@ impl JinraiApp {
             return;
         }
 
-        // Markdown / HTML / PDF / Slide Deck: Depth 0 (Files) <-> Depth 1 (Sections / Pages / Slides)
-        if ascend {
-            if self.doc.active_md_section.is_some() {
-                self.select_md_section(None, Some(window), cx);
-                self.workspace.dataspace_depth = 0;
-            } else if self.doc.active_html_section.is_some() {
-                self.select_html_section(None, Some(window), cx);
-                self.workspace.dataspace_depth = 0;
-            } else if self.doc.active_word_section.is_some() {
-                self.select_word_section(None, Some(window), cx);
-                self.workspace.dataspace_depth = 0;
-            } else {
-                self.workspace.dataspace_depth = 0;
-                let fname = self
-                    .workspace.active_doc
-                    .as_deref()
-                    .unwrap_or("Workspace");
-                self.status_text = SharedString::from(format!(
-                    "Depth 0 (Files): {fname} — Alt+←/→ cycles files"
-                ));
-                cx.notify();
+        // Markdown / HTML / Word: true heading-level hierarchy (File(0) <-> H1(1) <-> H2(2) <-> H3(3) ...)
+        if !self.doc.active_md_sections.is_empty() {
+            let levels: Vec<usize> = self
+                .doc
+                .active_md_sections
+                .iter()
+                .map(|s| s.level)
+                .collect();
+            if ascend {
+                if let Some(cur) = self.doc.active_md_section {
+                    let chain = heading_ancestor_chain(&levels, cur);
+                    if chain.len() >= 2 {
+                        self.select_md_section(Some(chain[chain.len() - 2]), Some(window), cx);
+                    } else {
+                        self.select_md_section(None, Some(window), cx);
+                        self.workspace.dataspace_depth = 0;
+                        let fname = self.workspace.active_doc.as_deref().unwrap_or("Workspace");
+                        self.status_text = SharedString::from(sc_hint(format!(
+                            "Depth 0 (Files): {fname} — Alt+←/→ cycles files"
+                        )));
+                        cx.notify();
+                    }
+                } else {
+                    self.workspace.dataspace_depth = 0;
+                    let fname = self.workspace.active_doc.as_deref().unwrap_or("Workspace");
+                    self.status_text = SharedString::from(sc_hint(format!(
+                        "Depth 0 (Files): {fname} — Alt+←/→ cycles files"
+                    )));
+                    cx.notify();
+                }
+            } else if let Some(cur) = self.doc.active_md_section {
+                if let Some(first_child) = heading_direct_children(&levels, Some(cur)).into_iter().next() {
+                    self.select_md_section(Some(first_child), Some(window), cx);
+                } else {
+                    self.status_text = SharedString::from("Already at leaf heading");
+                    cx.notify();
+                }
+            } else if let Some(first_root) = heading_direct_children(&levels, None).into_iter().next() {
+                self.select_md_section(Some(first_root), Some(window), cx);
             }
+            return;
+        }
+
+        if let Some(html) = self.doc.active_html.as_ref()
+            && !html.sections.is_empty()
+        {
+            let levels: Vec<usize> = html.sections.iter().map(|s| s.level as usize).collect();
+            if ascend {
+                if let Some(cur) = self.doc.active_html_section {
+                    let chain = heading_ancestor_chain(&levels, cur);
+                    if chain.len() >= 2 {
+                        self.select_html_section(Some(chain[chain.len() - 2]), Some(window), cx);
+                    } else {
+                        self.select_html_section(None, Some(window), cx);
+                        self.workspace.dataspace_depth = 0;
+                        cx.notify();
+                    }
+                } else {
+                    self.workspace.dataspace_depth = 0;
+                    cx.notify();
+                }
+            } else if let Some(cur) = self.doc.active_html_section {
+                if let Some(first_child) = heading_direct_children(&levels, Some(cur)).into_iter().next() {
+                    self.select_html_section(Some(first_child), Some(window), cx);
+                } else {
+                    self.status_text = SharedString::from("Already at leaf heading");
+                    cx.notify();
+                }
+            } else if let Some(first_root) = heading_direct_children(&levels, None).into_iter().next() {
+                self.select_html_section(Some(first_root), Some(window), cx);
+            }
+            return;
+        }
+
+        if let Some(word) = self.doc.active_word.as_ref()
+            && !word.sections.is_empty()
+        {
+            let levels: Vec<usize> = word.sections.iter().map(|s| s.level as usize).collect();
+            if ascend {
+                if let Some(cur) = self.doc.active_word_section {
+                    let chain = heading_ancestor_chain(&levels, cur);
+                    if chain.len() >= 2 {
+                        self.select_word_section(Some(chain[chain.len() - 2]), Some(window), cx);
+                    } else {
+                        self.select_word_section(None, Some(window), cx);
+                        self.workspace.dataspace_depth = 0;
+                        cx.notify();
+                    }
+                } else {
+                    self.workspace.dataspace_depth = 0;
+                    cx.notify();
+                }
+            } else if let Some(cur) = self.doc.active_word_section {
+                if let Some(first_child) = heading_direct_children(&levels, Some(cur)).into_iter().next() {
+                    self.select_word_section(Some(first_child), Some(window), cx);
+                } else {
+                    self.status_text = SharedString::from("Already at leaf heading");
+                    cx.notify();
+                }
+            } else if let Some(first_root) = heading_direct_children(&levels, None).into_iter().next() {
+                self.select_word_section(Some(first_root), Some(window), cx);
+            }
+            return;
+        }
+
+        // PDF / Slide Deck / Plain prose: Depth 0 (Files) <-> Depth 1 (Pages / Slides)
+        if ascend {
+            self.workspace.dataspace_depth = 0;
+            let fname = self.workspace.active_doc.as_deref().unwrap_or("Workspace");
+            self.status_text = SharedString::from(sc_hint(format!(
+                "Depth 0 (Files): {fname} — Alt+←/→ cycles files"
+            )));
+            cx.notify();
         } else {
             self.workspace.dataspace_depth = 1;
-            if !self.doc.active_md_sections.is_empty() && self.doc.active_md_section.is_none() {
-                self.select_md_section(Some(0), Some(window), cx);
-            } else if self.doc.active_html.is_some() && self.doc.active_html_section.is_none() {
-                self.select_html_section(Some(0), Some(window), cx);
-            } else if self.doc.active_word.is_some() && self.doc.active_word_section.is_none() {
-                self.select_word_section(Some(0), Some(window), cx);
-            } else if let Some(deck) = self.doc.active_deck.as_ref() {
-                self.status_text = SharedString::from(format!(
+            if let Some(deck) = self.doc.active_deck.as_ref() {
+                self.status_text = SharedString::from(sc_hint(format!(
                     "Depth 1 (Slides): {}::slide[{}] — Alt+←/→ steps slides",
                     deck.rel_path,
                     self.doc.active_deck_slide + 1
-                ));
+                )));
                 cx.notify();
             } else if let Some(pdf) = self.doc.active_pdf.as_ref() {
-                self.status_text = SharedString::from(format!(
+                self.status_text = SharedString::from(sc_hint(format!(
                     "Depth 1 (Pages): {}::page[{}] — Alt+←/→ steps pages",
                     pdf.rel_path,
                     self.doc.active_pdf_page + 1
-                ));
+                )));
                 cx.notify();
             }
         }
@@ -2563,15 +2778,7 @@ impl JinraiApp {
             return (addr, tip);
         }
         if let Some(addr) = self.focused_dataspace_address(true) {
-            let tip = if cfg!(target_os = "macos") {
-                format!(
-                    "/go {addr} — Click to insert • ⌘⌥←/→ breadth • ⌘⌥↑/↓ depth • ⌘⌥. concise path"
-                )
-            } else {
-                format!(
-                    "/go {addr} — Click to insert • Alt+←/→ breadth • Alt+↑/↓ depth • Alt+. concise path"
-                )
-            };
+            let tip = sc_hint(format!("Insert path into Prompt: {addr} (Alt+Shift+.)"));
             return (addr, tip);
         }
         (
@@ -2585,4 +2792,301 @@ impl JinraiApp {
         )
     }
 
+    /// Returns direct child indices of `parent_idx` (or top-level root nodes when `None`)
+    /// inside a preorder `LoadedStructuredDoc`.
+    pub(crate) fn structured_direct_children(
+        doc: &LoadedStructuredDoc,
+        parent_idx: Option<usize>,
+    ) -> Vec<usize> {
+        if doc.nodes.is_empty() {
+            return Vec::new();
+        }
+        match parent_idx {
+            None => {
+                let min_d = doc.nodes.iter().map(|n| n.depth).min().unwrap_or(1);
+                doc.nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.depth == min_d)
+                    .map(|(i, _)| i)
+                    .collect()
+            }
+            Some(pi) => {
+                let Some(parent) = doc.nodes.get(pi) else {
+                    return Vec::new();
+                };
+                let p_depth = parent.depth;
+                let mut descendants = Vec::new();
+                for (i, n) in doc.nodes.iter().enumerate().skip(pi + 1) {
+                    if n.depth <= p_depth {
+                        break;
+                    }
+                    descendants.push((i, n.depth));
+                }
+                let Some(min_child_d) = descendants.iter().map(|&(_, d)| d).min() else {
+                    return Vec::new();
+                };
+                descendants
+                    .into_iter()
+                    .filter(|&(_, d)| d == min_child_d)
+                    .map(|(i, _)| i)
+                    .collect()
+            }
+        }
+    }
+
+    /// Returns the enclosing ancestor chain `[root_idx, ..., active_idx]` for the active
+    /// structured node (empty at Depth 0 or when no node is selected).
+    pub(crate) fn structured_ancestor_chain(&self) -> Vec<usize> {
+        if self.workspace.dataspace_depth == 0 {
+            return Vec::new();
+        }
+        let Some(doc) = self.doc.active_structured.as_ref() else {
+            return Vec::new();
+        };
+        let Some(mut cur) = self
+            .doc
+            .active_structured_node
+            .filter(|&i| i < doc.nodes.len())
+        else {
+            return Vec::new();
+        };
+        let mut chain = vec![cur];
+        let mut cur_d = doc.nodes[cur].depth;
+        while cur > 0 {
+            if let Some(parent) = (0..cur).rev().find(|&i| doc.nodes[i].depth < cur_d) {
+                chain.push(parent);
+                cur = parent;
+                cur_d = doc.nodes[parent].depth;
+            } else {
+                break;
+            }
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Returns ONLY the sibling nodes at `level` along the active structured ancestor chain
+    /// (`level == 0` = top-level roots; `level == chain.len()` = direct children of active node).
+    pub(crate) fn structured_siblings_at_level(&self, level: usize) -> Vec<usize> {
+        let Some(doc) = self.doc.active_structured.as_ref() else {
+            return Vec::new();
+        };
+        if level == 0 {
+            return Self::structured_direct_children(doc, None);
+        }
+        let chain = self.structured_ancestor_chain();
+        if let Some(&parent_idx) = chain.get(level - 1) {
+            Self::structured_direct_children(doc, Some(parent_idx))
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Computes a clean per-level segment label relative to its parent node
+    /// (e.g. `milestones` -> `q1` -> `initial_skus`, or `channels` -> `[0]` -> `name`).
+    pub(crate) fn structured_segment_label(
+        doc: &LoadedStructuredDoc,
+        idx: usize,
+        parent_idx: Option<usize>,
+    ) -> String {
+        let Some(node) = doc.nodes.get(idx) else {
+            return String::new();
+        };
+        let raw_path = if doc.format == StructuredFormat::Xml {
+            node.path
+                .trim_start_matches('/')
+                .replace('/', ".")
+                .replace("[@", "[")
+        } else {
+            node.path.clone()
+        };
+        if let Some(pi) = parent_idx
+            && let Some(parent) = doc.nodes.get(pi)
+        {
+            let parent_path = if doc.format == StructuredFormat::Xml {
+                parent
+                    .path
+                    .trim_start_matches('/')
+                    .replace('/', ".")
+                    .replace("[@", "[")
+            } else {
+                parent.path.clone()
+            };
+            if let Some(rest) = raw_path.strip_prefix(&parent_path) {
+                let cleaned = rest.strip_prefix('.').unwrap_or(rest);
+                if !cleaned.is_empty() {
+                    return cleaned.to_string();
+                }
+            }
+        }
+        raw_path
+    }
+
+    /// Returns the heading ancestor chain `[h1_idx, ..., active_idx]` for Markdown (empty at Depth 0).
+    pub(crate) fn md_ancestor_chain(&self) -> Vec<usize> {
+        if self.workspace.dataspace_depth == 0 || self.doc.active_md_sections.is_empty() {
+            return Vec::new();
+        }
+        let Some(cur) = self
+            .doc
+            .active_md_section
+            .filter(|&i| i < self.doc.active_md_sections.len())
+        else {
+            return Vec::new();
+        };
+        let levels: Vec<usize> = self
+            .doc
+            .active_md_sections
+            .iter()
+            .map(|s| s.level)
+            .collect();
+        heading_ancestor_chain(&levels, cur)
+    }
+
+    pub(crate) fn md_siblings_at_level(&self, level: usize) -> Vec<usize> {
+        if self.doc.active_md_sections.is_empty() {
+            return Vec::new();
+        }
+        let levels: Vec<usize> = self
+            .doc
+            .active_md_sections
+            .iter()
+            .map(|s| s.level)
+            .collect();
+        if level == 0 {
+            return heading_direct_children(&levels, None);
+        }
+        let chain = self.md_ancestor_chain();
+        if let Some(&parent) = chain.get(level - 1) {
+            heading_direct_children(&levels, Some(parent))
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Returns the heading ancestor chain `[h1_idx, ..., active_idx]` for HTML (empty at Depth 0).
+    pub(crate) fn html_ancestor_chain(&self) -> Vec<usize> {
+        if self.workspace.dataspace_depth == 0 {
+            return Vec::new();
+        }
+        let Some(html) = self.doc.active_html.as_ref() else {
+            return Vec::new();
+        };
+        let Some(cur) = self
+            .doc
+            .active_html_section
+            .filter(|&i| i < html.sections.len())
+        else {
+            return Vec::new();
+        };
+        let levels: Vec<usize> = html.sections.iter().map(|s| s.level as usize).collect();
+        heading_ancestor_chain(&levels, cur)
+    }
+
+    pub(crate) fn html_siblings_at_level(&self, level: usize) -> Vec<usize> {
+        let Some(html) = self.doc.active_html.as_ref() else {
+            return Vec::new();
+        };
+        let levels: Vec<usize> = html.sections.iter().map(|s| s.level as usize).collect();
+        if level == 0 {
+            return heading_direct_children(&levels, None);
+        }
+        let chain = self.html_ancestor_chain();
+        if let Some(&parent) = chain.get(level - 1) {
+            heading_direct_children(&levels, Some(parent))
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Returns the heading ancestor chain `[h1_idx, ..., active_idx]` for Word/ODT (empty at Depth 0).
+    pub(crate) fn word_ancestor_chain(&self) -> Vec<usize> {
+        if self.workspace.dataspace_depth == 0 {
+            return Vec::new();
+        }
+        let Some(word) = self.doc.active_word.as_ref() else {
+            return Vec::new();
+        };
+        let Some(cur) = self
+            .doc
+            .active_word_section
+            .filter(|&i| i < word.sections.len())
+        else {
+            return Vec::new();
+        };
+        let levels: Vec<usize> = word.sections.iter().map(|s| s.level as usize).collect();
+        heading_ancestor_chain(&levels, cur)
+    }
+
+    pub(crate) fn word_siblings_at_level(&self, level: usize) -> Vec<usize> {
+        let Some(word) = self.doc.active_word.as_ref() else {
+            return Vec::new();
+        };
+        let levels: Vec<usize> = word.sections.iter().map(|s| s.level as usize).collect();
+        if level == 0 {
+            return heading_direct_children(&levels, None);
+        }
+        let chain = self.word_ancestor_chain();
+        if let Some(&parent) = chain.get(level - 1) {
+            heading_direct_children(&levels, Some(parent))
+        } else {
+            Vec::new()
+        }
+    }
+
+}
+
+/// Computes the enclosing heading ancestor chain `[root_idx, ..., active_idx]` from heading levels.
+pub(crate) fn heading_ancestor_chain(levels: &[usize], active_idx: usize) -> Vec<usize> {
+    if active_idx >= levels.len() {
+        return Vec::new();
+    }
+    let mut chain = vec![active_idx];
+    let mut cur_lvl = levels[active_idx];
+    for i in (0..active_idx).rev() {
+        if levels[i] < cur_lvl {
+            chain.push(i);
+            cur_lvl = levels[i];
+        }
+    }
+    chain.reverse();
+    chain
+}
+
+/// Computes ONLY the direct child headings of `parent_idx` (or top-level root headings when `None`).
+pub(crate) fn heading_direct_children(
+    levels: &[usize],
+    parent_idx: Option<usize>,
+) -> Vec<usize> {
+    match parent_idx {
+        None => {
+            let mut roots = Vec::new();
+            let mut min_so_far = usize::MAX;
+            for (i, &lvl) in levels.iter().enumerate() {
+                if lvl <= min_so_far {
+                    roots.push(i);
+                    min_so_far = lvl;
+                }
+            }
+            roots
+        }
+        Some(pi) => {
+            let Some(&p_lvl) = levels.get(pi) else {
+                return Vec::new();
+            };
+            let mut children = Vec::new();
+            let mut min_child = usize::MAX;
+            for (i, &lvl) in levels.iter().enumerate().skip(pi + 1) {
+                if lvl <= p_lvl {
+                    break;
+                }
+                if lvl <= min_child {
+                    children.push(i);
+                    min_child = lvl;
+                }
+            }
+            children
+        }
+    }
 }

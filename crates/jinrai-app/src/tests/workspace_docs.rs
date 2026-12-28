@@ -3008,20 +3008,29 @@ fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
         assert!(app_entity.read(cx).doc.active_word_show_comments);
         assert!(app_entity.read(cx).doc.content.contains("REVIEWER_COMMENT_MARKER"));
 
-        // Real click on WordSection picker -> Arrow Down + Enter navigates cleanly without leaking to Prompt
+        // Real click on WordLevel(0) picker -> Arrow Down + Enter navigates cleanly without leaking to Prompt
         window.click("word-section-select", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::WordSection)
+            Some(PickerKind::WordLevel(0))
         );
-        window.press("down", cx);
-        window.render_frame(cx);
         window.press("down", cx);
         window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).overlays.active_picker, None);
+        assert_eq!(app_entity.read(cx).doc.active_word_section, Some(0));
+        // Alt+Down descends from H1 (Some(0)) -> H2 (Some(1))!
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-down"
+            } else {
+                "alt-down"
+            },
+            cx,
+        );
+        window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.active_word_section, Some(1));
         assert!(app_entity.read(cx).prompt.input.read(cx).value().is_empty());
         assert!(window.find("word-show-all-btn").visible());

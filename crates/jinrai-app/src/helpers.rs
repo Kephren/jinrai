@@ -2093,20 +2093,57 @@ pub(crate) fn format_turn_data_blocks_for_display(
         if matches!(fc, Some('`' | '~')) {
             let ch = fc.unwrap();
             let flen = trimmed.chars().take_while(|&c| c == ch).count();
-            if flen >= 3 {
+            if flen >= 3 && (ch == '~' || !trimmed[flen..].contains('`')) {
                 let info = trimmed[flen..].trim();
+                let first_tok = info
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let is_table = matches!(first_tok.as_str(), "jinrai-table" | "jinrai_table");
+                let is_splice = matches!(first_tok.as_str(), "jinrai-splice" | "jinrai_splice");
+                let is_file = matches!(first_tok.as_str(), "jinrai-file" | "jinrai_file");
+                let is_markdown_fence =
+                    matches!(first_tok.as_str(), "markdown" | "md" | "gfm" | "commonmark")
+                        && !info.contains("path=")
+                        && !info.contains("file=");
+                let track_nested = flen == 3
+                    && (is_file
+                        || is_markdown_fence
+                        || info.contains("path=")
+                        || info.contains("file="));
+
                 let mut body_lines: Vec<&str> = Vec::new();
                 let mut closed = false;
                 let mut closing_line = "";
+                let mut inner_depth = 0usize;
                 for inner in lines.by_ref() {
                     let it = inner.trim();
                     if it.starts_with(ch)
                         && it.chars().take_while(|&c| c == ch).count() >= flen
                         && it.trim_start_matches(ch).trim().is_empty()
                     {
+                        if inner_depth > 0 {
+                            inner_depth -= 1;
+                            body_lines.push(inner);
+                            continue;
+                        }
                         closed = true;
                         closing_line = inner;
                         break;
+                    }
+                    if track_nested {
+                        let it_lead = inner.trim_start();
+                        if it_lead.starts_with(ch) {
+                            let ilen = it_lead.chars().take_while(|&c| c == ch).count();
+                            let iinfo = it_lead[ilen..].trim();
+                            if ilen >= 3
+                                && !iinfo.is_empty()
+                                && (ch == '~' || !iinfo.contains('`'))
+                            {
+                                inner_depth += 1;
+                            }
+                        }
                     }
                     body_lines.push(inner);
                 }
@@ -2119,17 +2156,25 @@ pub(crate) fn format_turn_data_blocks_for_display(
                     continue;
                 }
 
-                let first_tok = info
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
                 let raw_body = body_lines.join("\n");
                 let body_trim = raw_body.trim();
 
-                let is_table = matches!(first_tok.as_str(), "jinrai-table" | "jinrai_table");
-                let is_splice = matches!(first_tok.as_str(), "jinrai-splice" | "jinrai_splice");
-                let is_file = matches!(first_tok.as_str(), "jinrai-file" | "jinrai_file");
+                // Unwrap standalone ```markdown / ```md / ```gfm blocks emitted by any LLM
+                // so headings, lists, bold, inline code, tables, and nested code blocks render
+                // as rich formatted Markdown inside Results instead of raw monospace source.
+                if is_markdown_fence && !body_trim.is_empty() {
+                    let norm_body = normalize_markdown_structure(body_trim);
+                    if !first_out && !out.ends_with("\n\n") {
+                        push_line(&mut out, &mut first_out, "");
+                    }
+                    for ml in norm_body.lines() {
+                        push_line(&mut out, &mut first_out, ml);
+                    }
+                    if lines.peek().is_some_and(|next| !next.trim().is_empty()) {
+                        push_line(&mut out, &mut first_out, "");
+                    }
+                    continue;
+                }
 
                 if is_table || is_splice || is_file {
                     let block_key = format!("{turn_id}:{edit_block_idx}");
@@ -2268,6 +2313,178 @@ pub(crate) fn format_turn_data_blocks_for_display(
         push_line(&mut out, &mut first_out, line);
     }
     out
+}
+
+/// Formats live streaming assistant Markdown so an accidental opening ```` ```markdown ```` /
+/// ```` ```md ```` wrapper renders as rich Markdown immediately while tokens arrive instead of
+/// sitting as raw monospace text until the stream completes.
+pub(crate) fn format_streaming_markdown_for_display(raw: &str) -> String {
+    let trimmed_start = raw.trim_start_matches('\n');
+    let mut working = trimmed_start.to_string();
+    if let Some((first_line, rest)) = trimmed_start.split_once('\n') {
+        let t = first_line.trim_start();
+        if let Some(ch @ ('`' | '~')) = t.chars().next() {
+            let flen = t.chars().take_while(|&c| c == ch).count();
+            if flen >= 3 && (ch == '~' || !t[flen..].contains('`')) {
+                let info = t[flen..].trim().to_ascii_lowercase();
+                if matches!(info.as_str(), "markdown" | "md" | "gfm" | "commonmark") {
+                    working = rest.to_string();
+                    // Strip trailing closing fence if the stream already emitted it
+                    if let Some((before_last, last_line)) = working.rsplit_once('\n') {
+                        let lt = last_line.trim();
+                        if lt.starts_with(ch)
+                            && lt.chars().take_while(|&c| c == ch).count() >= flen
+                            && lt.trim_start_matches(ch).trim().is_empty()
+                        {
+                            working = before_last.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if working.contains("```") || working.contains("~~~") {
+        let empty_exp = std::collections::HashSet::new();
+        format_turn_data_blocks_for_display("streaming", &working, &empty_exp)
+    } else {
+        working
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InlineMdKind {
+    Code,
+    Bold,
+    Italic,
+}
+
+/// Parses inline Markdown spans (`` `code` ``, `` ``code`` ``, `**bold**`, `*italic*`) into clean
+/// display text plus byte-range style spans for GPUI `StyledText`. Unclosed delimiters stay literal.
+pub(crate) fn parse_inline_markdown_spans(
+    raw: &str,
+) -> (String, Vec<(std::ops::Range<usize>, InlineMdKind)>) {
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut spans: Vec<(std::ops::Range<usize>, InlineMdKind)> = Vec::new();
+    let mut i = 0usize;
+
+    while i < len {
+        // 1. Inline code: `...` or ``...``
+        if bytes[i] == b'`' {
+            let mut ticks = 0usize;
+            while i + ticks < len && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            let content_start = i + ticks;
+            let delim = &raw[i..content_start];
+            if let Some(rel_end) = raw[content_start..].find(delim) {
+                let code_raw = &raw[content_start..content_start + rel_end];
+                if !code_raw.is_empty() && !code_raw.contains('\n') {
+                    let start = out.len();
+                    out.push_str(code_raw);
+                    let end = out.len();
+                    spans.push((start..end, InlineMdKind::Code));
+                    i = content_start + rel_end + ticks;
+                    continue;
+                }
+            }
+            out.push_str(delim);
+            i = content_start;
+            continue;
+        }
+
+        // 2. Bold: **...** (may nest inline `code` spans inside!)
+        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*' {
+            let content_start = i + 2;
+            if let Some(rel_end) = raw[content_start..].find("**") {
+                let inner = &raw[content_start..content_start + rel_end];
+                if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                    let (inner_text, inner_spans) = parse_inline_markdown_spans(inner);
+                    let base = out.len();
+                    out.push_str(&inner_text);
+                    let end = out.len();
+                    spans.push((base..end, InlineMdKind::Bold));
+                    for (r, k) in inner_spans {
+                        spans.push(((base + r.start)..(base + r.end), k));
+                    }
+                    i = content_start + rel_end + 2;
+                    continue;
+                }
+            }
+            out.push_str("**");
+            i += 2;
+            continue;
+        }
+
+        // 3. Italic: *...* (require non-space boundaries so `2 * 3` stays literal)
+        if bytes[i] == b'*'
+            && i + 1 < len
+            && bytes[i + 1] != b'*'
+            && bytes[i + 1] != b' '
+        {
+            let content_start = i + 1;
+            if let Some(rel_end) = raw[content_start..].find('*') {
+                let inner = &raw[content_start..content_start + rel_end];
+                if !inner.is_empty() && !inner.ends_with(' ') && !inner.contains('\n') {
+                    let (inner_text, inner_spans) = parse_inline_markdown_spans(inner);
+                    let base = out.len();
+                    out.push_str(&inner_text);
+                    let end = out.len();
+                    spans.push((base..end, InlineMdKind::Italic));
+                    for (r, k) in inner_spans {
+                        spans.push(((base + r.start)..(base + r.end), k));
+                    }
+                    i = content_start + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+
+        // Regular UTF-8 char
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (out, spans)
+}
+
+/// Renders prose containing inline Markdown (`` `code` ``, `**bold**`, `*italic*`) as a crisp
+/// GPUI `StyledText` element with tinted inline code highlights and zero raw backticks.
+pub(crate) fn render_inline_markdown_text(raw: &str, code_fg: Hsla, bold_fg: Hsla) -> StyledText {
+    let (clean, spans) = parse_inline_markdown_spans(raw);
+    let code_style = HighlightStyle {
+        color: Some(code_fg),
+        font_weight: Some(FontWeight::MEDIUM),
+        background_color: Some(code_fg.opacity(0.14)),
+        ..Default::default()
+    };
+    let bold_style = HighlightStyle {
+        color: Some(bold_fg),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let italic_style = HighlightStyle {
+        font_style: Some(gpui_kit::FontStyle::Italic),
+        ..Default::default()
+    };
+    let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = spans
+        .into_iter()
+        .map(|(r, kind)| {
+            let st = match kind {
+                InlineMdKind::Code => code_style,
+                InlineMdKind::Bold => bold_style,
+                InlineMdKind::Italic => italic_style,
+            };
+            (r, st)
+        })
+        .collect();
+    if highlights.is_empty() {
+        StyledText::new(clean)
+    } else {
+        StyledText::new(clean).with_highlights(highlights)
+    }
 }
 
 fn infer_display_lang_for_snippet(path: &str, body: &str) -> &'static str {

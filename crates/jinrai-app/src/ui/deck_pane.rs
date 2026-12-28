@@ -2559,7 +2559,7 @@ impl JinraiApp {
                                     .small()
                                     .text_base()
                                     .accessibility_label("Matrix sweep axis")
-                                    .menu_width(px(156.)),
+                                    .menu_width(self.select_menu_width(176.)),
                             ),
                     )
                     .child(inline_axis_control)
@@ -3242,7 +3242,7 @@ impl JinraiApp {
                                             .small()
                                             .text_base()
                                             .accessibility_label("Sensory texture")
-                                            .menu_width(px(142.)),
+                                            .menu_width(self.select_menu_width(172.)),
                                     ),
                             ),
                     ),
@@ -3980,7 +3980,7 @@ impl JinraiApp {
                                     .small()
                                     .text_base()
                                     .accessibility_label("Spark category")
-                                    .menu_width(px(156.)),
+                                    .menu_width(self.select_menu_width(176.)),
                             ),
                     ),
             )

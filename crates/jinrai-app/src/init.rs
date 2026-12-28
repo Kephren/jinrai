@@ -134,6 +134,9 @@ impl JinraiApp {
             PickerKind::TableDelimiter,
             PickerKind::TableWriteQuotes,
             PickerKind::TableSheet,
+            PickerKind::TableRow,
+            PickerKind::TableColumn,
+            PickerKind::TableCell,
             PickerKind::StructuredPath,
             PickerKind::PdfPage,
             PickerKind::HtmlSection,
@@ -149,6 +152,26 @@ impl JinraiApp {
             PickerKind::DocHistorySnapshot,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
+        }
+        for lvl in 0..=12 {
+            picker_trigger_bounds.insert(
+                PickerKind::StructuredLevel(lvl),
+                Rc::new(Cell::new(Bounds::default())),
+            );
+        }
+        for lvl in 0..=6 {
+            picker_trigger_bounds.insert(
+                PickerKind::MarkdownLevel(lvl),
+                Rc::new(Cell::new(Bounds::default())),
+            );
+            picker_trigger_bounds.insert(
+                PickerKind::HtmlLevel(lvl),
+                Rc::new(Cell::new(Bounds::default())),
+            );
+            picker_trigger_bounds.insert(
+                PickerKind::WordLevel(lvl),
+                Rc::new(Cell::new(Bounds::default())),
+            );
         }
         let secrets_path = config_path
             .as_ref()
@@ -1675,6 +1698,7 @@ impl JinraiApp {
                 active_deck_show_notes: true,
                 active_deck_loading: false,
                 active_deck_load_seq: 0,
+                last_doc_click_pos: None,
             },
             deck: DeckState {
                 view: DeckViewMode::Grid,
@@ -1724,6 +1748,7 @@ impl JinraiApp {
                 picker_selected_idx: 0,
                 picker_scroll: ScrollHandle::new(),
                 picker_trigger_bounds,
+                picker_custom_sizes: HashMap::new(),
                 popover_resize_drag: None,
                 swallow_pointer_until_up: false,
                 modal_rects: HashMap::new(),

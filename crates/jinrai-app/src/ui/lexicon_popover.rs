@@ -29,6 +29,13 @@ impl JinraiApp {
                 self.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
                 self.lexicon.height = (start_h - dy).clamp(320.0, 760.0);
             }
+            LexiconResizeEdge::Bottom => {
+                self.lexicon.height = (start_h + dy).clamp(320.0, 760.0);
+            }
+            LexiconResizeEdge::BottomRight => {
+                self.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
+                self.lexicon.height = (start_h + dy).clamp(320.0, 760.0);
+            }
         }
         cx.notify();
         true
@@ -834,7 +841,7 @@ impl JinraiApp {
                                                 .small()
                                                 .text_base()
                                                 .accessibility_label("Word register")
-                                                .menu_width(px(142.)),
+                                                .menu_width(self.select_menu_width(164.)),
                                         ),
                                 ),
                         ),

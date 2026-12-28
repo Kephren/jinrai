@@ -3879,7 +3879,7 @@ impl JinraiApp {
                 "> `[{frame}]` *Waiting for {mlabel} — {secs}s…*\n\n"
             ));
         }
-        out.push_str(&clean_content);
+        out.push_str(&format_streaming_markdown_for_display(&clean_content));
         out
     }
 

@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.259] — 2026-12-27
+
+### Highlights
+- **True Per-Level Document Breadcrumbs & Restored `Alt+Arrows` Navigation:** Every active hierarchy level now has its own independent sibling dropdown (`file ▾ :: sheet ▾ . row[2] ▾ . [cell[B3] | ▾]`, `file ▾ :: milestones ▾ . q1 ▾ . [initial_skus | ▾]`, `guide.md ▾ :: Plan ▾ . Summary ▾ . [section[milestones] | ▾]`), with `Alt+↓` revealing the next level crumb, `Alt+←/→` iterating siblings at that level (and staying sticky at Depth 0 across files), and `Alt+↑` dropping the tail level cleanly.
+- **Auto-Sizing & Resizable Dropdown Popovers Across the Entire App:** All searchable pickers, `Select` menus, and context menus now auto-size to their content and font scale (with hover tooltips and draggable edge/corner resize handles).
+- **Rich Help Inline Markdown & Formatted Fenced Markdown in Results:** Fixed raw backticks/bold/italic in `F1 → Guides` and `What's New`, and fixed fenced ```` ```markdown ```` blocks from any LLM rendering as raw text in Results and live streaming.
+
+### Fixed
+- **Auto-Sizing & Resizable Dropdown Popovers Across the Entire App:** Audited and upgraded every dropdown popover, `Select` menu, and context menu so text no longer gets cut off at default or larger font scales:
+  - All 37 searchable dropdown pickers (`Model`, `Provider`, `Timeout`, `Workflow`, `Aspect Ratio`, `Workspace Files`, `Structured Outline`, `Markdown/Word/PDF/HTML/Slide` sections, `Backup Snapshots`, `Export`, `Fonts`, `Table` options, `Sessions`, etc.) now **auto-size to their longest item, header, and active UI font scale** (up to `760px`, clamped cleanly to the viewport), show full-text hover tooltips on every row, and include **draggable edge & corner resize handles** (remembered per dropdown; double-click any edge to snap back to auto-fit).
+  - All 13 top-bar, Deck, Lexicon, and ComfyUI `Select` dropdown menus now scale proportionally with UI font size with generous menu widths so labels like `Auto ✦ (32k)`, `Atmospheric`, `Aspect Ratios`, and `All Categories` never clip.
+  - All 4 right-click context menus (Image, Word-Web, Spark, Timeline) and the Turn Actions popover now auto-fit their content with font-scaled minimum widths and viewport clamping.
+- **Rich Inline Code, Bold & Italic Formatting in Help (`F1 → Guides` & `What's New`):** Fixed raw backticks (`` `...` ``), bold (`**...**`), and italic (`*...*`) showing as literal punctuation inside `F1 → Guides` (goals, steps, next-steps, and matching control/command summaries) and `F1 → What's New` changelog entries—all inline Markdown now renders cleanly with tinted code highlights and macOS-localized shortcuts.
+- **Formatted Fenced Markdown Blocks in Results Across All LLMs (Live & Saved):** Fixed replies from any LLM (Claude, GPT, Gemini, Qwen, Llama, DeepSeek, Gemma) that wrap Markdown inside ```` ```markdown ```` / ```` ```md ```` / ```` ```gfm ```` / ```` ~~~markdown ```` fences—even with preamble/postscript prose around the block, nested ```` ```bash ````/```` ```rust ```` code blocks inside, or while live-streaming—rendering as raw monospace text instead of formatted headings, bold, lists, and tables.
+- **True Per-Level Document Breadcrumbs & Restored `Alt+Arrows` (`⌘⌥+Arrows` on macOS) 2D Navigation:** Replaced flat rolled-up document dropdowns with true per-level breadcrumbs where every active level in the hierarchy has its own independent sibling dropdown (`budget.xlsx ▾ :: Projections ▾ . row[2] ▾ . [cell[B3] | ▾]`, `assumptions.yaml ▾ :: milestones ▾ . q1 ▾ . [initial_skus | ▾]`, `guide.md ▾ :: Plan ▾ . Summary ▾ . [section[milestones] | ▾]`, `report.pdf ▾ :: [page[3] | ▾]`). Bound `Alt+←/→/↑/↓` (and macOS `⌘⌥+←/→/↑/↓`) across `Editor` and `Input` contexts so Prompt never steals navigation: `Alt+↓` reveals the next level crumb on the tail, `Alt+←/→` steps siblings at that active level only (and stays sticky at Depth 0 across all files), and `Alt+↑` ascends to the parent crumb so the tail level drops cleanly off. Also protected double-click yank against header-wrap row shifts, and updated the insert-path button to a crisp `↵` (`CornerDownLeft`) icon with a clear tooltip (`Insert path into Prompt: <path>`).
+
 ## [1.0.258] — 2026-12-27
 
 ### Highlights
