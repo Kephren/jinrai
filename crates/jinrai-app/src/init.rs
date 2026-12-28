@@ -62,7 +62,7 @@ impl JinraiApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in Results…"));
         let global_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(
-                "Search workspace, sessions, metadata & app guide… (ws: / chat: / meta: / guide:)",
+                "Search Help & Guides, workspace, sessions & metadata… (guide: / help: / ws: / chat: / meta:)",
             )
         });
         let history_search_input = cx.new(|cx| {

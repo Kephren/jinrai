@@ -124,18 +124,19 @@ impl JinraiApp {
     pub(crate) fn render_global_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let raw_query = self.results.global_search_input.read(cx).value().trim().to_string();
-        let query_str = raw_query
+        let low_raw = raw_query.to_ascii_lowercase();
+        let query_str = if let Some(rest) = low_raw
             .strip_prefix("ws:")
-            .or_else(|| raw_query.strip_prefix("WS:"))
-            .or_else(|| raw_query.strip_prefix("chat:"))
-            .or_else(|| raw_query.strip_prefix("CHAT:"))
-            .or_else(|| raw_query.strip_prefix("meta:"))
-            .or_else(|| raw_query.strip_prefix("META:"))
-            .or_else(|| raw_query.strip_prefix("guide:"))
-            .or_else(|| raw_query.strip_prefix("GUIDE:"))
-            .unwrap_or(&raw_query)
-            .trim()
-            .to_string();
+            .or_else(|| low_raw.strip_prefix("chat:"))
+            .or_else(|| low_raw.strip_prefix("meta:"))
+            .or_else(|| low_raw.strip_prefix("guide:"))
+            .or_else(|| low_raw.strip_prefix("help:"))
+        {
+            let offset = raw_query.len() - rest.len();
+            raw_query[offset..].trim().to_string()
+        } else {
+            raw_query.clone()
+        };
 
         let mut results_col = div()
             .id("global-search-results")
@@ -154,9 +155,9 @@ impl JinraiApp {
             let msg = if self.workspace.index_busy && !query_str.is_empty() {
                 "Indexing Workspace files with SQLite FTS5…"
             } else if query_str.is_empty() {
-                "Type to search Workspace files, sessions, metadata & App Guide (optional prefix: ws:, chat:, meta:, guide:)…"
+                "Type to search Help & Guides, Workspace files, sessions & metadata (prefixes: guide:, help:, ws:, chat:, meta:)…"
             } else {
-                "No matches in Workspace, sessions, or App Guide"
+                "No matches in Help & Guides, Workspace, or sessions"
             };
             results_col = results_col.child(
                 div()
@@ -175,7 +176,6 @@ impl JinraiApp {
                 ..Default::default()
             };
             let ws_len = self.results.global_search_ws_hits.len();
-            let chat_len = self.results.global_search_hits.len();
             let guide_len = self.results.global_search_guide_hits.len();
             let has_ws_hits = ws_len > 0;
             let has_chat_hits = self
@@ -211,13 +211,166 @@ impl JinraiApp {
                     .child(format!("{label} ({count})"))
             };
 
+            // Help, Guides, Controls, Commands & Shortcuts FTS5 hits (always surfaced at the top
+            // so app meta & help are never buried below dozens of chat/workspace rows)
+            if has_guide_hits {
+                if show_group_headers {
+                    results_col = results_col.child(section_hdr("Help & Guides", guide_len));
+                }
+                for (g_idx, hit) in self.results.global_search_guide_hits.iter().enumerate() {
+                    let combined_idx = g_idx;
+                    let selected = combined_idx == self.results.global_search_selected_idx;
+                    let row_bg = if selected {
+                        theme.primary.opacity(0.14)
+                    } else {
+                        theme.background
+                    };
+                    let row_border = if selected {
+                        theme.primary
+                    } else {
+                        theme.border.opacity(0.65)
+                    };
+                    let pill = if !hit.command.is_empty() {
+                        hit.command.clone()
+                    } else if !hit.shortcut.is_empty() {
+                        sc_hint(&hit.shortcut)
+                    } else {
+                        String::new()
+                    };
+                    let loc = sc_hint(&hit.ui_location);
+                    let summary_str = if hit.summary.is_empty() {
+                        hit.title.clone()
+                    } else {
+                        sc_hint(&hit.summary)
+                    };
+                    let (clean_sum, sum_ranges) = parse_search_snippet(&summary_str, &query_str);
+                    let styled_sum = StyledText::new(clean_sum).with_highlights(
+                        sum_ranges
+                            .into_iter()
+                            .map(|r| (r, match_highlight))
+                            .collect::<Vec<_>>(),
+                    );
+
+                    results_col = results_col.child(
+                        div()
+                            .id(SharedString::from(format!("gsearch-guide-hit-{g_idx}")))
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(row_border)
+                            .bg(row_bg)
+                            .hover(|s| {
+                                if selected {
+                                    s
+                                } else {
+                                    s.bg(theme.list_hover).border_color(theme.border)
+                                }
+                            })
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.accept_guide_search_hit(g_idx, window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(theme.primary.opacity(0.16))
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(theme.primary)
+                                                    .child(hit.kind.badge()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(theme.foreground)
+                                                    .truncate()
+                                                    .child(hit.title.clone()),
+                                            )
+                                            .when(!pill.is_empty(), |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1p5()
+                                                        .py_0p5()
+                                                        .rounded_sm()
+                                                        .bg(theme.secondary)
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .text_base()
+                                                        .font_family(theme.mono_font_family.clone())
+                                                        .text_color(theme.foreground)
+                                                        .child(pill),
+                                                )
+                                            })
+                                            .when(!loc.is_empty(), |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_base()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(loc),
+                                                )
+                                            }),
+                                    )
+                                    .when(selected, |el| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(theme.primary)
+                                                .child("Enter ↵"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_base()
+                                    .line_height(px(20.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(styled_sum),
+                            ),
+                    );
+                }
+            }
+
             if has_ws_hits && show_group_headers {
                 results_col = results_col.child(section_hdr("Workspace", ws_len));
             }
 
             // Workspace FTS5 hits
             for (ws_idx, hit) in self.results.global_search_ws_hits.iter().enumerate() {
-                let selected = ws_idx == self.results.global_search_selected_idx;
+                let selected = (guide_len + ws_idx) == self.results.global_search_selected_idx;
                 let row_bg = if selected {
                     theme.primary.opacity(0.14)
                 } else {
@@ -451,7 +604,7 @@ impl JinraiApp {
                         emitted_meta_hdr = true;
                     }
                 }
-                let combined_idx = ws_len + idx;
+                let combined_idx = guide_len + ws_len + idx;
                 let selected = combined_idx == self.results.global_search_selected_idx;
                 let is_current_session = hit.session_id == self.active_session_id;
                 let row_bg = if selected {
@@ -622,155 +775,6 @@ impl JinraiApp {
                 );
             }
 
-            // Compact App Guide FTS5 hits (playbooks, controls, slash commands & shortcuts)
-            if has_guide_hits {
-                if show_group_headers {
-                    results_col = results_col.child(section_hdr("App Guide", guide_len));
-                }
-                for (g_idx, hit) in self.results.global_search_guide_hits.iter().enumerate() {
-                    let combined_idx = ws_len + chat_len + g_idx;
-                    let selected = combined_idx == self.results.global_search_selected_idx;
-                    let row_bg = if selected {
-                        theme.primary.opacity(0.14)
-                    } else {
-                        theme.background
-                    };
-                    let row_border = if selected {
-                        theme.primary
-                    } else {
-                        theme.border.opacity(0.65)
-                    };
-                    let pill = if !hit.command.is_empty() {
-                        hit.command.clone()
-                    } else {
-                        hit.shortcut.clone()
-                    };
-                    let loc = hit.ui_location.clone();
-                    let summary_str = if hit.summary.is_empty() {
-                        hit.title.clone()
-                    } else {
-                        hit.summary.clone()
-                    };
-                    let (clean_sum, sum_ranges) = parse_search_snippet(&summary_str, &query_str);
-                    let styled_sum = StyledText::new(clean_sum).with_highlights(
-                        sum_ranges
-                            .into_iter()
-                            .map(|r| (r, match_highlight))
-                            .collect::<Vec<_>>(),
-                    );
-
-                    results_col = results_col.child(
-                        div()
-                            .id(SharedString::from(format!("gsearch-guide-hit-{g_idx}")))
-                            .test_support()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .w_full()
-                            .flex_shrink_0()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(row_border)
-                            .bg(row_bg)
-                            .hover(|s| {
-                                if selected {
-                                    s
-                                } else {
-                                    s.bg(theme.list_hover).border_color(theme.border)
-                                }
-                            })
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.accept_guide_search_hit(g_idx, window, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .w_full()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(theme.primary.opacity(0.16))
-                                                    .text_base()
-                                                    .font_semibold()
-                                                    .text_color(theme.primary)
-                                                    .child(hit.kind.badge()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_semibold()
-                                                    .text_color(theme.foreground)
-                                                    .truncate()
-                                                    .child(hit.title.clone()),
-                                            )
-                                            .when(!pill.is_empty(), |el| {
-                                                el.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .px_1p5()
-                                                        .py_0p5()
-                                                        .rounded_sm()
-                                                        .bg(theme.secondary)
-                                                        .border_1()
-                                                        .border_color(theme.border)
-                                                        .text_base()
-                                                        .font_family(theme.mono_font_family.clone())
-                                                        .text_color(theme.foreground)
-                                                        .child(pill),
-                                                )
-                                            })
-                                            .when(!loc.is_empty(), |el| {
-                                                el.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_base()
-                                                        .text_color(theme.muted_foreground)
-                                                        .child(loc),
-                                                )
-                                            }),
-                                    )
-                                    .when(selected, |el| {
-                                        el.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .font_semibold()
-                                                .text_color(theme.primary)
-                                                .child("Enter ↵"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_base()
-                                    .line_height(px(20.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(styled_sum),
-                            ),
-                    );
-                }
-            }
         }
 
         let count_label = if self.workspace.index_busy {

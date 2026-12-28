@@ -2801,18 +2801,73 @@ impl JinraiStore {
         }
         Ok(results)
     }
+
+    /// Returns featured Help hubs & Playbooks in deterministic order (used when `guide:` or
+    /// `help:` is entered in Global Search with no filter terms yet).
+    pub fn list_featured_app_guides(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<crate::guide::GuideSearchHit>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, title, ui_location, shortcut, command, summary, body, open_action
+             FROM app_guide_entries
+             WHERE id IN (
+                 'ctl:help-guides',
+                 'ctl:help-shortcuts',
+                 'ctl:help-whats-new',
+                 'ctl:help-vim',
+                 'ctl:help-lexicon',
+                 'ctl:about-jinrai'
+             ) OR kind = 'playbook'
+             ORDER BY
+                 CASE id
+                     WHEN 'ctl:help-guides' THEN 0
+                     WHEN 'playbook-first-run-setup' THEN 1
+                     WHEN 'ctl:help-shortcuts' THEN 2
+                     WHEN 'ctl:help-whats-new' THEN 3
+                     WHEN 'ctl:about-jinrai' THEN 4
+                     WHEN 'ctl:help-vim' THEN 5
+                     WHEN 'ctl:help-lexicon' THEN 6
+                     ELSE 10
+                 END,
+                 rowid ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let kind_s: String = r.get(1)?;
+            Ok(crate::guide::GuideSearchHit {
+                id: r.get(0)?,
+                kind: crate::guide::GuideEntryKind::from_str_tag(&kind_s),
+                title: r.get(2)?,
+                ui_location: r.get(3)?,
+                shortcut: r.get(4)?,
+                command: r.get(5)?,
+                summary: r.get(6)?,
+                body: r.get(7)?,
+                open_action: r.get(8)?,
+                score: 0.0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
 }
 
 fn extract_guide_query_terms(raw: &str) -> Vec<String> {
     const STOP: &[&str] = &[
         "how", "do", "does", "did", "i", "to", "a", "an", "the", "is", "are", "was", "were",
-        "can", "could", "would", "should", "what", "whats", "where", "when", "which", "who",
+        "can", "could", "would", "should", "what", "where", "when", "which", "who",
         "my", "me", "in", "on", "of", "for", "with", "from", "by", "at", "it", "this", "that",
-        "get", "use", "using", "jinrai", "app", "there", "way", "into", "or", "and", "about",
+        "get", "use", "using", "jinrai", "app", "there", "way", "into", "or", "and",
     ];
     let mut terms: Vec<String> = Vec::new();
     for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '?' | '!' | ',' | ';' | '(' | ')' | '"')) {
-        let clean = tok.trim_matches(|c: char| matches!(c, '.' | ':' | '\'' | '`'));
+        let clean = tok
+            .trim_matches(|c: char| matches!(c, '.' | ':' | '\'' | '’' | '`'))
+            .replace(['\'', '’'], "");
         if clean.is_empty() {
             continue;
         }
@@ -2831,6 +2886,7 @@ fn extract_guide_query_terms(raw: &str) -> Vec<String> {
     if terms.is_empty() {
         for tok in raw.split_whitespace() {
             let clean = tok
+                .replace(['\'', '’'], "")
                 .trim_matches(|c: char| !c.is_alphanumeric())
                 .to_ascii_lowercase();
             if !clean.is_empty() && !terms.contains(&clean) {
@@ -2882,6 +2938,54 @@ mod tests {
             chart_hits.iter().any(|h| h.id == "playbook-table-filter-chart"),
             "expected table chart playbook for plot/graphing question, got: {chart_hits:?}"
         );
+
+        // Help, Guides, Shortcuts, Vim, Lexicon, What's New, About, Setup & Timeout must all surface cleanly
+        let guide_hits = store.search_app_guide("guides", 6).unwrap();
+        assert!(
+            guide_hits.first().map(|h| h.id.as_str()) == Some("ctl:help-guides"),
+            "expected Workflow Guides hub first for 'guides', got: {guide_hits:?}"
+        );
+        assert!(
+            guide_hits.iter().any(|h| h.kind == crate::guide::GuideEntryKind::Playbook),
+            "expected playbooks to match 'guides', got: {guide_hits:?}"
+        );
+
+        let about_hits = store.search_app_guide("about", 6).unwrap();
+        assert!(
+            about_hits.first().map(|h| h.id.as_str()) == Some("ctl:about-jinrai"),
+            "expected About Jinr.ai first for 'about', got: {about_hits:?}"
+        );
+
+        for wn_q in ["what's new", "whats new", "changelog"] {
+            let wn_hits = store.search_app_guide(wn_q, 6).unwrap();
+            assert!(
+                wn_hits.first().map(|h| h.id.as_str()) == Some("ctl:help-whats-new"),
+                "expected What's New first for '{wn_q}', got: {wn_hits:?}"
+            );
+        }
+
+        let sc_hits = store.search_app_guide("shortcuts", 6).unwrap();
+        assert!(
+            sc_hits.iter().any(|h| h.id == "ctl:help-shortcuts"),
+            "expected Shortcuts hub for 'shortcuts', got: {sc_hits:?}"
+        );
+
+        let setup_hits = store.search_app_guide("first time setup", 6).unwrap();
+        assert!(
+            setup_hits.iter().any(|h| h.id == "playbook-first-run-setup"),
+            "expected First-Time Setup playbook for 'first time setup', got: {setup_hits:?}"
+        );
+
+        let timeout_hits = store.search_app_guide("timeout", 6).unwrap();
+        assert!(
+            timeout_hits.iter().any(|h| h.id == "ctl:providers-btn" || h.id == "playbook-privacy-providers"),
+            "expected Providers timeout guidance for 'timeout', got: {timeout_hits:?}"
+        );
+
+        let featured = store.list_featured_app_guides(8).unwrap();
+        assert_eq!(featured[0].id, "ctl:help-guides");
+        assert_eq!(featured[1].id, "playbook-first-run-setup");
+        assert!(featured.iter().any(|h| h.id == "ctl:about-jinrai"));
     }
 
     #[test]

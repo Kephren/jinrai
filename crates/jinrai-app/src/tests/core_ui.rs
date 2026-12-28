@@ -3008,3 +3008,177 @@ fn all_modals_help_whats_new_and_popovers_fit_viewport_and_scroll_immediately(
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn global_search_surfaces_guides_help_and_app_meta_above_noisy_sessions(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gsearch-guides-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Noisy Session", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    for i in 0..20 {
+        store
+            .append_turn(
+                &sess.id,
+                "user",
+                &format!("Turn {i}: discussing guides, help, setup, shortcuts, about, and what's new"),
+                "",
+                "",
+            )
+            .unwrap();
+    }
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Open Global Search via real Ctrl+Shift+F shortcut and search "guides" with NO prefix
+        window.press("ctrl-shift-f", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results.global_search_open);
+
+        app_entity.update(cx, |app, cx| {
+            app.results.global_search_input.update(cx, |inp, cx| {
+                inp.set_value("guides", window, cx);
+            });
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+
+        let guide_hits = app_entity.read(cx).results.global_search_guide_hits.clone();
+        let chat_hits = app_entity.read(cx).results.global_search_hits.clone();
+        assert!(!guide_hits.is_empty(), "expected Help & Guides hits for 'guides'");
+        assert_eq!(guide_hits[0].id, "ctl:help-guides");
+        assert!(!chat_hits.is_empty(), "expected noisy session hits to also exist");
+
+        // Help & Guides row 0 must render ABOVE session hits and strictly visible inside results viewport
+        let results_b = window.find("global-search-results").bounds();
+        let guide0_b = window.find("gsearch-guide-hit-0").bounds();
+        let chat0_b = window.find("gsearch-hit-0").bounds();
+        assert!(
+            guide0_b.origin.y >= results_b.origin.y && guide0_b.bottom() <= results_b.bottom(),
+            "gsearch-guide-hit-0 must be visible at top of Global Search without scrolling: guide0={guide0_b:?}, results={results_b:?}"
+        );
+        assert!(
+            guide0_b.origin.y < chat0_b.origin.y,
+            "Help & Guides must render above noisy session hits: guide0={guide0_b:?}, chat0={chat0_b:?}"
+        );
+
+        // Pressing Enter accepts selected row 0 -> opens F1 -> Guides (resetting Journey to All)
+        app_entity.update(cx, |app, _| {
+            app.overlays.help_guide_journey = GuideJourney::Visual;
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).results.global_search_open);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Guides)
+        );
+        assert_eq!(
+            app_entity.read(cx).overlays.help_guide_journey,
+            GuideJourney::All
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 2. Search "about" -> Enter opens About modal directly
+        window.press("ctrl-shift-f", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.results.global_search_input.update(cx, |inp, cx| {
+                inp.set_value("about", window, cx);
+            });
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).results.global_search_guide_hits[0].id,
+            "ctl:about-jinrai"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.about_modal_open);
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 3. Search "what's new" -> Enter opens What's New directly
+        window.press("ctrl-shift-f", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.results.global_search_input.update(cx, |inp, cx| {
+                inp.set_value("what's new", window, cx);
+            });
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).results.global_search_guide_hits[0].id,
+            "ctl:help-whats-new"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::WhatsNew)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 4. Empty `guide:` / `help:` prefixes browse featured guides immediately, and `meta:` includes app meta
+        window.press("ctrl-shift-f", cx);
+        window.render_frame(cx);
+        for prefix in ["guide:", "help:", "meta: guides"] {
+            app_entity.update(cx, |app, cx| {
+                app.results.global_search_input.update(cx, |inp, cx| {
+                    inp.set_value(prefix, window, cx);
+                });
+                app.recompute_global_search(cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                !app_entity.read(cx).results.global_search_guide_hits.is_empty(),
+                "expected Help & Guides hits for '{prefix}'"
+            );
+            assert!(window.find("gsearch-guide-hit-0").visible());
+        }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

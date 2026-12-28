@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.257] — 2026-12-27
+
+### Highlights
+- **Help, Guides & App Meta Always Searchable and Visible in `Ctrl+Shift+F`:** Global Search now surfaces **Help & Guides** right at the top above Workspace and Session hits, indexes all core Help/About hubs (**Workflow Guides**, **Keyboard Shortcuts**, **Prompt Vim**, **Lexicon Guide**, **What's New**, and **About Jinr.ai**) plus all 19 Playbooks and per-provider `timeout` controls, supports `help:` and empty `guide:`/`help:` browsing, and includes App Meta under `meta:` queries.
+
+### Fixed
+- **Help, Guides & App Meta Always Searchable and Visible in Global Search (`Ctrl+Shift+F`):** Fixed Global Search burying App Guides below dozens of session/workspace rows and missing core Help/About hubs. **Help & Guides** now renders right at the top of `Ctrl+Shift+F` results (above Workspace and Sessions, with keyboard selection and `Enter` kept in sync), indexes all core Help & Meta hubs (**Workflow Guides**, **Keyboard Shortcuts**, **Prompt Vim Reference**, **Lexicon Guide**, **What's New**, and **About Jinr.ai**) alongside all 19 Playbooks (now tagged with `guide`/`playbook`/`help` aliases) and per-provider `timeout` settings, preserves `"about"` and `"what's new"` in FTS5 query tokenization, supports `help:` and empty `guide:`/`help:` browsing, includes App Meta inside `meta:` queries, resets `F1 → Guides` journey filters when opening a Playbook hit, and localizes shortcut badges for macOS.
+
 ## [1.0.256] — 2026-12-27
 
 ### Highlights

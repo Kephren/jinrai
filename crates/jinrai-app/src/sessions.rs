@@ -2204,27 +2204,31 @@ impl JinraiApp {
             return;
         }
 
-        // Always search Workspace + Sessions + Metadata + compact App Guide together,
-        // with optional inline power-user prefixes `ws:`, `chat:`, `meta:`, or `guide:`.
+        // Always search Help & Guides + Workspace + Sessions + Metadata together,
+        // with optional inline power-user prefixes `ws:`, `chat:`, `meta:`, `guide:`, or `help:`.
         let low = raw_q.to_ascii_lowercase();
-        let (want_ws, want_chat, want_meta, want_guide, q) =
+        let (want_ws, want_chat, want_meta, want_guide, explicit_guide, q) =
             if let Some(rest) = low.strip_prefix("ws:") {
                 let offset = raw_q.len() - rest.len();
-                (true, false, false, false, raw_q[offset..].trim().to_string())
+                (true, false, false, false, false, raw_q[offset..].trim().to_string())
             } else if let Some(rest) = low.strip_prefix("chat:") {
                 let offset = raw_q.len() - rest.len();
-                (false, true, false, false, raw_q[offset..].trim().to_string())
+                (false, true, false, false, false, raw_q[offset..].trim().to_string())
             } else if let Some(rest) = low.strip_prefix("meta:") {
                 let offset = raw_q.len() - rest.len();
-                (false, false, true, false, raw_q[offset..].trim().to_string())
+                // `meta:` searches both session metadata and Jinr.ai app meta/help/controls
+                (false, false, true, true, false, raw_q[offset..].trim().to_string())
             } else if let Some(rest) = low.strip_prefix("guide:") {
                 let offset = raw_q.len() - rest.len();
-                (false, false, false, true, raw_q[offset..].trim().to_string())
+                (false, false, false, true, true, raw_q[offset..].trim().to_string())
+            } else if let Some(rest) = low.strip_prefix("help:") {
+                let offset = raw_q.len() - rest.len();
+                (false, false, false, true, true, raw_q[offset..].trim().to_string())
             } else {
-                (true, true, true, true, raw_q)
+                (true, true, true, true, false, raw_q)
             };
 
-        if q.is_empty() {
+        if q.is_empty() && !explicit_guide {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
             self.results.global_search_guide_hits.clear();
@@ -2237,11 +2241,17 @@ impl JinraiApp {
         let ws_limit = if want_chat || want_meta { 15 } else { 40 };
         let chat_limit = if want_ws { 25 } else { 40 };
         let meta_limit = if want_chat || want_ws { 5 } else { 20 };
-        let guide_limit = if want_ws || want_chat || want_meta { 3 } else { 15 };
+        let guide_limit = if explicit_guide {
+            20
+        } else if want_ws || want_chat {
+            4
+        } else {
+            12
+        };
 
         let newest_first = self.results.global_search_sort_newest;
 
-        if want_ws && let Some(root) = self.workspace.dir.as_deref() {
+        if want_ws && !q.is_empty() && let Some(root) = self.workspace.dir.as_deref() {
             self.results.global_search_ws_hits = self
                 .store
                 .search_workspace_sorted(root, &q, ws_limit, newest_first)
@@ -2250,16 +2260,25 @@ impl JinraiApp {
             self.results.global_search_ws_hits.clear();
         }
 
-        if want_guide && q.len() >= 2 {
-            self.results.global_search_guide_hits = self
-                .store
-                .search_app_guide(&q, guide_limit)
-                .unwrap_or_default();
+        if want_guide {
+            if q.is_empty() && explicit_guide {
+                self.results.global_search_guide_hits = self
+                    .store
+                    .list_featured_app_guides(guide_limit)
+                    .unwrap_or_default();
+            } else if q.len() >= 2 {
+                self.results.global_search_guide_hits = self
+                    .store
+                    .search_app_guide(&q, guide_limit)
+                    .unwrap_or_default();
+            } else {
+                self.results.global_search_guide_hits.clear();
+            }
         } else {
             self.results.global_search_guide_hits.clear();
         }
 
-        let mut hits = if want_chat {
+        let mut hits = if want_chat && !q.is_empty() {
             self.store
                 .search_global_sorted(&q, chat_limit, newest_first)
                 .unwrap_or_default()
@@ -2267,7 +2286,7 @@ impl JinraiApp {
             Vec::new()
         };
 
-        if want_meta {
+        if want_meta && !q.is_empty() {
             let ql = q.to_lowercase();
             let mut meta_hits: Vec<SearchHit> = Vec::new();
             for s in &self.sessions {
@@ -2358,6 +2377,13 @@ impl JinraiApp {
         self.results.global_search_open = false;
         if hit.kind == GuideEntryKind::Playbook {
             self.overlays.help_modal = Some(HelpModalKind::Guides);
+            self.overlays.help_guide_journey = GuideJourney::All;
+            self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+            self.overlays.about_modal_open = false;
+            self.workspace.panel_open = false;
+            self.comfy.modal_open = false;
+            self.overlays.skills_modal_open = false;
+            self.overlays.font_modal_open = false;
             self.overlays.help_search_input.update(cx, |inp, cx| {
                 inp.set_value(hit.title.clone(), window, cx);
                 inp.focus(window, cx);
@@ -2374,8 +2400,29 @@ impl JinraiApp {
                 window,
                 cx,
             );
+        } else if hit.kind == GuideEntryKind::Shortcut {
+            self.overlays.help_modal = Some(HelpModalKind::Shortcuts);
+            self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+            self.overlays.about_modal_open = false;
+            self.workspace.panel_open = false;
+            self.comfy.modal_open = false;
+            self.overlays.skills_modal_open = false;
+            self.overlays.font_modal_open = false;
+            let filter = if !hit.summary.is_empty() {
+                hit.summary.clone()
+            } else {
+                hit.title.clone()
+            };
+            self.overlays.help_search_input.update(cx, |inp, cx| {
+                inp.set_value(filter, window, cx);
+                inp.focus(window, cx);
+            });
+            cx.notify();
         } else {
             self.overlays.help_modal = Some(HelpModalKind::Guides);
+            self.overlays.help_guide_journey = GuideJourney::All;
+            self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+            self.overlays.about_modal_open = false;
             self.overlays.help_search_input.update(cx, |inp, cx| {
                 inp.set_value(hit.title.clone(), window, cx);
                 inp.focus(window, cx);
@@ -2505,6 +2552,13 @@ impl JinraiApp {
             }
             "help:guides" => {
                 self.overlays.help_modal = Some(HelpModalKind::Guides);
+                self.overlays.help_guide_journey = GuideJourney::All;
+                self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+                self.overlays.about_modal_open = false;
+                self.workspace.panel_open = false;
+                self.comfy.modal_open = false;
+                self.overlays.skills_modal_open = false;
+                self.overlays.font_modal_open = false;
                 self.overlays.help_search_input.update(cx, |inp, cx| {
                     inp.set_value("", window, cx);
                     inp.focus(window, cx);
@@ -2516,6 +2570,53 @@ impl JinraiApp {
             }
             "help:shortcuts" => {
                 self.overlays.help_modal = Some(HelpModalKind::Shortcuts);
+                self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+                self.overlays.about_modal_open = false;
+                self.workspace.panel_open = false;
+                self.comfy.modal_open = false;
+                self.overlays.skills_modal_open = false;
+                self.overlays.font_modal_open = false;
+                self.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("", window, cx);
+                    inp.focus(window, cx);
+                });
+                cx.notify();
+            }
+            "help:vim" => {
+                self.overlays.help_modal = Some(HelpModalKind::Vim);
+                self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+                self.overlays.about_modal_open = false;
+                self.workspace.panel_open = false;
+                self.comfy.modal_open = false;
+                self.overlays.skills_modal_open = false;
+                self.overlays.font_modal_open = false;
+                self.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("", window, cx);
+                    inp.focus(window, cx);
+                });
+                cx.notify();
+            }
+            "help:lexicon" => {
+                self.overlays.help_modal = Some(HelpModalKind::Lexicon);
+                self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+                self.overlays.about_modal_open = false;
+                self.workspace.panel_open = false;
+                self.comfy.modal_open = false;
+                self.overlays.skills_modal_open = false;
+                self.overlays.font_modal_open = false;
+                self.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("", window, cx);
+                    inp.focus(window, cx);
+                });
+                cx.notify();
+            }
+            "about" => {
+                self.overlays.about_modal_open = true;
+                self.overlays.help_modal = None;
+                self.overlays.skills_modal_open = false;
+                self.overlays.font_modal_open = false;
+                self.comfy.modal_open = false;
+                self.workspace.panel_open = false;
                 cx.notify();
             }
             other if other.starts_with("deck:") => {
@@ -2539,14 +2640,14 @@ impl JinraiApp {
             return;
         }
         let idx = self.results.global_search_selected_idx.min(total - 1);
+        let guide_len = self.results.global_search_guide_hits.len();
         let ws_len = self.results.global_search_ws_hits.len();
-        let chat_len = self.results.global_search_hits.len();
-        if idx < ws_len {
-            self.accept_workspace_search_hit(idx, window, cx);
-        } else if idx < ws_len + chat_len {
-            self.accept_global_search_hit(idx - ws_len, window, cx);
+        if idx < guide_len {
+            self.accept_guide_search_hit(idx, window, cx);
+        } else if idx < guide_len + ws_len {
+            self.accept_workspace_search_hit(idx - guide_len, window, cx);
         } else {
-            self.accept_guide_search_hit(idx - ws_len - chat_len, window, cx);
+            self.accept_global_search_hit(idx - guide_len - ws_len, window, cx);
         }
     }
 
