@@ -930,6 +930,9 @@ impl JinraiApp {
                 .w_full()
                 .text_size(px(results_doc_px))
                 .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    if this.has_open_dropdown(cx) || this.overlays.swallow_pointer_until_up {
+                        return;
+                    }
                     if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
                         cx.stop_propagation();
                     }
@@ -4797,6 +4800,9 @@ impl JinraiApp {
             .py_4()
             .text_size(px(doc_px))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if this.has_open_dropdown(cx) || this.overlays.swallow_pointer_until_up {
+                    return;
+                }
                 if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
                     cx.stop_propagation();
                 }
@@ -5055,6 +5061,11 @@ impl JinraiApp {
                                 .py_2p5()
                                 .capture_any_mouse_down(cx.listener(
                                     |this, ev: &MouseDownEvent, window, cx| {
+                                        if this.has_open_dropdown(cx)
+                                            || this.overlays.swallow_pointer_until_up
+                                        {
+                                            return;
+                                        }
                                         if this.maybe_open_lightbox_from_recent_image_click(
                                             ev, window, cx,
                                         ) {

@@ -1181,6 +1181,28 @@ impl JinraiApp {
                 }
             },
         ));
+        // Observe every `gpui_kit::SelectState` so `JinraiApp::render` immediately mounts/unmounts
+        // the priority-99 occluding backdrop (`jinrai-select-backdrop`) the instant any Select
+        // dropdown opens or closes, completely isolating the Results bar and panes behind it.
+        for sel in [
+            &comfy_mp_select,
+            &comfy_batch_select,
+            &comfy_thumb_select,
+            &comfy_steps_select,
+            &comfy_cfg_select,
+            &ctx_select,
+            &temp_select,
+            &rep_select,
+            &deck_view_select,
+            &deck_scope_select,
+            &deck_matrix_axis_select,
+            &lexicon_mode_select,
+            &lexicon_register_select,
+            &lexicon_texture_select,
+            &lexicon_spark_cat_select,
+        ] {
+            subs.push(cx.observe(sel, |_, _, cx| cx.notify()));
+        }
         // Architectural focus-invariant guards:
         // 1. Recover immediately whenever ANY focused element (popover/modal/bar/button/select) unmounts or blurs.
         // 2. Recover whenever the OS/compositor (e.g. Hyprland) activates the window while focus is lost.
@@ -1700,6 +1722,7 @@ impl JinraiApp {
                 picker_scroll: ScrollHandle::new(),
                 picker_trigger_bounds,
                 popover_resize_drag: None,
+                swallow_pointer_until_up: false,
                 modal_rects: HashMap::new(),
                 modal_bounds: [
                     ModalKind::Workspace,
@@ -1742,9 +1765,7 @@ impl JinraiApp {
         app.sync_thinking_to_active_model();
         app.refresh_workspace_files();
         app.refresh_pinned_context_cache();
-        if app.layout.collage_mode {
-            app.refresh_deck_items_async(cx);
-        }
+        app.refresh_deck_items_async(cx);
         app.trigger_workspace_index_sync(cx);
         app.start_workspace_disk_watcher(cx);
         app.ensure_lexicon_loaded();

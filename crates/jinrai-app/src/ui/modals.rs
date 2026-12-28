@@ -337,7 +337,15 @@ impl JinraiApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
+                            this.arm_pointer_release_shield(cx);
                             this.confirm_picker_item(kind, item_click.clone(), window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.disarm_pointer_release_shield(cx);
                             cx.stop_propagation();
                         }),
                     );
@@ -405,7 +413,22 @@ impl JinraiApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -442,31 +465,70 @@ impl JinraiApp {
                     .child(Scrollbar::vertical(&self.overlays.picker_scroll)),
             );
 
-        div()
-            .id("jinrai-picker-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_picker(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .child(
-                deferred(
+        deferred(
+            div()
+                .id("jinrai-picker-backdrop")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_default()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_picker(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_picker(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_picker(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
                     anchored()
                         .position(anchor_pos)
                         .anchor(anchor)
                         .snap_to_window_with_margin(px(8.0))
                         .child(popup_card),
-                )
-                .with_priority(2),
-            )
+                ),
+        )
+        .with_priority(90)
     }
 
 
@@ -7227,9 +7289,18 @@ impl JinraiApp {
             .border_color(border)
             .shadow_xl()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation());
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            });
 
         if !in_lightbox_same {
             card = card.child(
@@ -7648,42 +7719,74 @@ impl JinraiApp {
             );
         }
 
-        div()
-            .id("jinrai-image-ctx-backdrop")
-            .test_support()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_image_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, window, cx| {
-                    this.close_image_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, _, window, cx| {
-                    this.close_image_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(
-                anchored()
-                    .position(pos)
-                    .anchor(Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(card),
-            )
-            .into_any_element()
+        deferred(
+            div()
+                .id("jinrai-image-ctx-backdrop")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_default()
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.arm_pointer_release_shield(cx);
+                }))
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(pos)
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                ),
+        )
+        .with_priority(95)
+        .into_any_element()
     }
 
     /// Phase 28: Cursor-anchored right-click context menu for Deck Word-Web constellation nodes.
@@ -7738,9 +7841,18 @@ impl JinraiApp {
             .border_color(border)
             .shadow_xl()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
             .child(
                 make_row(
                     "ww-ctx-insert",
@@ -7829,42 +7941,74 @@ impl JinraiApp {
                 ),
             );
 
-        div()
-            .id("jinrai-wordweb-ctx-backdrop")
-            .test_support()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_word_web_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, window, cx| {
-                    this.close_word_web_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, _, window, cx| {
-                    this.close_word_web_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(
-                anchored()
-                    .position(pos)
-                    .anchor(Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(card),
-            )
-            .into_any_element()
+        deferred(
+            div()
+                .id("jinrai-wordweb-ctx-backdrop")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_default()
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.arm_pointer_release_shield(cx);
+                }))
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_word_web_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_word_web_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_word_web_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(pos)
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                ),
+        )
+        .with_priority(95)
+        .into_any_element()
     }
 
     /// Phase 28: Cursor-anchored right-click context menu for Deck Spark creative cards.
@@ -7925,9 +8069,18 @@ impl JinraiApp {
             .border_color(border)
             .shadow_xl()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
             .child(
                 make_row(
                     "spark-ctx-pin",
@@ -8035,42 +8188,74 @@ impl JinraiApp {
             );
         }
 
-        div()
-            .id("jinrai-spark-ctx-backdrop")
-            .test_support()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_spark_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, window, cx| {
-                    this.close_spark_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, _, window, cx| {
-                    this.close_spark_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(
-                anchored()
-                    .position(pos)
-                    .anchor(Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(card),
-            )
-            .into_any_element()
+        deferred(
+            div()
+                .id("jinrai-spark-ctx-backdrop")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_default()
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.arm_pointer_release_shield(cx);
+                }))
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_spark_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_spark_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_spark_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(pos)
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                ),
+        )
+        .with_priority(95)
+        .into_any_element()
     }
 
     /// Phase 28B: Cursor-anchored right-click context menu for horizontal Timeline & Queue cards.
@@ -8122,9 +8307,18 @@ impl JinraiApp {
             .border_color(border)
             .shadow_xl()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation());
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            });
 
         match target {
             TimelineMenuTarget::PastTurn {
@@ -8367,42 +8561,74 @@ impl JinraiApp {
             }
         }
 
-        div()
-            .id("jinrai-timeline-ctx-backdrop")
-            .test_support()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_timeline_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, window, cx| {
-                    this.close_timeline_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, _, window, cx| {
-                    this.close_timeline_context_menu(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(
-                anchored()
-                    .position(pos)
-                    .anchor(Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(card),
-            )
-            .into_any_element()
+        deferred(
+            div()
+                .id("jinrai-timeline-ctx-backdrop")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_default()
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.arm_pointer_release_shield(cx);
+                }))
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_timeline_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_timeline_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_timeline_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(pos)
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                ),
+        )
+        .with_priority(95)
+        .into_any_element()
     }
 
     /// Phase 27: Floating popover for editing ComfyUI Negative Prompts across both layers:
@@ -8515,9 +8741,18 @@ impl JinraiApp {
             .flex_col()
             .gap_2p5()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()
@@ -8652,14 +8887,17 @@ impl JinraiApp {
             .absolute()
             .inset_0()
             .occlude()
+            .cursor_default()
             .bg(gpui_kit::gpui::black().opacity(0.35))
             .flex()
             .items_center()
             .justify_center()
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
                     this.close_negative_prompt_popover(window, cx);
                     cx.stop_propagation();
                 }),
@@ -8667,6 +8905,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
                     this.close_negative_prompt_popover(window, cx);
                     cx.stop_propagation();
                 }),
@@ -8674,7 +8913,29 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
                     this.close_negative_prompt_popover(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
                     cx.stop_propagation();
                 }),
             )

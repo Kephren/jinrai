@@ -1495,6 +1495,7 @@ pub(crate) struct OverlaysState {
     pub(crate) word_web_context_menu: Option<WordWebContextMenuState>,
     pub(crate) spark_context_menu: Option<SparkContextMenuState>,
     pub(crate) timeline_context_menu: Option<TimelineContextMenuState>,
+    pub(crate) swallow_pointer_until_up: bool,
     pub(crate) last_image_click: Option<(PathBuf, std::time::Instant, Point<Pixels>)>,
     pub(crate) global_online_confirm_open: bool,
     pub(crate) skills_modal_open: bool,

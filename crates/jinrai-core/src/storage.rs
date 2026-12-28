@@ -1502,6 +1502,85 @@ impl JinraiStore {
         Ok(())
     }
 
+    /// Rewrites `deck_stars.rel_key` prefixes (`<old_slug>/<file>` -> `<new_slug>/<file>`)
+    /// when a session is renamed so Favorites stay attached to the renamed session's images.
+    pub fn rename_deck_stars_prefix(&self, old_slug: &str, new_slug: &str) -> Result<()> {
+        if old_slug.is_empty() || new_slug.is_empty() || old_slug == new_slug {
+            return Ok(());
+        }
+        let old_prefix = format!("{old_slug}/");
+        let new_prefix = format!("{new_slug}/");
+        let existing: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT rel_key FROM deck_stars WHERE starred != 0")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.filter_map(|r| r.ok())
+                .filter(|k| k.starts_with(&old_prefix))
+                .collect()
+        };
+        let now = Utc::now().to_rfc3339();
+        for old_key in existing {
+            if let Some(rest) = old_key.strip_prefix(&old_prefix) {
+                let new_key = format!("{new_prefix}{rest}");
+                self.conn.execute(
+                    "INSERT INTO deck_stars (rel_key, starred, updated_at)
+                     VALUES (?1, 1, ?2)
+                     ON CONFLICT(rel_key) DO UPDATE SET starred = 1, updated_at = excluded.updated_at",
+                    params![new_key, now],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM deck_stars WHERE rel_key = ?1",
+                    params![old_key],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Updates saved turn content paths (`<old_dir>` -> `<new_dir>`) for `session_id` after
+    /// renaming a session's ComfyUI output subfolder so inline Results images stay intact.
+    pub fn rewrite_session_turn_paths(
+        &self,
+        session_id: &str,
+        old_dir: &std::path::Path,
+        new_dir: &std::path::Path,
+    ) -> Result<()> {
+        let old_s = old_dir.to_string_lossy();
+        let new_s = new_dir.to_string_lossy();
+        if old_s.is_empty() || old_s == new_s {
+            return Ok(());
+        }
+        let old_fwd = old_s.replace('\\', "/");
+        let new_fwd = new_s.replace('\\', "/");
+        let turns: Vec<(String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, content FROM turns WHERE session_id = ?1")?;
+            let rows = stmt.query_map(params![session_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for (turn_id, content) in turns {
+            let mut updated = content.replace(old_s.as_ref(), new_s.as_ref());
+            if old_fwd != old_s {
+                updated = updated.replace(&old_fwd, &new_fwd);
+            }
+            if updated != content {
+                self.conn.execute(
+                    "UPDATE turns SET content = ?1 WHERE id = ?2",
+                    params![updated, turn_id],
+                )?;
+                self.conn.execute(
+                    "UPDATE turns_fts SET content = ?1 WHERE turn_id = ?2",
+                    params![updated, turn_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn list_collage_cards(&self, session_id: &str) -> Result<Vec<CollageCard>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, session_id, kind, title, body, media_path, hex_colors_json, created_at

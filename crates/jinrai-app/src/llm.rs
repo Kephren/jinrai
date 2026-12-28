@@ -2607,12 +2607,32 @@ impl JinraiApp {
             extra_system_prompt = Some(self.build_live_draw_system_prompt());
             reply_turn_kind = TurnKind::DrawPrompt;
         }
+        let explicit_web_request = web_search_query.is_some()
+            || matches!(classified, PromptIntent::WebSearch)
+            || detect_natural_web_search_intent(&prompt);
+        let image_context_active = match active_override {
+            IntentOverride::Chat | IntentOverride::Web | IntentOverride::Edit => false,
+            IntentOverride::Render => self.comfy.diffusion_enabled,
+            IntentOverride::Auto => {
+                self.comfy.diffusion_enabled
+                    && !ws_write_armed
+                    && !explicit_web_request
+                    && (auto_render_after_draw
+                        || reply_turn_kind == TurnKind::DrawPrompt
+                        || matches!(classified, PromptIntent::ComfyRender { .. })
+                        || detect_image_prompt_context_intent(
+                            &prompt,
+                            self.comfy.active_prompt.is_some(),
+                        ))
+            }
+        };
         let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 4);
-        if let Some((skill_msg, _tok)) = build_effective_skill_system_message(
+        if let Some((skill_msg, _tok)) = build_effective_skill_system_message_scoped(
             &self.overlays.manual_skills,
             self.llm.online_enabled && !lock_online_off_for_turn,
             self.comfy.diffusion_enabled,
             self.workspace.dir.is_some(),
+            image_context_active,
         ) {
             messages.push(ChatMessage {
                 role: "system".to_string(),
@@ -2914,9 +2934,10 @@ impl JinraiApp {
                 content: extra_sys,
             });
         }
-        // Phase 27: Inject the canonical Living Active Image Prompt (and effective Negative Prompt)
-        // in the leading system messages whenever Diffusion is ON and an Active Prompt is set.
-        if self.comfy.diffusion_enabled
+        // Phase 27 + FSM intent scoping: inject the canonical Living Active Image Prompt (and
+        // effective Negative Prompt) ONLY when this turn is image/render-related so it empowers
+        // visual refinement without locking unrelated chat, document edits, or web searches in a loop.
+        if image_context_active
             && let Some(ref active_img_prompt) = self.comfy.active_prompt
         {
             let (eff_neg, _) = self.effective_negative_prompt_display();
@@ -2979,14 +3000,20 @@ impl JinraiApp {
         }
         self.status_text = SharedString::from(if run_web_query.is_some() {
             format!("Searching web (DuckDuckGo Lite) before streaming {model}…")
+        } else if explicit_web_request && !self.llm.online_enabled {
+            format!(
+                "Streaming from {model}… (Search is OFF — press Ctrl+Shift+W for live web results)"
+            )
         } else {
             format!("Streaming from {model}…")
         });
         cx.notify();
 
-        // Lightweight 200ms UI pulse while thinking is in progress so the looping indicator and
-        // elapsed timer stay alive smoothly even during pauses between model tokens.
+        // Lightweight 200ms UI pulse while waiting for first content token so the looping
+        // indicator, elapsed timer, and status bar stay alive smoothly across both thinking
+        // and non-thinking models (local & cloud).
         if !cfg!(test) {
+            let pulse_model = model.clone();
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor()
@@ -2998,6 +3025,22 @@ impl JinraiApp {
                                 return false;
                             }
                             app.llm.thinking_tick = app.llm.thinking_tick.wrapping_add(1);
+                            let secs = app
+                                .llm
+                                .thinking_started_at
+                                .map(|t| t.elapsed().as_secs())
+                                .unwrap_or(0);
+                            if secs > 0 {
+                                app.status_text = SharedString::from(
+                                    if !app.llm.streaming_thinking.is_empty()
+                                        || app.llm.thinking_enabled
+                                    {
+                                        format!("Thinking ({pulse_model}) — {secs}s…")
+                                    } else {
+                                        format!("Waiting for {pulse_model} — {secs}s…")
+                                    },
+                                );
+                            }
                             app.sync_results_views(None, cx);
                             cx.notify();
                             true
@@ -3096,11 +3139,15 @@ impl JinraiApp {
         cx.spawn(async move |this, cx| {
             let mut stream_guard = StreamGuard::new(max_thinking_tokens);
             let mut guard_tripped: Option<GuardTripReason> = None;
+            let mut saw_terminal = false;
             while let Some(delta) = rx.recv().await {
                 let is_terminal = matches!(
                     delta,
                     StreamDelta::Done { .. } | StreamDelta::Cancelled | StreamDelta::Error(_)
                 );
+                if is_terminal {
+                    saw_terminal = true;
+                }
                 let update_res = this.update(cx, |app, cx| {
                     match delta {
                         StreamDelta::Thinking(t) => {
@@ -3557,6 +3604,29 @@ impl JinraiApp {
                 if is_terminal || update_res.is_err() {
                     break;
                 }
+            }
+            if !saw_terminal {
+                let _ = this.update(cx, |app, cx| {
+                    if app.llm.busy {
+                        app.llm.busy = false;
+                        app.llm.thinking_started_at = None;
+                        app.llm.thinking_finished_elapsed = None;
+                        app.llm.cancel_flag = None;
+                        app.llm.stream_guard_warning = None;
+                        app.prompt.in_place_streaming_turn_id = None;
+                        let msg = format!(
+                            "Connection to {model} closed unexpectedly before completing — please retry"
+                        );
+                        app.status_text = SharedString::from(msg.clone());
+                        if let Ok(turn) =
+                            app.store.append_turn(&session_id, "error", &msg, "", &model)
+                        {
+                            app.turns.push(turn);
+                        }
+                        app.sync_results_views(None, cx);
+                        cx.notify();
+                    }
+                });
             }
         })
         .detach();

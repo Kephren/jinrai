@@ -80,7 +80,7 @@ use jinrai_core::{
     auto_feature_skills, build_ai_fit_prompt, build_ai_reverse_prompt,
     build_chapter_summary_prompt,
     build_compaction_messages, build_deck_context_for_llm, build_diverge_system_prompt,
-    build_draw_system_prompt_with_context, build_effective_skill_system_message,
+    build_draw_system_prompt_with_context, build_effective_skill_system_message_scoped,
     build_html_context_for_llm,
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_mood_strip_system_prompt,
     build_pdf_context_for_llm, build_pinned_context_system_message,
@@ -91,14 +91,18 @@ use jinrai_core::{
     build_app_guide_catalog, build_chart_dataset_from_sheet, build_guide_llm_system_prompt,
     build_proofread_system_prompt, build_workspace_style_baseline, chat_once_provider,
     check_safe_autocorrect, classify_prompt_intent, compute_column_stats_for_rows,
-    compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip, count_deck_trash,
+    compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip,
+    count_deck_trash_for_session,
     create_empty_workspace_files, create_session_starter_workspace_in, decode_guide_uri_component,
     default_chart_columns, default_session_workspace_dir, default_workspaces_root,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
-    default_thumbs_cache_dir, detect_api_key_provider_mismatch, detect_local_ipv4_subnet,
-    detect_natural_rollback_intent, detect_style_guide_register, detect_workspace_write_intent,
+    default_thumbs_cache_dir, detect_api_key_provider_mismatch,
+    detect_image_prompt_context_intent, detect_local_ipv4_subnet,
+    detect_natural_rollback_intent, detect_natural_web_search_intent, detect_style_guide_register,
+    detect_workspace_write_intent,
     diagnose_error, diff_deck_items, diff_file_against_backup, diff_workspace_stamps,
-    discover_lan_servers, discover_local_servers, discover_user_skills, empty_deck_trash,
+    discover_lan_servers, discover_local_servers, discover_user_skills,
+    empty_deck_trash_for_session,
     enforce_global_online_gate,
     ensure_cached_diagram_png, ensure_fresh_oauth_credential, ensure_moodboard,
     ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
@@ -140,7 +144,8 @@ use jinrai_core::{
     probe_provider_model_thinking, probe_provider_models_batch, provider_browser_auth_kind,
     provider_capabilities_with_probe, provider_console_key_url, provider_setup_guide, rasterize_svg_to_png_bytes, read_style_guide,
     read_workspace_file,
-    relative_luminance, render_chart_to_svg, render_pdf_page_image, repeat_penalty_warning,
+    relative_luminance, rename_session_image_folder, render_chart_to_svg, render_pdf_page_image,
+    repeat_penalty_warning,
     replace_url_host_preserving_port_path, resolve_comfy_workflow, resolve_structured_targets,
     resolve_workspace_path,
     resolve_workspace_pin, restore_file_from_backup, restore_trashed_deck_image, roll_spark,
@@ -515,7 +520,10 @@ impl Render for JinraiApp {
                     return;
                 }
                 let Some((kind, start_pos, start_size)) = this.layout.active_resize else {
-                    if ev.dragging() {
+                    if ev.dragging()
+                        || this.has_open_dropdown(cx)
+                        || this.has_blocking_modal_overlay()
+                    {
                         if this.prompt.grammar_hover.take().is_some() {
                             cx.notify();
                         }
@@ -598,6 +606,7 @@ impl Render for JinraiApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
                     this.finish_lexicon_resize(cx);
                     this.finish_popover_resize(cx);
                     if this.layout.active_resize.take().is_some() {
@@ -619,6 +628,7 @@ impl Render for JinraiApp {
             )
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if this.route_popover_nav(true, window, cx)
+                    || this.has_non_picker_blocking_dropdown()
                     || this.handle_prompt_vim_arrow("down", window, cx)
                 {
                     cx.stop_propagation();
@@ -626,23 +636,29 @@ impl Render for JinraiApp {
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.route_popover_nav(false, window, cx)
+                    || this.has_non_picker_blocking_dropdown()
                     || this.handle_prompt_vim_arrow("up", window, cx)
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
-                if this.route_popover_nav(true, window, cx) {
+                if this.route_popover_nav(true, window, cx)
+                    || this.has_non_picker_blocking_dropdown()
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
-                if this.route_popover_nav(false, window, cx) {
+                if this.route_popover_nav(false, window, cx)
+                    || this.has_non_picker_blocking_dropdown()
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
                 if this.route_popover_lock_horizontal_nav(window, cx)
+                    || this.has_non_picker_blocking_dropdown()
                     || this.handle_prompt_vim_arrow("left", window, cx)
                 {
                     cx.stop_propagation();
@@ -650,6 +666,7 @@ impl Render for JinraiApp {
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
                 if this.route_popover_lock_horizontal_nav(window, cx)
+                    || this.has_non_picker_blocking_dropdown()
                     || this.handle_prompt_vim_arrow("right", window, cx)
                 {
                     cx.stop_propagation();
@@ -659,16 +676,25 @@ impl Render for JinraiApp {
                 if ev.secondary || ev.shift {
                     return;
                 }
-                if this.route_popover_accept(window, cx) {
+                if this.route_popover_accept(window, cx)
+                    || this.has_non_picker_blocking_dropdown()
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.route_popover_tab(window, cx) {
+                if this.route_popover_tab(window, cx)
+                    || this.has_non_picker_blocking_dropdown()
+                    || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &InputBackspace, window, cx| {
+                if this.has_non_picker_blocking_dropdown() {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.active_keyboard_popover(window, cx) == Some(ActivePopover::ZenRedline) {
                     this.resolve_zen_redline_active(false, window, cx);
                     cx.stop_propagation();
@@ -682,6 +708,10 @@ impl Render for JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &InputDelete, window, cx| {
+                if this.has_non_picker_blocking_dropdown() {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.active_keyboard_popover(window, cx) == Some(ActivePopover::ZenRedline) {
                     this.resolve_zen_redline_active(false, window, cx);
                     cx.stop_propagation();
@@ -727,6 +757,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.comfy.negative_popover_open.is_some() {
                     this.save_negative_prompt_from_popover(true, window, cx);
                 } else if this.ai_drawer.open {
@@ -738,9 +771,14 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &SendDirectSearch, window, cx| {
-                this.send_direct_search_from_prompt(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.send_direct_search_from_prompt(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &StopGeneration, _, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.ai_drawer.busy {
                     this.stop_ai_drawer(cx);
                 } else {
@@ -748,94 +786,121 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearPrompt, window, cx| {
-                this.clear_prompt_undoable(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.clear_prompt_undoable(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &EditLastEntry, window, cx| {
-                this.start_edit_last_entry(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.start_edit_last_entry(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CopyLastReply, window, cx| {
-                this.smart_copy_or_last_reply(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.smart_copy_or_last_reply(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &YankLastReply, _, cx| {
-                this.copy_last_reply(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.copy_last_reply(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &PullLastResult, window, cx| {
-                this.pull_last_result_into_prompt(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.pull_last_result_into_prompt(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &JumpResultsBottom, _, cx| {
-                this.jump_results_to_bottom(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.jump_results_to_bottom(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &DeleteLastEntry, _, cx| {
-                this.request_delete_last_entry(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.request_delete_last_entry(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CompactSession, _, cx| {
-                this.compact_session(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.compact_session(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleSkillsModal, window, cx| {
-                if this.overlays.skills_modal_open || !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx)
+                    && (this.overlays.skills_modal_open || !this.has_blocking_modal_overlay())
+                {
                     this.toggle_skills_modal_in_window(Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleThemeMode, window, cx| {
-                this.toggle_theme_mode(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_theme_mode(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusApiInput, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusModelSelect, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if this.overlays.active_picker == Some(PickerKind::Model) {
+                    this.close_picker(window, cx);
+                } else if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.open_picker(PickerKind::Model, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusSessionSelect, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if this.overlays.active_picker == Some(PickerKind::Session) {
+                    this.close_picker(window, cx);
+                } else if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.open_picker(PickerKind::Session, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CycleCtx, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_ctx(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ResetCtx, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.reset_ctx(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CycleTemp, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_temp(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ResetTemp, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.reset_temp(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_repeat(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ResetRepeat, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.reset_repeat(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.toggle_sidebar(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleTimeline, window, cx| {
-                if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
+                if !this.has_open_dropdown(cx)
+                    && !this.has_blocking_modal_overlay()
+                    && !this.layout.zen_mode
+                {
                     this.toggle_timeline(Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleDocColumn, _, cx| {
-                if this.has_blocking_modal_overlay() {
+                if this.has_open_dropdown(cx) || this.has_blocking_modal_overlay() {
                     return;
                 }
                 if this.layout.zen_mode {
@@ -850,42 +915,44 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleCollageLayout, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.toggle_collage_layout(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ExpandActivePane, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.expand_or_restore_active_pane(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevWorkspaceDoc, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_workspace_doc(-1, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &NextWorkspaceDoc, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_workspace_doc(1, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevDeckView, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_deck_view(-1, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &NextDeckView, _, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.cycle_deck_view(1, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {
-                if this.workspace.panel_open || !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx)
+                    && (this.workspace.panel_open || !this.has_blocking_modal_overlay())
+                {
                     this.toggle_workspace_panel(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, window, cx| {
-                if this.has_blocking_modal_overlay() {
+                if this.has_open_dropdown(cx) || this.has_blocking_modal_overlay() {
                     return;
                 }
                 if this.workspace.dir.is_some() && !this.workspace.files.is_empty() {
@@ -898,6 +965,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceBreadthPrev, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.lexicon.open {
                     if !this.lexicon.history.is_empty() {
                         this.lexicon_go_back(window, cx);
@@ -915,6 +985,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceBreadthNext, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.lexicon.open {
                     if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() {
                         this.step_into_lexicon_web_node(this.lexicon.selected_idx, window, cx);
@@ -932,7 +1005,7 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceDepthAscend, window, cx| {
-                if this.has_blocking_modal_overlay() {
+                if this.has_open_dropdown(cx) || this.has_blocking_modal_overlay() {
                     return;
                 }
                 if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
@@ -942,7 +1015,7 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceDepthDescend, window, cx| {
-                if this.has_blocking_modal_overlay() {
+                if this.has_open_dropdown(cx) || this.has_blocking_modal_overlay() {
                     return;
                 }
                 if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
@@ -952,27 +1025,27 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &InsertDataspacePath, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.insert_focused_dataspace_path(false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &InsertFullDataspacePath, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.insert_focused_dataspace_path(true, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditActiveWorkspaceDoc, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.start_edit_ws_file_in_prompt(None, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditActiveStructuredSnippet, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.start_edit_ws_snippet_in_prompt(None, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
                         this.resolve_zen_redline_active(true, window, cx);
                     } else {
@@ -981,7 +1054,7 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ApproveAllWorkspaceEdits, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
                         this.accept_all_zen_redline(window, cx);
                     } else {
@@ -990,7 +1063,7 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &RejectWorkspaceEdit, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
                         this.resolve_zen_redline_active(false, window, cx);
                     } else {
@@ -999,24 +1072,39 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleMarkdownMode, window, cx| {
-                this.toggle_markdown(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_markdown(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleBriefMode, window, cx| {
-                this.toggle_brief(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_brief(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleImagesMode, _, cx| {
-                this.toggle_images(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_images(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleThinking, _, cx| {
-                this.toggle_thinking(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_thinking(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleDiffusion, _, cx| {
-                this.toggle_diffusion(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_diffusion(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleOnline, _, cx| {
-                this.toggle_online(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_online(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleComfyModal, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.comfy.modal_open && this.llm.providers_modal_tab == ProvidersModalTab::ComfyUi {
                     this.save_comfy_settings(true, cx);
                 } else if !this.has_blocking_modal_overlay() {
@@ -1024,11 +1112,17 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleConfigBarMode, window, cx| {
-                if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
+                if !this.has_open_dropdown(cx)
+                    && !this.has_blocking_modal_overlay()
+                    && !this.layout.zen_mode
+                {
                     this.toggle_config_bar_mode(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleNegativePromptPopover, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.comfy.negative_popover_open.is_some() {
                     this.close_overlays(window, cx);
                 } else if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
@@ -1041,34 +1135,49 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &RenderLatestPrompt, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.render_latest_prompt_card("", None, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SendDirectComfy, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     this.send_direct_comfy_from_prompt(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenFindBar, _, cx| {
-                this.open_find_bar(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.open_find_bar(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenGlobalSearch, window, cx| {
-                this.open_global_search(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.open_global_search(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenHistorySearch, window, cx| {
-                this.open_history_search(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.open_history_search(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &HistoryPrev, window, cx| {
-                this.step_history(true, window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.step_history(true, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &HistoryNext, window, cx| {
-                this.step_history(false, window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.step_history(false, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenPredictive, window, cx| {
-                this.open_floating_completions(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.open_floating_completions(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenLexicon, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.lexicon.open {
                     this.lexicon.help_open = false;
                     this.lexicon.open = false;
@@ -1082,6 +1191,9 @@ impl Render for JinraiApp {
                 if this.route_popover_tab(window, cx) {
                     return;
                 }
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if let Some(te) = this.doc.active_table_editor.as_ref()
                     && !this.ai_drawer.open
                 {
@@ -1092,6 +1204,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &HelpPrevTab, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if !this.route_popover_shift_tab(window, cx) {
                     cx.propagate();
                 }
@@ -1106,42 +1221,69 @@ impl Render for JinraiApp {
                 this.route_popover_nav(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteWordBackward, window, cx| {
-                this.delete_word_backward_in_prompt(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.delete_word_backward_in_prompt(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &DeleteLineStart, window, cx| {
-                this.delete_line_start_in_prompt(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.delete_line_start_in_prompt(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
-                this.create_new_session(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.create_new_session(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &DuplicateSession, window, cx| {
-                this.duplicate_active_session(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.duplicate_active_session(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &DeleteSession, _, cx| {
-                this.request_delete_active_session(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.request_delete_active_session(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &RenameSession, window, cx| {
-                this.start_rename_session(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.start_rename_session(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &MoveSessionUp, _, cx| {
-                this.move_active_session(-1, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.move_active_session(-1, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &MoveSessionDown, _, cx| {
-                this.move_active_session(1, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.move_active_session(1, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &PrevSession, window, cx| {
-                this.cycle_session(-1, window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.cycle_session(-1, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NextSession, window, cx| {
-                this.cycle_session(1, window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.cycle_session(1, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &PreloadModel, _, cx| {
-                this.preload_model(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.preload_model(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &RefreshModels, _, cx| {
-                this.refresh_models(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.refresh_models(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.overlays.image_lightbox.is_some() {
                     this.lightbox_zoom_at(1.25, None, cx);
                 } else {
@@ -1149,6 +1291,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.overlays.image_lightbox.is_some() {
                     this.lightbox_zoom_at(1.0 / 1.25, None, cx);
                 } else {
@@ -1156,6 +1301,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                if this.has_open_dropdown(cx) {
+                    return;
+                }
                 if this.overlays.image_lightbox.is_some() {
                     this.lightbox_reset_fit(cx);
                 } else {
@@ -1163,52 +1311,81 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
-                this.show_shortcuts_doc(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.show_shortcuts_doc(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CycleHelp, window, cx| {
-                this.cycle_help_modal(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.cycle_help_modal(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleZenMode, window, cx| {
-                this.toggle_zen_mode(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_zen_mode(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenZenReferencePicker, window, cx| {
-                if !this.has_blocking_modal_overlay() && this.layout.zen_mode {
+                if !this.has_open_dropdown(cx)
+                    && !this.has_blocking_modal_overlay()
+                    && this.layout.zen_mode
+                {
                     this.layout.zen_preview_open = true;
                     this.open_picker(PickerKind::ZenReferenceDoc, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleAiDrawer, window, cx| {
-                this.toggle_ai_drawer(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_ai_drawer(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &SaveWorkspaceDoc, window, cx| {
-                this.save_active_doc_shortcut(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.save_active_doc_shortcut(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ApplyGrammarFix0, window, cx| {
-                this.apply_grammar_fix_at_cursor(0, window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.apply_grammar_fix_at_cursor(0, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ApplyGrammarFix1, window, cx| {
-                this.apply_grammar_fix_at_cursor(1, window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.apply_grammar_fix_at_cursor(1, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ApplyGrammarFix2, window, cx| {
-                this.apply_grammar_fix_at_cursor(2, window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.apply_grammar_fix_at_cursor(2, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &IgnoreGrammarRuleAtCursor, _, cx| {
-                this.ignore_grammar_rule_at_cursor(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.ignore_grammar_rule_at_cursor(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleVimMode, window, cx| {
-                this.toggle_vim_mode(window, cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_vim_mode(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleSpellcheck, _, cx| {
-                this.toggle_spellcheck(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_spellcheck(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleGrammar, _, cx| {
-                this.toggle_grammar(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_grammar(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CycleGrammarMode, _, cx| {
-                this.cycle_grammar_mode(cx);
+                if !this.has_open_dropdown(cx) {
+                    this.cycle_grammar_mode(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NextWritingIssue, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
                         this.step_zen_redline(true, cx);
                     } else {
@@ -1217,7 +1394,7 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevWritingIssue, window, cx| {
-                if !this.has_blocking_modal_overlay() {
+                if !this.has_open_dropdown(cx) && !this.has_blocking_modal_overlay() {
                     if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
                         this.step_zen_redline(false, cx);
                     } else {
@@ -1313,6 +1490,105 @@ impl Render for JinraiApp {
             .when(self.deck.matrix_menu_open, |el| {
                 el.child(self.render_deck_matrix_multiselect_overlay(cx))
             })
+            .when(
+                gpui_kit::base::GlobalState::is_in_deferred_context(cx)
+                    || (self.overlays.swallow_pointer_until_up && !self.has_open_dropdown(cx)),
+                |el| {
+                    // Full-window occluding backdrop seated strictly below `gpui_kit::Select`'s
+                    // POPUP_PRIORITY (100) menu and strictly above the entire app, so clicks,
+                    // hovers, tooltips, right-clicks, scroll wheels, and trailing `MouseUp`
+                    // releases after ANY dropdown/picker/Select/menu closes on `MouseDown`
+                    // NEVER interact with the Document, Results bar, Markdown links, or panes
+                    // behind it.
+                    let is_select_open = gpui_kit::base::GlobalState::is_in_deferred_context(cx);
+                    let shield_id = if is_select_open {
+                        "jinrai-select-backdrop"
+                    } else {
+                        "jinrai-pointer-release-shield"
+                    };
+                    el.child(
+                        deferred(
+                            div()
+                                .id(shield_id)
+                                .test_support()
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .cursor_default()
+                                .on_scroll(|_, _, cx| cx.stop_propagation())
+                                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                    if this.overlays.swallow_pointer_until_up
+                                        && ev.pressed_button.is_none()
+                                    {
+                                        this.disarm_pointer_release_shield(cx);
+                                    }
+                                    cx.stop_propagation();
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.arm_pointer_release_shield(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.arm_pointer_release_shield(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Middle,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.arm_pointer_release_shield(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.disarm_pointer_release_shield(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Right,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.disarm_pointer_release_shield(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Middle,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.disarm_pointer_release_shield(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.disarm_pointer_release_shield(cx);
+                                    }),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Right,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.disarm_pointer_release_shield(cx);
+                                    }),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Middle,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.disarm_pointer_release_shield(cx);
+                                    }),
+                                ),
+                        )
+                        .with_priority(gpui_kit::base::POPUP_PRIORITY - 1),
+                    )
+                },
+            )
             .when_some(self.prompt.grammar_hover, |el, (idx, bounds)| {
                 el.child(self.render_grammar_hover_popover(idx, bounds, cx))
             })

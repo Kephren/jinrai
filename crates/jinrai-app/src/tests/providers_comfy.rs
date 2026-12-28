@@ -5371,6 +5371,173 @@ fn thinking_auto_toggles_by_model_capability_and_saves_session_pref(cx: &mut Tes
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn deck_gallery_session_switch_favorites_trash_and_rename_isolation(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_deck_sess_iso_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let out_dir = tmp_dir.join("renders");
+    let dir_a = out_dir.join("Session_Alpha");
+    let dir_b = out_dir.join("Session_Beta");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    // Minimal valid 1x1 PNG
+    let png_bytes: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8,
+        6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0,
+        1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let img_a1 = dir_a.join("alpha_1.png");
+    let img_a2 = dir_a.join("alpha_2.png");
+    let img_b1 = dir_b.join("beta_1.png");
+    std::fs::write(&img_a1, png_bytes).unwrap();
+    std::fs::write(&img_a2, png_bytes).unwrap();
+    std::fs::write(&img_b1, png_bytes).unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s_a = store
+        .create_session("Session Alpha", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+    let s_b = store
+        .create_session("Session Beta", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+    store
+        .append_turn(
+            &s_a.id,
+            "assistant",
+            &format!("![alpha]({})", img_a1.display()),
+            "",
+            "ComfyUI",
+        )
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // Select Session Alpha, star alpha_1, trash alpha_2, set Compare A + Scope=All
+        app_entity.update(cx, |app, cx| {
+            app.select_session(s_a.id.clone(), window, cx);
+            assert_eq!(app.deck.scope, DeckScope::Session);
+            assert_eq!(app.deck.items.len(), 2);
+            app.toggle_deck_star_by_key("Session_Alpha/alpha_1.png", cx);
+            app.trash_deck_item_path(&img_a2, cx);
+            assert_eq!(app.deck.trash_count, 1);
+            app.deck.compare_a = Some(img_a1.clone());
+            app.set_deck_scope(DeckScope::All, cx);
+            assert_eq!(app.deck.items.len(), 2); // alpha_1 + beta_1
+        });
+        window.render_frame(cx);
+
+        // Switch to Session Beta -> Scope MUST reset to Session, Compare MUST clear,
+        // Favorites & Trash MUST NOT leak Session Alpha's items!
+        app_entity.update(cx, |app, cx| {
+            app.select_session(s_b.id.clone(), window, cx);
+            assert_eq!(app.deck.scope, DeckScope::Session);
+            assert!(app.deck.compare_a.is_none());
+            assert_eq!(app.deck.items.len(), 1);
+            assert_eq!(app.deck.items[0].filename, "beta_1.png");
+            assert_eq!(app.deck.trash_count, 0);
+
+            app.set_deck_scope(DeckScope::Starred, cx);
+            assert_eq!(
+                app.deck.items.len(),
+                0,
+                "Session Beta Favorites must NOT include Session Alpha stars"
+            );
+            app.set_deck_scope(DeckScope::Trash, cx);
+            assert_eq!(
+                app.deck.items.len(),
+                0,
+                "Session Beta Trash must NOT include Session Alpha trash"
+            );
+        });
+
+        // Switch back to Session Alpha and rename it -> renders, star, trash, and turn image path MUST survive!
+        app_entity.update(cx, |app, cx| {
+            app.select_session(s_a.id.clone(), window, cx);
+            assert_eq!(app.deck.items.len(), 1);
+            assert_eq!(app.deck.trash_count, 1);
+            app.start_rename_session(window, cx);
+            app.rename_input.update(cx, |st, cx| {
+                st.set_value("Renamed Studio".to_string(), window, cx);
+            });
+            app.commit_rename_session(window, cx);
+
+            assert_eq!(app.deck.items.len(), 1);
+            assert_eq!(app.deck.items[0].filename, "alpha_1.png");
+            assert!(app.deck.items[0].starred, "star must migrate on session rename");
+            assert_eq!(app.deck.trash_count, 1, "trash must migrate on session rename");
+            assert!(
+                app.turns
+                    .iter()
+                    .any(|t| t.content.contains("Renamed_Studio") && t.content.contains("alpha_1.png")),
+                "Results turn image path must rewrite to migrated folder on session rename"
+            );
+
+            // Creating a brand-new session MUST clear manual_skills (e.g. moss/qwen-image) and
+            // active_comfy_prompt / active_comfy_negative so the previous session's image prompt
+            // or prompt-rewriter skill NEVER leaks into a fresh session!
+            app.toggle_manual_skill("/tmp/fake-moss/SKILL.md".to_string(), cx);
+            app.set_active_comfy_prompt(
+                Some("A dramatic brass astrolabe in moonlight".to_string()),
+                ActivePromptSource::User,
+                cx,
+            );
+            app.comfy.active_negative = Some("blurry, lowres".to_string());
+            assert!(!app.overlays.manual_skills.is_empty());
+            assert!(app.comfy.active_prompt.is_some());
+
+            app.create_new_session(window, cx);
+            assert!(
+                app.overlays.manual_skills.is_empty(),
+                "new session must start with empty manual_skills (never leak previous session's skills)"
+            );
+            assert!(
+                app.comfy.active_prompt.is_none(),
+                "new session must clear active_comfy_prompt"
+            );
+            assert!(
+                app.comfy.active_negative.is_none(),
+                "new session must clear active_comfy_negative"
+            );
+        });
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 
 

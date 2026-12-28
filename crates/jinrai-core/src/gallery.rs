@@ -488,14 +488,20 @@ pub fn scan_deck_items(
                         .to_string();
                     let (orig_sess, orig_name) = fname
                         .split_once("__")
-                        .map(|(s, f)| (s.to_string(), f.to_string()))
+                        .map(|(s, f)| (sanitize_session_folder(s), f.to_string()))
                         .unwrap_or_else(|| (session_slug.clone(), fname.clone()));
+                    // Trash is strictly per-session so Session A never sees or deletes Session B's trashed renders.
+                    if orig_sess != session_slug {
+                        continue;
+                    }
                     let rel_key = format!("{orig_sess}/{orig_name}");
                     raw_files.push((p, rel_key, orig_sess, true));
                 }
             }
         }
-        DeckScope::Session => {
+        DeckScope::Session | DeckScope::Starred => {
+            // Both Session and Favorites are strictly scoped to the active session's folder.
+            // Cross-session browsing remains available explicitly via `DeckScope::All`.
             let sess_dir = base_dir.join(&session_slug);
             if let Ok(entries) = std::fs::read_dir(&sess_dir) {
                 for entry in entries.flatten() {
@@ -513,7 +519,7 @@ pub fn scan_deck_items(
                 }
             }
         }
-        DeckScope::All | DeckScope::Starred => {
+        DeckScope::All => {
             if let Ok(top_entries) = std::fs::read_dir(&base_dir) {
                 for entry in top_entries.flatten() {
                     let p = entry.path();
@@ -635,7 +641,7 @@ pub fn scan_deck_items(
     items
 }
 
-/// Counts images currently sitting in `output_dir/.trash/`.
+/// Counts images currently sitting in `output_dir/.trash/` across all sessions.
 pub fn count_deck_trash(output_dir_raw: &str) -> usize {
     let trash_dir = expand_tilde_path(output_dir_raw).join(DECK_TRASH_DIR_NAME);
     std::fs::read_dir(&trash_dir)
@@ -643,6 +649,30 @@ pub fn count_deck_trash(output_dir_raw: &str) -> usize {
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.path().is_file() && is_supported_image_ext(&e.path()))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Counts trashed images in `output_dir/.trash/` belonging to `active_session_name`.
+pub fn count_deck_trash_for_session(output_dir_raw: &str, active_session_name: &str) -> usize {
+    let session_slug = sanitize_session_folder(active_session_name);
+    let trash_dir = expand_tilde_path(output_dir_raw).join(DECK_TRASH_DIR_NAME);
+    std::fs::read_dir(&trash_dir)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    let p = e.path();
+                    if !p.is_file() || !is_supported_image_ext(&p) {
+                        return false;
+                    }
+                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    match fname.split_once("__") {
+                        Some((s, _)) => sanitize_session_folder(s) == session_slug,
+                        None => false,
+                    }
+                })
                 .count()
         })
         .unwrap_or(0)
@@ -749,6 +779,118 @@ pub fn empty_deck_trash(output_dir_raw: &str) -> Result<usize> {
         }
     }
     Ok(deleted)
+}
+
+/// Permanently deletes only the trashed images inside `<output_dir>/.trash/` belonging to
+/// `active_session_name`, leaving every other session's trashed renders untouched.
+pub fn empty_deck_trash_for_session(
+    output_dir_raw: &str,
+    active_session_name: &str,
+) -> Result<usize> {
+    let session_slug = sanitize_session_folder(active_session_name);
+    let trash_dir = expand_tilde_path(output_dir_raw).join(DECK_TRASH_DIR_NAME);
+    if !trash_dir.is_dir() {
+        return Ok(0);
+    }
+    let mut deleted = 0usize;
+    for entry in std::fs::read_dir(&trash_dir)?.flatten() {
+        let p = entry.path();
+        if !p.is_file() || !is_supported_image_ext(&p) {
+            continue;
+        }
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let belongs = fname
+            .split_once("__")
+            .is_some_and(|(s, _)| sanitize_session_folder(s) == session_slug);
+        if belongs && std::fs::remove_file(&p).is_ok() {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Migrates a session's rendered image subfolder (`<output_dir>/<old_slug>/` ->
+/// `<output_dir>/<new_slug>/`) and any matching `<output_dir>/.trash/<old_slug>__<file>` entries
+/// when a session is renamed so the session's Gallery, Favorites, Trash, and Results image links
+/// remain intact. Returns `Ok(Some((old_dir, new_dir, old_slug, new_slug)))` when the folder slug
+/// changed and migration was attempted.
+pub fn rename_session_image_folder(
+    output_dir_raw: &str,
+    old_session_name: &str,
+    new_session_name: &str,
+) -> Result<Option<(PathBuf, PathBuf, String, String)>> {
+    let old_slug = sanitize_session_folder(old_session_name);
+    let new_slug = sanitize_session_folder(new_session_name);
+    if old_slug == new_slug {
+        return Ok(None);
+    }
+    let base_dir = expand_tilde_path(output_dir_raw);
+    let old_dir = base_dir.join(&old_slug);
+    let new_dir = base_dir.join(&new_slug);
+
+    if old_dir.is_dir() {
+        if !new_dir.exists() {
+            if std::fs::rename(&old_dir, &new_dir).is_err() {
+                std::fs::create_dir_all(&new_dir)?;
+                for entry in std::fs::read_dir(&old_dir)?.flatten() {
+                    let src = entry.path();
+                    if src.is_file()
+                        && let Some(name) = src.file_name()
+                    {
+                        let dst = new_dir.join(name);
+                        if !dst.exists() {
+                            let _ = std::fs::rename(&src, &dst).or_else(|_| {
+                                std::fs::copy(&src, &dst)?;
+                                std::fs::remove_file(&src)
+                            });
+                        }
+                    }
+                }
+                let _ = std::fs::remove_dir(&old_dir);
+            }
+        } else {
+            // Merge without clobbering existing files in destination folder
+            for entry in std::fs::read_dir(&old_dir)?.flatten() {
+                let src = entry.path();
+                if src.is_file()
+                    && let Some(name) = src.file_name()
+                {
+                    let dst = new_dir.join(name);
+                    if !dst.exists() {
+                        let _ = std::fs::rename(&src, &dst).or_else(|_| {
+                            std::fs::copy(&src, &dst)?;
+                            std::fs::remove_file(&src)
+                        });
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(&old_dir);
+        }
+    }
+
+    // Also update `<old_slug>__<fname>` prefixes inside `.trash/` so trashed items follow the session
+    let trash_dir = base_dir.join(DECK_TRASH_DIR_NAME);
+    if trash_dir.is_dir() {
+        for entry in std::fs::read_dir(&trash_dir)?.flatten() {
+            let src = entry.path();
+            if !src.is_file() {
+                continue;
+            }
+            let Some(fname) = src.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if let Some((sess_part, rest)) = fname.split_once("__")
+                && sanitize_session_folder(sess_part) == old_slug
+            {
+                let dst = trash_dir.join(format!("{new_slug}__{rest}"));
+                if !dst.exists() {
+                    let _ = std::fs::rename(&src, &dst);
+                }
+            }
+        }
+    }
+
+    Ok(Some((old_dir, new_dir, old_slug, new_slug)))
 }
 
 /// Parses `/deck matrix ...` arguments into a [`MatrixRunSpec`]:
@@ -977,5 +1119,80 @@ mod tests {
         // Must NEVER have generated thumbnails synchronously during scan!
         assert!(items.iter().all(|i| i.thumb_path.is_none()));
         assert_eq!(std::fs::read_dir(&thumbs_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn deck_gallery_favorites_trash_and_rename_are_strictly_per_session() {
+        let dir = TempDir::new().unwrap();
+        let out_dir = dir.path().join("renders");
+        let dir_a = out_dir.join("Alpha_Session");
+        let dir_b = out_dir.join("Beta_Session");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let png = make_synthetic_png_with_comfy_text(512, 512, "{}");
+        let a1 = dir_a.join("a1.png");
+        let a2 = dir_a.join("a2.png");
+        let b1 = dir_b.join("b1.png");
+        let b2 = dir_b.join("b2.png");
+        std::fs::write(&a1, &png).unwrap();
+        std::fs::write(&a2, &png).unwrap();
+        std::fs::write(&b1, &png).unwrap();
+        std::fs::write(&b2, &png).unwrap();
+
+        let mut stars = HashSet::new();
+        stars.insert("Alpha_Session/a1.png".to_string());
+        stars.insert("Beta_Session/b1.png".to_string());
+
+        let out_s = out_dir.to_string_lossy().to_string();
+        let mut cache = HashMap::new();
+
+        // Session & Favorites MUST only return active session's images
+        let alpha_sess = scan_deck_items(&out_s, "Alpha Session", DeckScope::Session, &stars, None, 320, &mut cache);
+        assert_eq!(alpha_sess.len(), 2);
+        assert!(alpha_sess.iter().all(|i| i.session_folder == "Alpha_Session"));
+
+        let alpha_favs = scan_deck_items(&out_s, "Alpha Session", DeckScope::Starred, &stars, None, 320, &mut cache);
+        assert_eq!(alpha_favs.len(), 1);
+        assert_eq!(alpha_favs[0].rel_key, "Alpha_Session/a1.png");
+
+        let beta_favs = scan_deck_items(&out_s, "Beta Session", DeckScope::Starred, &stars, None, 320, &mut cache);
+        assert_eq!(beta_favs.len(), 1);
+        assert_eq!(beta_favs[0].rel_key, "Beta_Session/b1.png");
+
+        // All explicitly spans both sessions
+        let all_items = scan_deck_items(&out_s, "Alpha Session", DeckScope::All, &stars, None, 320, &mut cache);
+        assert_eq!(all_items.len(), 4);
+
+        // Trash one image in Alpha and one in Beta -> each session sees ONLY its own trash!
+        trash_deck_image(&out_s, &a2).unwrap();
+        trash_deck_image(&out_s, &b2).unwrap();
+        assert_eq!(count_deck_trash_for_session(&out_s, "Alpha Session"), 1);
+        assert_eq!(count_deck_trash_for_session(&out_s, "Beta Session"), 1);
+
+        let alpha_trash = scan_deck_items(&out_s, "Alpha Session", DeckScope::Trash, &stars, None, 320, &mut cache);
+        assert_eq!(alpha_trash.len(), 1);
+        assert_eq!(alpha_trash[0].rel_key, "Alpha_Session/a2.png");
+
+        // Emptying Beta's Trash MUST leave Alpha's Trash intact!
+        let emptied_b = empty_deck_trash_for_session(&out_s, "Beta Session").unwrap();
+        assert_eq!(emptied_b, 1);
+        assert_eq!(count_deck_trash_for_session(&out_s, "Beta Session"), 0);
+        assert_eq!(count_deck_trash_for_session(&out_s, "Alpha Session"), 1);
+
+        // Renaming Alpha Session -> Gamma Studio moves active renders AND trashed renders cleanly
+        let moved = rename_session_image_folder(&out_s, "Alpha Session", "Gamma Studio")
+            .unwrap()
+            .expect("rename must migrate folder");
+        assert_eq!(moved.2, "Alpha_Session");
+        assert_eq!(moved.3, "Gamma_Studio");
+        assert!(out_dir.join("Gamma_Studio/a1.png").is_file());
+        assert!(!dir_a.exists());
+        assert_eq!(count_deck_trash_for_session(&out_s, "Gamma Studio"), 1);
+        assert_eq!(count_deck_trash_for_session(&out_s, "Alpha Session"), 0);
+
+        let gamma_sess = scan_deck_items(&out_s, "Gamma Studio", DeckScope::Session, &stars, None, 320, &mut cache);
+        assert_eq!(gamma_sess.len(), 1);
+        assert_eq!(gamma_sess[0].filename, "a1.png");
     }
 }

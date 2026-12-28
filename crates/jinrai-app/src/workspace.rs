@@ -125,6 +125,8 @@ impl JinraiApp {
         let api_key = self.active_llm_api_key(&prov);
         let global_online = self.config.providers.global_online;
         if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.llm.busy = false;
+            self.llm.cancel_flag = None;
             self.status_text = SharedString::from(err.to_string());
             cx.notify();
             return;

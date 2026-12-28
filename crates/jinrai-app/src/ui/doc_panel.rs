@@ -2244,6 +2244,9 @@ impl JinraiApp {
                 .size_full()
                 .capture_any_mouse_down(cx.listener(
                     move |this, ev: &MouseDownEvent, window, cx| {
+                        if this.has_open_dropdown(cx) || this.overlays.swallow_pointer_until_up {
+                            return;
+                        }
                         if ev.button == MouseButton::Left
                             && ev.click_count >= 2
                             && !is_doc_readonly
@@ -2306,6 +2309,9 @@ impl JinraiApp {
                 .size_full()
                 .capture_any_mouse_down(cx.listener(
                     move |this, ev: &MouseDownEvent, window, cx| {
+                        if this.has_open_dropdown(cx) || this.overlays.swallow_pointer_until_up {
+                            return;
+                        }
                         if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
                             cx.stop_propagation();
                             return;

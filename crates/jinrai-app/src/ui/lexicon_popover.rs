@@ -1309,6 +1309,10 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }),
             )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             // Row 1: Clean Search bar + Close icon (pure Dictionary & Synonyms!)
             .child(
                 div()
@@ -1401,6 +1405,7 @@ impl JinraiApp {
             .absolute()
             .inset_0()
             .occlude()
+            .cursor_default()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.handle_lexicon_resize_move(ev, cx) {
@@ -1410,16 +1415,56 @@ impl JinraiApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
                     this.finish_lexicon_resize(cx);
+                    cx.stop_propagation();
                 }),
             )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
                     this.lexicon.help_open = false;
                     this.lexicon.open = false;
                     this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.stop_propagation();
                     cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
+                    this.lexicon.help_open = false;
+                    this.lexicon.open = false;
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
+                    this.lexicon.help_open = false;
+                    this.lexicon.open = false;
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
                 }),
             )
             .child(

@@ -691,6 +691,59 @@ pub fn is_question_prompt(prompt: &str) -> bool {
     false
 }
 
+/// Detects explicit natural-language web-search requests (e.g. `"do a web search for..."`,
+/// `"search the web for..."`, `"look up ... online"`, `"search online for..."`) so the FSM
+/// can route them cleanly to `PromptIntent::WebSearch` when Search is enabled and suppress
+/// image-prompt rewriting on all turns asking for web research.
+pub fn detect_natural_web_search_intent(prompt: &str) -> bool {
+    static WEB_SEARCH_RE: OnceLock<Regex> = OnceLock::new();
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return false;
+    }
+    let re = WEB_SEARCH_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:(?:do|run|perform|make)\s+(?:a\s+)?web\s*search|web\s*search(?:\s+for|\s*:)?|search\s+(?:the\s+)?(?:web|internet|online)\b|look\s+(?:this\s+|that\s+|it\s+)?up\s+online\b|look\s+up\s+.{1,60}\s+online\b|check\s+online\s+for\b|browse\s+the\s+web\b|search\s+google\b|google\s+(?:for|this|that)\b)",
+        )
+        .unwrap()
+    });
+    re.is_match(trimmed)
+}
+
+/// Detects when a conversational turn is genuinely about drafting or refining an image prompt
+/// (so Diffusion skills like `moss` / `qwen-image` / `comfyui` and `active_comfy_prompt` are
+/// injected ONLY when relevant, never hijacking ordinary chat, web searches, or document edits).
+pub fn detect_image_prompt_context_intent(prompt: &str, has_active_prompt: bool) -> bool {
+    static EXPLICIT_IMAGE_PROMPT_RE: OnceLock<Regex> = OnceLock::new();
+    static FOLLOWUP_VISUAL_RE: OnceLock<Regex> = OnceLock::new();
+
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || detect_natural_web_search_intent(trimmed) {
+        return false;
+    }
+    let explicit_re = EXPLICIT_IMAGE_PROMPT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:image\s+prompt|photo\s+prompt|diffusion\s+prompt|negative\s+prompt|prompt\s+card|comfy(?:ui)?|(?:write|draft|craft|refine|enhance|improve|rewrite|tweak|adjust)\s+(?:an?\s+|the\s+|this\s+|that\s+|my\s+)?(?:image\s+|visual\s+|photo\s+)?prompt|aspect\s+ratio|same\s+seed|re-?roll|upscale|inpaint|controlnet|lora|workflow|generate\s+(?:an?\s+)?(?:image|picture|photo|illustration)|draw\s+|paint\s+|render\s+)\b",
+        )
+        .unwrap()
+    });
+    if explicit_re.is_match(trimmed) {
+        return true;
+    }
+    if has_active_prompt {
+        let followup_re = FOLLOWUP_VISUAL_RE.get_or_init(|| {
+            Regex::new(
+                r"(?i)\b(?:(?:the|this|that)\s+(?:image|picture|photo|render|illustration|shot|scene|artwork|portrait|lighting|background|foreground|composition|camera|framing|palette|style)|make\s+(?:it|the\s+scene|the\s+lighting)\s+(?:more|less|brighter|darker|warmer|cooler|wider|closer|cinematic|moodier)|(?:wider|closer|close-?up|aerial|low-angle|overhead)\s+shot|zoom\s+(?:in|out)|change\s+(?:the\s+)?(?:background|lighting|outfit|pose|hair|colors?|weather|time\s+of\s+day|style|lens))\b",
+            )
+            .unwrap()
+        });
+        if followup_re.is_match(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Classifies a prompt deterministically in strict priority order:
 /// 1. Explicit `/command`
 /// 2. User Intent Pill override (`IntentOverride != Auto`)
@@ -753,6 +806,12 @@ pub fn classify_prompt_intent(
             return PromptIntent::WebSearch;
         }
         _ => {}
+    }
+
+    // 2b. Natural-language Web Search intent when the session Search toggle is ON
+    // (checked before Question Guard so "can you search the web for X?" still routes to WebSearch)
+    if online_enabled && detect_natural_web_search_intent(trimmed) {
+        return PromptIntent::WebSearch;
     }
 
     // 3. Strict Question Guard — questions NEVER auto-trigger writes or renders!
@@ -960,5 +1019,45 @@ mod tests {
                 arg: "budget.csv::Sheet1.row[2]".into(),
             }
         );
+
+        // 6. Natural-language Web Search intent when Search is ON (including questions!)
+        //    never gets hijacked by Diffusion, and falls back to Chat when Search is OFF.
+        assert!(detect_natural_web_search_intent("Do a web search for Rust 1.85 release notes"));
+        assert!(detect_natural_web_search_intent("Can you search the web for ComfyUI flux?"));
+        assert!(!detect_natural_web_search_intent("Draw a sunset over a misty mountain lake"));
+        assert_eq!(
+            classify_prompt_intent(
+                "Can you do a web search for the latest ComfyUI nodes?",
+                IntentOverride::Auto,
+                false,
+                None,
+                &[],
+                true,
+                true,
+                &[],
+            ),
+            PromptIntent::WebSearch
+        );
+        assert_eq!(
+            classify_prompt_intent(
+                "Do a web search for Rust release notes",
+                IntentOverride::Auto,
+                false,
+                None,
+                &[],
+                true,
+                false,
+                &[],
+            ),
+            PromptIntent::Chat
+        );
+
+        // 7. Image prompt context detector stays false for ordinary chat & web searches,
+        //    and activates for explicit image prompt / visual refinement requests.
+        assert!(!detect_image_prompt_context_intent("Do a web search for weather in Austin", true));
+        assert!(!detect_image_prompt_context_intent("Explain how SQLite FTS5 works", true));
+        assert!(detect_image_prompt_context_intent("Refine the image prompt for moody rim lighting", false));
+        assert!(detect_image_prompt_context_intent("Make the lighting warmer and change the background", true));
+        assert!(!detect_image_prompt_context_intent("Make the lighting warmer", false));
     }
 }

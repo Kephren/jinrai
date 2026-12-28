@@ -63,6 +63,7 @@ pub use creative::{
 };
 pub use dataspace::{
     DataspaceAddress, DataspaceSegment, IntentOverride, PromptIntent, classify_prompt_intent,
+    detect_image_prompt_context_intent, detect_natural_web_search_intent,
     extract_dataspace_addresses, format_dataspace_ident, is_bare_dataspace_ident,
     is_question_prompt, join_dataspace_segment, strip_file_anchor,
 };
@@ -91,7 +92,9 @@ pub use export::{
 };
 pub use gallery::{
     DECK_TRASH_DIR_NAME, DeckItem, DeckMetaDiffEntry, DeckScope, MatrixAxis, MatrixRunSpec,
-    PngComfyMeta, count_deck_trash, diff_deck_items, empty_deck_trash, extract_png_comfy_meta,
+    PngComfyMeta, count_deck_trash, count_deck_trash_for_session, diff_deck_items,
+    empty_deck_trash, empty_deck_trash_for_session, extract_png_comfy_meta,
+    rename_session_image_folder,
     parse_deck_matrix_args, restore_trashed_deck_image, scan_deck_items, trash_deck_image,
 };
 pub use grammar::{
@@ -184,8 +187,9 @@ pub use reader::{
     resolve_pdf_prompt_pages,
 };
 pub use skills::{
-    SkillEntry, auto_feature_skills, build_effective_skill_system_message, bundled_skills_dir,
-    discover_skills_in_dirs, discover_user_skills, parse_skill_file,
+    SkillEntry, auto_feature_skills, build_effective_skill_system_message,
+    build_effective_skill_system_message_scoped, bundled_skills_dir, discover_skills_in_dirs,
+    discover_user_skills, is_diffusion_prompt_skill, parse_skill_file,
 };
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
 pub use storage::{

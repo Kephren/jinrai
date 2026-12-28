@@ -2839,6 +2839,94 @@ impl JinraiApp {
             || self.workspace.panel_open
     }
 
+    /// True whenever ANY dropdown menu (`PickerKind`, `gpui_kit::Select`, Deck Matrix multiselect,
+    /// or floating context menu) is currently open and must own all mouse + keyboard input.
+    pub(crate) fn has_open_dropdown(&self, cx: &App) -> bool {
+        self.overlays.active_picker.is_some()
+            || self.deck.matrix_menu_open
+            || self.overlays.image_context_menu.is_some()
+            || self.overlays.word_web_context_menu.is_some()
+            || self.overlays.spark_context_menu.is_some()
+            || self.overlays.timeline_context_menu.is_some()
+            || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
+    }
+
+    pub(crate) fn has_non_picker_blocking_dropdown(&self) -> bool {
+        self.deck.matrix_menu_open
+            || self.overlays.image_context_menu.is_some()
+            || self.overlays.word_web_context_menu.is_some()
+            || self.overlays.spark_context_menu.is_some()
+            || self.overlays.timeline_context_menu.is_some()
+    }
+
+    /// Arms the full-window pointer-release shield on `MouseDown` inside any dropdown/menu/popover
+    /// so that if the overlay closes before the user releases the mouse button (`MouseUp`), the
+    /// trailing `MouseUp`, drag `MouseMove`, hover, and `TextView` link/selection events behind
+    /// it are swallowed cleanly until button release.
+    pub(crate) fn arm_pointer_release_shield(&mut self, cx: &mut Context<Self>) {
+        gpui_kit::base::GlobalState::suppress_text_selection(cx);
+        self.overlays.swallow_pointer_until_up = true;
+    }
+
+    /// Disarms the pointer-release shield once the button release (`MouseUp`) has been swallowed.
+    pub(crate) fn disarm_pointer_release_shield(&mut self, cx: &mut Context<Self>) {
+        if self.overlays.swallow_pointer_until_up {
+            self.overlays.swallow_pointer_until_up = false;
+            cx.notify();
+        }
+    }
+
+
+    /// Synchronizes per-session manual skills and ComfyUI active prompt/negative/workflow state
+    /// from `sess` so creating, switching, duplicating, or deleting a session NEVER leaks manual
+    /// skills (like `moss` or `qwen-image`) or the previous session's Active Image Prompt.
+    pub(crate) fn sync_session_skills_and_comfy_state(&mut self, sess: &SessionRecord) {
+        self.comfy.active_workflow = sess
+            .comfy_workflow
+            .clone()
+            .filter(|w| !w.trim().is_empty())
+            .or_else(|| resolve_comfy_workflow(&self.comfy.workflows, "").map(|w| w.stem));
+        let healed_active = sess
+            .active_comfy_prompt
+            .as_deref()
+            .and_then(sanitize_active_comfy_prompt);
+        if healed_active != sess.active_comfy_prompt {
+            let _ = self.store.update_session_active_comfy_prompt(
+                &sess.id,
+                healed_active.as_deref(),
+                healed_active
+                    .as_ref()
+                    .and_then(|_| sess.active_comfy_prompt_source.as_deref()),
+            );
+        }
+        self.comfy.active_prompt = healed_active;
+        self.comfy.active_prompt_source =
+            ActivePromptSource::parse(sess.active_comfy_prompt_source.as_deref());
+        self.comfy.active_negative = sess.active_comfy_negative.clone();
+        self.comfy.negative_popover_open = None;
+        self.apply_active_comfy_workflow_profile();
+        self.comfy.modal_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.manual_skills = sess.manual_skills.clone();
+    }
+
+    /// Resets transient Deck gallery state whenever the active session changes so images,
+    /// Favorites, Trash, Compare A/B slots, and Inspect selection never bleed from the previous
+    /// session into the newly opened session.
+    pub(crate) fn reset_deck_for_session_switch(&mut self, cx: &mut Context<Self>) {
+        self.deck.scope = DeckScope::Session;
+        self.deck.compare_a = None;
+        self.deck.compare_b = None;
+        self.deck.selected_idx = None;
+        self.deck.confirm_empty_trash = false;
+        self.deck.items.clear();
+        self.deck.trash_count = 0;
+        if self.deck.view == DeckViewMode::Inspect {
+            self.deck.view = DeckViewMode::Grid;
+        }
+        self.deck.selects_dirty = true;
+        self.refresh_deck_items_async(cx);
+    }
 
     pub(crate) fn apply_current_theme(&self, window: Option<&mut Window>, cx: &mut App) {
         apply_jinrai_theme_with_fonts(
@@ -3214,35 +3302,7 @@ impl JinraiApp {
             self.llm.online_enabled = sess.online;
             self.results.images_enabled = sess.images;
             self.comfy.diffusion_enabled = sess.comfy_enabled;
-            self.comfy.active_workflow = sess
-                .comfy_workflow
-                .clone()
-                .filter(|w| !w.trim().is_empty())
-                .or_else(|| {
-                    resolve_comfy_workflow(&self.comfy.workflows, "").map(|w| w.stem)
-                });
-            let healed_active = sess
-                .active_comfy_prompt
-                .as_deref()
-                .and_then(sanitize_active_comfy_prompt);
-            if healed_active != sess.active_comfy_prompt {
-                let _ = self.store.update_session_active_comfy_prompt(
-                    &sess.id,
-                    healed_active.as_deref(),
-                    healed_active
-                        .as_ref()
-                        .and_then(|_| sess.active_comfy_prompt_source.as_deref()),
-                );
-            }
-            self.comfy.active_prompt = healed_active;
-            self.comfy.active_prompt_source =
-                ActivePromptSource::parse(sess.active_comfy_prompt_source.as_deref());
-            self.comfy.active_negative = sess.active_comfy_negative.clone();
-            self.comfy.negative_popover_open = None;
-            self.apply_active_comfy_workflow_profile();
-            self.comfy.modal_open = false;
-            self.overlays.skills_modal_open = false;
-            self.overlays.manual_skills = sess.manual_skills.clone();
+            self.sync_session_skills_and_comfy_state(&sess);
             self.apply_model_profile_for_active_model();
             self.apply_session_layout(&sess);
             self.workspace.dir = sess
@@ -3267,9 +3327,7 @@ impl JinraiApp {
             self.workspace.editing_file = None;
             self.refresh_workspace_files();
             self.refresh_pinned_context_cache();
-            if self.layout.collage_mode {
-                self.refresh_deck_items_async(cx);
-            }
+            self.reset_deck_for_session_switch(cx);
             self.trigger_workspace_index_sync(cx);
             if let Some(rel) = self.workspace.active_doc.clone() {
                 self.restore_workspace_doc(&rel, Some(window), cx);
@@ -3349,6 +3407,7 @@ impl JinraiApp {
             self.llm.online_enabled = rec.online;
             self.results.images_enabled = rec.images;
             self.comfy.diffusion_enabled = rec.comfy_enabled;
+            self.sync_session_skills_and_comfy_state(&rec);
             self.apply_model_profile_for_active_model();
             self.apply_session_layout(&rec);
             self.workspace.dir = None;
@@ -3361,11 +3420,11 @@ impl JinraiApp {
                 inp.set_value("", window, cx);
             });
             self.workspace.panel_open = false;
+            self.clear_pending_ws_approvals();
+            self.workspace.editing_file = None;
             self.refresh_workspace_files();
             self.clear_doc_panel(true, Some(window), cx);
-            if self.layout.collage_mode {
-                self.refresh_deck_items_async(cx);
-            }
+            self.reset_deck_for_session_switch(cx);
             self.prompt.editing_turn = None;
             self.results.thinking_overrides.clear();
             self.results.error_details_expanded.clear();
@@ -3374,6 +3433,8 @@ impl JinraiApp {
             self.results.pending_validator_repairs.clear();
             self.llm.last_tok_per_sec = None;
             self.llm.last_prompt_tokens = None;
+            self.llm.streaming_thinking.clear();
+            self.llm.streaming_content.clear();
             self.reload_session_prompt_intelligence();
             self.sync_results_views(Some(window), cx);
             // Enter inline rename mode immediately so the user can type a name right away;
@@ -3406,12 +3467,13 @@ impl JinraiApp {
                 self.active_session_id = dup.id.clone();
                 self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
                 self.workspace.pinned_context = dup.pinned_context.clone();
+                self.clear_pending_ws_approvals();
+                self.workspace.editing_file = None;
                 self.refresh_pinned_context_cache();
+                self.sync_session_skills_and_comfy_state(&dup);
                 self.apply_model_profile_for_active_model();
                 self.apply_session_layout(&dup);
-                if self.layout.collage_mode {
-                    self.refresh_deck_items_async(cx);
-                }
+                self.reset_deck_for_session_switch(cx);
                 self.prompt.editing_turn = None;
                 self.llm.last_tok_per_sec = None;
                 self.llm.last_prompt_tokens = None;
@@ -3510,17 +3572,40 @@ impl JinraiApp {
         self.workspace.disk_conflict_file = None;
         self.refresh_pinned_context_cache();
         self.llm.session_thinking_pref = next.thinking;
+        self.sync_thinking_to_active_model();
         self.llm.online_enabled = next.online;
         self.results.images_enabled = next.images;
         self.comfy.diffusion_enabled = next.comfy_enabled;
+        self.sync_session_skills_and_comfy_state(&next);
         if !next.model.is_empty() {
             self.llm.selected_model = next.model.clone();
         }
         self.apply_model_profile_for_active_model();
         self.probe_active_model_thinking_async(cx);
         self.apply_session_layout(&next);
-        if self.layout.collage_mode {
-            self.refresh_deck_items_async(cx);
+        self.workspace.dir = next
+            .workspace_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        self.workspace.mode = if next.workspace_mode.eq_ignore_ascii_case("yolo") {
+            WorkspaceMode::Yolo
+        } else {
+            WorkspaceMode::Approval
+        };
+        self.workspace.active_doc = next.workspace_active_doc.clone();
+        self.workspace.dir_input.update(cx, |inp, cx| {
+            inp.set_value(next.workspace_dir.clone().unwrap_or_default(), window, cx);
+        });
+        self.clear_pending_ws_approvals();
+        self.workspace.editing_file = None;
+        self.refresh_workspace_files();
+        self.reset_deck_for_session_switch(cx);
+        if let Some(rel) = self.workspace.active_doc.clone() {
+            self.restore_workspace_doc(&rel, Some(window), cx);
+        } else {
+            self.clear_doc_panel(false, Some(window), cx);
         }
         self.prompt.editing_turn = None;
         self.llm.last_tok_per_sec = None;
@@ -3582,12 +3667,40 @@ impl JinraiApp {
             cx.notify();
             return;
         }
+        let old_name = self.active_session_name();
         match self
             .store
             .rename_session(&self.active_session_id, &new_name)
         {
             Ok(()) => {
+                let out_dir = self.config.comfyui.output_dir.clone();
+                if let Ok(Some((old_dir, new_dir, old_slug, new_slug))) =
+                    rename_session_image_folder(&out_dir, &old_name, &new_name)
+                {
+                    let _ = self.store.rename_deck_stars_prefix(&old_slug, &new_slug);
+                    self.deck.stars = self.store.list_deck_stars().unwrap_or_default();
+                    let _ = self.store.rewrite_session_turn_paths(
+                        &self.active_session_id,
+                        &old_dir,
+                        &new_dir,
+                    );
+                    self.turns = self
+                        .store
+                        .list_turns(&self.active_session_id)
+                        .unwrap_or_default();
+                    let remap_path = |slot: &mut Option<PathBuf>| {
+                        if let Some(p) = slot.as_ref()
+                            && let Ok(rel) = p.strip_prefix(&old_dir)
+                        {
+                            *slot = Some(new_dir.join(rel));
+                        }
+                    };
+                    remap_path(&mut self.deck.compare_a);
+                    remap_path(&mut self.deck.compare_b);
+                    self.sync_results_views(Some(window), cx);
+                }
                 self.reload_sessions_sorted();
+                self.refresh_deck_items_async(cx);
                 self.renaming_session = false;
                 self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                 self.status_text = SharedString::from(format!("Renamed session to '{new_name}'"));
@@ -3619,6 +3732,14 @@ impl JinraiApp {
 
 
     pub(crate) fn format_live_streaming_assistant(&self, mlabel: &str) -> String {
+        const FRAMES: &[&str] = &["|", "/", "-", "\\"];
+        let frame = FRAMES[self.llm.thinking_tick % FRAMES.len()];
+        let secs = self
+            .llm
+            .thinking_finished_elapsed
+            .or_else(|| self.llm.thinking_started_at.map(|t| t.elapsed()))
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let mut out = format!("`[{mlabel}]` *(streaming…)*\n\n");
         let (clean_content, inline_think) =
             extract_inline_think_blocks(&self.llm.streaming_content);
@@ -3637,16 +3758,22 @@ impl JinraiApp {
         {
             if self.results.brief_mode || combined_think.is_empty() {
                 out.push_str(&self.format_streaming_thinking_banner());
+            } else if clean_content.trim().is_empty() {
+                out.push_str(&format!("> `[{frame}]` **Thinking** *({secs}s)*: "));
+                out.push_str(&combined_think.replace('\n', "\n> "));
+                out.push_str("\n\n");
             } else {
-                let secs = self
-                    .llm.thinking_finished_elapsed
-                    .or_else(|| self.llm.thinking_started_at.map(|t| t.elapsed()))
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
                 out.push_str(&format!("> **Thinking** *({secs}s)*: "));
                 out.push_str(&combined_think.replace('\n', "\n> "));
                 out.push_str("\n\n");
             }
+        } else if clean_content.trim().is_empty() {
+            // Non-thinking models (or Thinking OFF): ALWAYS show an animated waiting spinner +
+            // elapsed timer in Results until the first response token arrives so the user gets
+            // immediate visual confirmation that the prompt went through!
+            out.push_str(&format!(
+                "> `[{frame}]` *Waiting for {mlabel} — {secs}s…*\n\n"
+            ));
         }
         out.push_str(&clean_content);
         out
@@ -4111,8 +4238,10 @@ impl JinraiApp {
             ));
         }
         if self.llm.busy
+            && !self.llm.compacting
             && streaming_in_place_id.is_none()
-            && (self.llm.thinking_enabled
+            && (self.llm.thinking_started_at.is_some()
+                || self.llm.thinking_enabled
                 || !self.llm.streaming_thinking.is_empty()
                 || !self.llm.streaming_content.is_empty())
         {

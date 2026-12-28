@@ -280,9 +280,14 @@ pub fn gemini_thinking_mode(model: &str) -> GeminiThinkingMode {
         .strip_prefix("models/")
         .unwrap_or(model.trim())
         .to_ascii_lowercase();
-    if low.starts_with("gemini-3") {
+    if low.starts_with("gemini-3") || low.starts_with("gemini-4") {
         GeminiThinkingMode::Level3
-    } else if low.starts_with("gemini-2.5") {
+    } else if low.starts_with("gemini-2.5")
+        || matches!(
+            low.as_str(),
+            "gemini-flash-latest" | "gemini-flash-lite-latest" | "gemini-pro-latest"
+        )
+    {
         GeminiThinkingMode::Budget25
     } else {
         GeminiThinkingMode::Unsupported
@@ -504,18 +509,40 @@ impl GeminiAdapter {
                             "thinkingLevel": "MEDIUM"
                         }),
                     );
+                } else if think == Some(false) {
+                    let level = if model_clean.to_ascii_lowercase().contains("flash") {
+                        "MINIMAL"
+                    } else {
+                        "LOW"
+                    };
+                    gen_cfg.insert(
+                        "thinkingConfig".into(),
+                        json!({ "thinkingLevel": level }),
+                    );
                 }
             }
             GeminiThinkingMode::Budget25 => {
+                let low_name = model_clean.to_ascii_lowercase();
                 if think == Some(true) {
+                    if low_name.contains("flash-lite") {
+                        gen_cfg.insert(
+                            "thinkingConfig".into(),
+                            json!({ "includeThoughts": true, "thinkingBudget": -1 }),
+                        );
+                    } else {
+                        gen_cfg.insert(
+                            "thinkingConfig".into(),
+                            json!({ "includeThoughts": true }),
+                        );
+                    }
+                } else if think == Some(false) {
+                    // Flash allows budget 0 (no hidden thinking); 2.5 Pro requires >= 128
+                    // so setting 128 avoids Google's 30s+ unbounded dynamic hidden thinking.
+                    let budget = if low_name.contains("flash") { 0 } else { 128 };
                     gen_cfg.insert(
                         "thinkingConfig".into(),
-                        json!({ "includeThoughts": true }),
+                        json!({ "thinkingBudget": budget }),
                     );
-                } else if think == Some(false)
-                    && model_clean.to_ascii_lowercase().contains("flash")
-                {
-                    gen_cfg.insert("thinkingConfig".into(), json!({ "thinkingBudget": 0 }));
                 }
             }
             GeminiThinkingMode::Unsupported => {
@@ -663,7 +690,7 @@ mod tests {
         assert_eq!(contents[1]["role"], "model");
         assert_eq!(contents[2]["role"], "user");
 
-        // Gemini 3 Flash (thinking ON): uses thinkingLevel
+        // Gemini 3 Flash (thinking ON): uses thinkingLevel MEDIUM; thinking OFF: MINIMAL (fast!)
         let g3 = GeminiAdapter::build_generate_payload(
             "gemini-3-flash-preview",
             &msgs,
@@ -671,6 +698,32 @@ mod tests {
             &opts,
         );
         assert_eq!(g3["generationConfig"]["thinkingConfig"]["thinkingLevel"], "MEDIUM");
+        assert_eq!(g3["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
+
+        let g3_off = GeminiAdapter::build_generate_payload(
+            "gemini-3-flash-preview",
+            &msgs,
+            Some(false),
+            &opts,
+        );
+        assert_eq!(g3_off["generationConfig"]["thinkingConfig"]["thinkingLevel"], "MINIMAL");
+
+        let g25_pro_off = GeminiAdapter::build_generate_payload(
+            "gemini-2.5-pro",
+            &msgs,
+            Some(false),
+            &opts,
+        );
+        assert_eq!(g25_pro_off["generationConfig"]["thinkingConfig"]["thinkingBudget"], 128);
+
+        let g25_lite_on = GeminiAdapter::build_generate_payload(
+            "gemini-2.5-flash-lite",
+            &msgs,
+            Some(true),
+            &opts,
+        );
+        assert_eq!(g25_lite_on["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
+        assert_eq!(g25_lite_on["generationConfig"]["thinkingConfig"]["thinkingBudget"], -1);
 
         // Gemini 2.0 Flash: MUST omit thinkingConfig completely!
         let g20 = GeminiAdapter::build_generate_payload(

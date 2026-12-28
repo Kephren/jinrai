@@ -1465,6 +1465,81 @@ fn build_http_client(timeout_secs: u64) -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Streaming HTTP client for SSE providers (Gemini, Anthropic, OpenAI-compatible):
+/// uses a 15s connect timeout and 60s per-read/chunk timeout (no 300s silent freeze,
+/// and long active streams aren't killed while tokens keep flowing).
+fn build_streaming_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .user_agent(concat!("Jinr.ai/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Awaits `fut` while polling `cancel` every 75ms so pressing `Esc` / `⌘.` / Stop interrupts
+/// stalled headers or mid-stream pauses immediately instead of waiting for a network timeout.
+async fn await_with_cancel<F, T>(fut: F, cancel: &AtomicBool) -> Option<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    tokio::pin!(fut);
+    let mut ticker = tokio::time::interval(Duration::from_millis(75));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            res = &mut fut => return Some(res),
+            _ = ticker.tick() => {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// Awaits the next stream chunk with both immediate `cancel` responsiveness and an optional
+/// upper bound (`max_wait`, e.g., short 1.5s trailing drain after Gemini `finishReason` or
+/// Anthropic `message_stop` so keep-alive connections never hang waiting for TCP FIN).
+enum NextChunkOutcome<T> {
+    Item(Option<T>),
+    Cancelled,
+    TimedOut,
+}
+
+async fn next_chunk_with_cancel<S, T>(
+    stream: &mut S,
+    cancel: &AtomicBool,
+    max_wait: Duration,
+) -> NextChunkOutcome<T>
+where
+    S: futures_util::Stream<Item = T> + Unpin,
+{
+    if cancel.load(Ordering::Relaxed) {
+        return NextChunkOutcome::Cancelled;
+    }
+    let deadline = tokio::time::sleep(max_wait);
+    tokio::pin!(deadline);
+    let mut ticker = tokio::time::interval(Duration::from_millis(75));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            item = stream.next() => return NextChunkOutcome::Item(item),
+            _ = &mut deadline => return NextChunkOutcome::TimedOut,
+            _ = ticker.tick() => {
+                if cancel.load(Ordering::Relaxed) {
+                    return NextChunkOutcome::Cancelled;
+                }
+            }
+        }
+    }
+}
+
 fn normalized_openai_v1_base(raw: &str) -> String {
     let base = raw.trim().trim_end_matches('/');
     if base.ends_with("/v1") || base.contains("/v1/") {
@@ -2077,7 +2152,7 @@ pub async fn list_provider_models(
                                 parameter_size: None,
                                 quantization_level: None,
                                 is_cloud: true,
-                                supports_thinking: None,
+                                supports_thinking: m.get("thinking").and_then(|v| v.as_bool()),
                             })
                         })
                         .collect()
@@ -2254,7 +2329,11 @@ async fn stream_openai_compatible(
         &options,
     );
 
-    let mut req = build_http_client(300).post(&url).json(&payload);
+    let mut req = build_streaming_http_client()
+        .post(&url)
+        .header("Accept", "text/event-stream")
+        .header("Cache-Control", "no-cache")
+        .json(&payload);
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {
         let bearer = key.strip_prefix("oauth:").unwrap_or(key);
         req = req.bearer_auth(bearer);
@@ -2266,7 +2345,11 @@ async fn stream_openai_compatible(
     }
 
     let t0 = Instant::now();
-    let resp = match req.send().await {
+    let Some(send_res) = await_with_cancel(req.send(), &cancel).await else {
+        let _ = tx.send(StreamDelta::Cancelled);
+        return;
+    };
+    let resp = match send_res {
         Ok(r) => r,
         Err(err) => {
             let _ = tx.send(StreamDelta::Error(format!(
@@ -2290,14 +2373,29 @@ async fn stream_openai_compatible(
     let mut prompt_tokens: Option<u64> = None;
     let mut eval_tokens: Option<u64> = None;
 
-    while let Some(chunk_res) = stream.next().await {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(StreamDelta::Cancelled);
-            return;
-        }
-        let Ok(bytes) = chunk_res else {
-            let _ = tx.send(StreamDelta::Error("Stream interrupted".to_string()));
-            return;
+    loop {
+        let bytes = match next_chunk_with_cancel(&mut stream, &cancel, Duration::from_secs(60)).await
+        {
+            NextChunkOutcome::Cancelled => {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return;
+            }
+            NextChunkOutcome::TimedOut => {
+                let _ = tx.send(StreamDelta::Error(format!(
+                    "Timed out waiting for {} ({model}) stream data after 60s",
+                    provider.name
+                )));
+                return;
+            }
+            NextChunkOutcome::Item(None) => break,
+            NextChunkOutcome::Item(Some(Ok(b))) => b,
+            NextChunkOutcome::Item(Some(Err(err))) => {
+                let _ = tx.send(StreamDelta::Error(format!(
+                    "{} stream interrupted: {err}",
+                    provider.name
+                )));
+                return;
+            }
         };
         buf.push_str(&String::from_utf8_lossy(&bytes));
         while let Some(nl) = buf.find('\n') {
@@ -2324,6 +2422,17 @@ async fn stream_openai_compatible(
                     let _ = tx.send(d);
                 }
             }
+        }
+    }
+    if let Some(data) = buf.trim().strip_prefix("data:").map(str::trim)
+        && !data.is_empty()
+        && data != "[DONE]"
+    {
+        for d in parse_openai_sse_data(data, &mut prompt_tokens, &mut eval_tokens) {
+            if let StreamDelta::Content(ref c) = d {
+                out_chars += c.len();
+            }
+            let _ = tx.send(d);
         }
     }
     let secs = t0.elapsed().as_secs_f64().max(0.05);
@@ -2361,14 +2470,18 @@ async fn stream_anthropic(
     let base = provider.base_url.trim().trim_end_matches('/');
     let url = format!("{base}/v1/messages");
     let t0 = Instant::now();
-    let resp = match build_http_client(300)
+    let req = build_streaming_http_client()
         .post(&url)
+        .header("Accept", "text/event-stream")
+        .header("Cache-Control", "no-cache")
         .header("x-api-key", key)
         .header("anthropic-version", "2023-06-01")
-        .json(&payload)
-        .send()
-        .await
-    {
+        .json(&payload);
+    let Some(send_res) = await_with_cancel(req.send(), &cancel).await else {
+        let _ = tx.send(StreamDelta::Cancelled);
+        return;
+    };
+    let resp = match send_res {
         Ok(r) => r,
         Err(err) => {
             let _ = tx.send(StreamDelta::Error(format!(
@@ -2391,21 +2504,50 @@ async fn stream_anthropic(
     let mut out_chars = 0usize;
     let mut prompt_tokens: Option<u64> = None;
     let mut eval_tokens: Option<u64> = None;
+    let mut saw_message_stop = false;
 
-    while let Some(chunk_res) = stream.next().await {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(StreamDelta::Cancelled);
-            return;
-        }
-        let Ok(bytes) = chunk_res else {
-            let _ = tx.send(StreamDelta::Error("Stream interrupted".to_string()));
-            return;
+    loop {
+        let wait = if saw_message_stop {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(60)
+        };
+        let bytes = match next_chunk_with_cancel(&mut stream, &cancel, wait).await {
+            NextChunkOutcome::Cancelled => {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return;
+            }
+            NextChunkOutcome::TimedOut => {
+                if saw_message_stop {
+                    break;
+                }
+                let _ = tx.send(StreamDelta::Error(format!(
+                    "Timed out waiting for {} ({model}) stream data after 60s",
+                    provider.name
+                )));
+                return;
+            }
+            NextChunkOutcome::Item(None) => break,
+            NextChunkOutcome::Item(Some(Ok(b))) => b,
+            NextChunkOutcome::Item(Some(Err(err))) => {
+                if saw_message_stop {
+                    break;
+                }
+                let _ = tx.send(StreamDelta::Error(format!(
+                    "{} stream interrupted: {err}",
+                    provider.name
+                )));
+                return;
+            }
         };
         buf.push_str(&String::from_utf8_lossy(&bytes));
         while let Some(nl) = buf.find('\n') {
             let line = buf[..nl].trim().to_string();
             buf.drain(..=nl);
             if let Some(data) = line.strip_prefix("data:").map(str::trim) {
+                if data.contains("\"message_stop\"") {
+                    saw_message_stop = true;
+                }
                 for d in parse_anthropic_sse_data(data, &mut prompt_tokens, &mut eval_tokens) {
                     if let StreamDelta::Content(ref c) = d {
                         out_chars += c.len();
@@ -2455,14 +2597,21 @@ async fn stream_gemini(
     let model_clean = model.strip_prefix("models/").unwrap_or(&model);
     let url = format!("{base}/v1beta/models/{model_clean}:streamGenerateContent?alt=sse");
     let t0 = Instant::now();
-    let mut req = build_http_client(300).post(&url).json(&payload);
+    let mut req = build_streaming_http_client()
+        .post(&url)
+        .header("Accept", "text/event-stream")
+        .header("Cache-Control", "no-cache")
+        .json(&payload);
     if let Some(bearer) = key.strip_prefix("oauth:") {
         req = req.bearer_auth(bearer);
     } else {
         req = req.header("x-goog-api-key", key);
     }
-    let resp = match req.send().await
-    {
+    let Some(send_res) = await_with_cancel(req.send(), &cancel).await else {
+        let _ = tx.send(StreamDelta::Cancelled);
+        return;
+    };
+    let resp = match send_res {
         Ok(r) => r,
         Err(err) => {
             let _ = tx.send(StreamDelta::Error(format!(
@@ -2480,35 +2629,168 @@ async fn stream_gemini(
         return;
     }
 
-    let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
+    let is_plain_json = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            let low = ct.to_ascii_lowercase();
+            low.contains("application/json") && !low.contains("text/event-stream")
+        });
+
     let mut out_chars = 0usize;
+    let mut think_chars = 0usize;
     let mut prompt_tokens: Option<u64> = None;
     let mut eval_tokens: Option<u64> = None;
+    let mut finish_reason: Option<String> = None;
 
-    while let Some(chunk_res) = stream.next().await {
-        if cancel.load(Ordering::Relaxed) {
+    // Fallback when a corporate proxy or gateway strips `?alt=sse` and returns plain JSON
+    // (single object or JSON array of GenerateContentResponse chunks).
+    if is_plain_json {
+        let Some(text_res) = await_with_cancel(resp.text(), &cancel).await else {
             let _ = tx.send(StreamDelta::Cancelled);
             return;
-        }
-        let Ok(bytes) = chunk_res else {
-            let _ = tx.send(StreamDelta::Error("Stream interrupted".to_string()));
-            return;
         };
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(nl) = buf.find('\n') {
-            let line = buf[..nl].trim().to_string();
-            buf.drain(..=nl);
-            if let Some(data) = line.strip_prefix("data:").map(str::trim) {
-                for d in parse_gemini_sse_data(data, &mut prompt_tokens, &mut eval_tokens) {
-                    if let StreamDelta::Content(ref c) = d {
-                        out_chars += c.len();
+        let body = match text_res {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = tx.send(StreamDelta::Error(format!(
+                    "{} response read error: {err}",
+                    provider.name
+                )));
+                return;
+            }
+        };
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            let chunks: Vec<&serde_json::Value> = match val.as_array() {
+                Some(arr) => arr.iter().collect(),
+                None => vec![&val],
+            };
+            for ch in chunks {
+                let raw = ch.to_string();
+                for d in parse_gemini_sse_data_with_meta(
+                    &raw,
+                    &mut prompt_tokens,
+                    &mut eval_tokens,
+                    &mut finish_reason,
+                ) {
+                    match &d {
+                        StreamDelta::Content(c) => out_chars += c.len(),
+                        StreamDelta::Thinking(t) => think_chars += t.len(),
+                        StreamDelta::Error(_) => {
+                            let _ = tx.send(d);
+                            return;
+                        }
+                        _ => {}
                     }
                     let _ = tx.send(d);
                 }
             }
         }
+    } else {
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+
+        loop {
+            // Once Gemini emits a `finishReason` (e.g. `STOP`), only wait briefly for any
+            // trailing `usageMetadata` chunk so HTTP/1.1 keep-alive / macOS proxies can NEVER
+            // stall the session waiting for TCP EOF!
+            let wait = if finish_reason.is_some() {
+                Duration::from_millis(1200)
+            } else {
+                Duration::from_secs(60)
+            };
+            let bytes = match next_chunk_with_cancel(&mut stream, &cancel, wait).await {
+                NextChunkOutcome::Cancelled => {
+                    let _ = tx.send(StreamDelta::Cancelled);
+                    return;
+                }
+                NextChunkOutcome::TimedOut => {
+                    if finish_reason.is_some() || out_chars > 0 || think_chars > 0 {
+                        break;
+                    }
+                    let _ = tx.send(StreamDelta::Error(format!(
+                        "Timed out waiting for {} ({model}) response after 60s — check network/proxy or try another model",
+                        provider.name
+                    )));
+                    return;
+                }
+                NextChunkOutcome::Item(None) => break,
+                NextChunkOutcome::Item(Some(Ok(b))) => b,
+                NextChunkOutcome::Item(Some(Err(err))) => {
+                    if finish_reason.is_some() {
+                        break;
+                    }
+                    let _ = tx.send(StreamDelta::Error(format!(
+                        "{} stream interrupted: {err}",
+                        provider.name
+                    )));
+                    return;
+                }
+            };
+            buf.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(nl) = buf.find('\n') {
+                let line = buf[..nl].trim().to_string();
+                buf.drain(..=nl);
+                if let Some(data) = line.strip_prefix("data:").map(str::trim) {
+                    for d in parse_gemini_sse_data_with_meta(
+                        data,
+                        &mut prompt_tokens,
+                        &mut eval_tokens,
+                        &mut finish_reason,
+                    ) {
+                        match &d {
+                            StreamDelta::Content(c) => out_chars += c.len(),
+                            StreamDelta::Thinking(t) => think_chars += t.len(),
+                            StreamDelta::Error(_) => {
+                                let _ = tx.send(d);
+                                return;
+                            }
+                            _ => {}
+                        }
+                        let _ = tx.send(d);
+                    }
+                }
+            }
+        }
+        // Flush any final non-newline-terminated `data:` chunk at EOF
+        let tail = buf.trim();
+        if let Some(data) = tail.strip_prefix("data:").map(str::trim)
+            && !data.is_empty()
+        {
+            for d in parse_gemini_sse_data_with_meta(
+                data,
+                &mut prompt_tokens,
+                &mut eval_tokens,
+                &mut finish_reason,
+            ) {
+                match &d {
+                    StreamDelta::Content(c) => out_chars += c.len(),
+                    StreamDelta::Thinking(t) => think_chars += t.len(),
+                    StreamDelta::Error(_) => {
+                        let _ = tx.send(d);
+                        return;
+                    }
+                    _ => {}
+                }
+                let _ = tx.send(d);
+            }
+        }
     }
+
+    if out_chars == 0 && think_chars == 0 {
+        let reason_note = finish_reason
+            .as_deref()
+            .filter(|r| !r.is_empty())
+            .map(|r| format!(" (finishReason: {r})"))
+            .unwrap_or_default();
+        let _ = tx.send(StreamDelta::Error(format!(
+            "{} ({model}) returned an empty response{reason_note}",
+            provider.name
+        )));
+        return;
+    }
+
     let secs = t0.elapsed().as_secs_f64().max(0.05);
     let est_eval = eval_tokens.or_else(|| Some((out_chars / 4).max(1) as u64));
     let _ = tx.send(StreamDelta::Done {
@@ -2617,9 +2899,27 @@ pub fn parse_gemini_sse_data(
     prompt_tokens: &mut Option<u64>,
     eval_tokens: &mut Option<u64>,
 ) -> Vec<StreamDelta> {
+    let mut finish_reason = None;
+    parse_gemini_sse_data_with_meta(data, prompt_tokens, eval_tokens, &mut finish_reason)
+}
+
+fn parse_gemini_sse_data_with_meta(
+    data: &str,
+    prompt_tokens: &mut Option<u64>,
+    eval_tokens: &mut Option<u64>,
+    finish_reason: &mut Option<String>,
+) -> Vec<StreamDelta> {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
         return Vec::new();
     };
+    if let Some(err_obj) = val.get("error") {
+        let msg = err_obj
+            .get("message")
+            .and_then(|m| m.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Google Gemini stream returned an error");
+        return vec![StreamDelta::Error(format!("Google Gemini: {msg}"))];
+    }
     if let Some(usage) = val.get("usageMetadata") {
         if let Some(pt) = usage.get("promptTokenCount").and_then(|v| v.as_u64()) {
             *prompt_tokens = Some(pt);
@@ -2627,6 +2927,20 @@ pub fn parse_gemini_sse_data(
         if let Some(ct) = usage.get("candidatesTokenCount").and_then(|v| v.as_u64()) {
             *eval_tokens = Some(ct);
         }
+    }
+    if let Some(block_reason) = val
+        .pointer("/promptFeedback/blockReason")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        *finish_reason = Some(block_reason.to_string());
+    }
+    if let Some(fr) = val
+        .pointer("/candidates/0/finishReason")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty() && *s != "FINISH_REASON_UNSPECIFIED")
+    {
+        *finish_reason = Some(fr.to_string());
     }
     let mut out = Vec::new();
     if let Some(parts) = val
@@ -4123,5 +4437,134 @@ mod tests {
         assert_eq!(found.base_url, format!("http://127.0.0.1:{port}/v1"));
         assert_eq!(found.model_count, Some(1));
         assert_eq!(found.sample_model.as_deref(), Some("qwen3-32b.gguf"));
+    }
+
+    #[test]
+    fn stream_gemini_completes_on_keepalive_finish_reason_and_cancels_promptly() {
+        // 1. Mock Gemini SSE server that sends `finishReason: "STOP"` and intentionally keeps
+        //    the TCP connection open for 15s (simulating keep-alive / macOS proxy behavior).
+        //    `stream_gemini` must complete within ~2.5s instead of hanging!
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let chunk1 = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Thinking...\",\"thought\":true}]}}]}\r\n\r\n";
+                let chunk2 = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello from Gemini!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":4}}\r\n\r\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n",
+                    chunk1.len(),
+                    chunk1,
+                    chunk2.len(),
+                    chunk2
+                );
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                // Intentionally hold socket open without sending `0\r\n\r\n` or FIN!
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
+
+        let prov = LlmProviderConfig {
+            id: "gemini".to_string(),
+            name: "Google Gemini".to_string(),
+            protocol: LlmProtocol::Gemini,
+            base_url: format!("http://127.0.0.1:{port}"),
+            enabled: true,
+            oauth_client_id: None,
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let t0 = Instant::now();
+        rt.block_on(stream_provider_chat(
+            &prov,
+            Some("AIzaFakeKey1234567890"),
+            true,
+            "gemini-2.5-flash".to_string(),
+            vec![ChatMessage {
+                role: "user".to_string(),
+                content: "Hi".to_string(),
+            }],
+            Some(true),
+            ChatOptions::default(),
+            cancel,
+            tx,
+        ));
+        assert!(
+            t0.elapsed() < Duration::from_secs(4),
+            "stream_gemini must finish promptly after finishReason even when TCP stays open ({:?})",
+            t0.elapsed()
+        );
+        let mut thinking = String::new();
+        let mut content = String::new();
+        let mut done = false;
+        while let Ok(d) = rx.try_recv() {
+            match d {
+                StreamDelta::Thinking(t) => thinking.push_str(&t),
+                StreamDelta::Content(c) => content.push_str(&c),
+                StreamDelta::Done { .. } => done = true,
+                StreamDelta::Error(e) => panic!("unexpected Gemini error: {e}"),
+                StreamDelta::Cancelled => panic!("unexpected cancel"),
+            }
+        }
+        assert!(done);
+        assert_eq!(thinking, "Thinking...");
+        assert_eq!(content, "Hello from Gemini!");
+
+        // 2. Inline SSE error & cancellation while waiting for first byte
+        let mut pt = None;
+        let mut et = None;
+        let errs = parse_gemini_sse_data(
+            r#"{"error":{"code":500,"message":"Internal backend error"}}"#,
+            &mut pt,
+            &mut et,
+        );
+        assert!(matches!(errs.first(), Some(StreamDelta::Error(m)) if m.contains("Internal backend error")));
+
+        let stall_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stall_port = stall_listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            if let Ok((mut s, _)) = stall_listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
+        let stall_prov = LlmProviderConfig {
+            base_url: format!("http://127.0.0.1:{stall_port}"),
+            ..prov
+        };
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let cancel2_bg = cancel2.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            cancel2_bg.store(true, Ordering::SeqCst);
+        });
+        let t1 = Instant::now();
+        rt.block_on(stream_provider_chat(
+            &stall_prov,
+            Some("AIzaFakeKey1234567890"),
+            true,
+            "gemini-2.5-flash".to_string(),
+            vec![ChatMessage {
+                role: "user".to_string(),
+                content: "Hi".to_string(),
+            }],
+            Some(false),
+            ChatOptions::default(),
+            cancel2,
+            tx2,
+        ));
+        assert!(
+            t1.elapsed() < Duration::from_secs(2),
+            "cancelling stalled Gemini request must return immediately ({:?})",
+            t1.elapsed()
+        );
+        assert!(matches!(rx2.try_recv(), Ok(StreamDelta::Cancelled)));
     }
 }

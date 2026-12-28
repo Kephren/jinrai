@@ -2643,3 +2643,734 @@ fn lexicon_reverse_lookup_fts5_drill_in_back_and_insert(cx: &mut TestAppContext)
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn all_llm_and_comfy_dropdowns_isolate_mouse_scroll_and_keyboard_from_results_bar(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_dropdown_iso_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    store
+        .create_session("DropdownIso", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    let click_at = |window: &mut Window, pos: Point<Pixels>, cx: &mut App| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                position: pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                position: pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+            // Seed models, prompt text, and long scrollable Results content
+            app_entity.update(cx, |app, cx| {
+                app.llm.models = vec![
+                    OllamaModelInfo {
+                        name: "gemma4:26b".to_string(),
+                        size_bytes: 0,
+                        parameter_size: Some("26B".to_string()),
+                        quantization_level: None,
+                        is_cloud: false,
+                        supports_thinking: None,
+                    },
+                    OllamaModelInfo {
+                        name: "qwen3.6:35b".to_string(),
+                        size_bytes: 0,
+                        parameter_size: Some("35B".to_string()),
+                        quantization_level: None,
+                        is_cloud: false,
+                        supports_thinking: None,
+                    },
+                    OllamaModelInfo {
+                        name: "llama3.2:latest".to_string(),
+                        size_bytes: 0,
+                        parameter_size: Some("3B".to_string()),
+                        quantization_level: None,
+                        is_cloud: false,
+                        supports_thinking: None,
+                    },
+                ];
+                app.llm.selected_model = "gemma4:26b".to_string();
+                app.set_prompt_text_at_end(
+                    "Keep this prompt untouched".to_string(),
+                    true,
+                    window,
+                    cx,
+                );
+                let sid = app.active_session_id.clone();
+                let mut big = String::new();
+                for i in 0..80 {
+                    big.push_str(&format!("Paragraph {i}: long scrollable results body line.\n\n"));
+                }
+                let _ = app
+                    .store
+                    .append_turn(&sid, "user", "test prompt", "", "");
+                let _ = app
+                    .store
+                    .append_turn(&sid, "assistant", &big, "", "");
+                app.turns = app.store.list_turns(&sid).unwrap_or_default();
+                app.sync_results_views(Some(window), cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            let rich_center = window.find("toggle-markdown-label").bounds().center();
+            let brief_center = window.find("toggle-brief-label").bounds().center();
+            let images_center = window.find("toggle-images-label").bounds().center();
+
+            let k_rich = if cfg!(target_os = "macos") { "cmd-shift-r" } else { "ctrl-shift-r" };
+            let k_brief = if cfg!(target_os = "macos") { "cmd-shift-h" } else { "ctrl-shift-h" };
+            let k_clear = if cfg!(target_os = "macos") { "cmd-l" } else { "ctrl-l" };
+            let k_bar_swap = if cfg!(target_os = "macos") { "cmd-alt-x" } else { "alt-x" };
+            let k_expand = if cfg!(target_os = "macos") { "cmd-alt-f" } else { "alt-f" };
+
+            let md_init = app_entity.read(cx).results.markdown_formatted;
+            let brief_init = app_entity.read(cx).results.brief_mode;
+            let images_init = app_entity.read(cx).results.images_enabled;
+
+            // --- 1. LLM Bar `gpui_kit::Select` (`ctx-select`) ---
+            let ctx_trigger_center = window.find("ctx-select").bounds().center();
+            click_at(window, ctx_trigger_center, cx);
+            window.render_frame(cx);
+            assert!(
+                gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+                "opening ctx-select must register deferred Select context"
+            );
+            assert!(
+                window.find("jinrai-select-backdrop").visible(),
+                "opening ctx-select must mount priority-99 jinrai-select-backdrop"
+            );
+
+            // Keyboard negative invariants while ctx-select is open: Results bar & Prompt shortcuts MUST NOT fire!
+            window.press(k_rich, cx);
+            window.press(k_brief, cx);
+            window.press(k_clear, cx);
+            window.press(k_expand, cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).results.markdown_formatted, md_init);
+            assert_eq!(app_entity.read(cx).results.brief_mode, brief_init);
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+                "Keep this prompt untouched"
+            );
+            assert!(app_entity.read(cx).layout.maximized_pane.is_none());
+
+            // Scroll negative invariant while ctx-select is open: scrolling over Results must NOT scroll Results!
+            let scroll_before = app_entity.read(cx).results.scroll.offset();
+            let results_mid = window.find("jinrai-results-header").bounds().bottom() + px(80.);
+            window.dispatch_event(
+                gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                    position: point(rich_center.x, results_mid),
+                    delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(240.))),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                    ..ScrollEvent::default()
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).results.scroll.offset(),
+                scroll_before,
+                "scroll while ctx-select is open must not scroll Results behind it"
+            );
+
+            // Click directly on Results bar `Rich` toggle behind open ctx-select:
+            // MUST close ctx-select AND MUST NOT toggle Rich!
+            click_at(window, rich_center, cx);
+            window.render_frame(cx);
+            assert!(
+                !gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+                "clicking outside ctx-select must close it"
+            );
+            assert_eq!(
+                app_entity.read(cx).results.markdown_formatted,
+                md_init,
+                "clicking Results bar Rich switch while ctx-select was open MUST NOT toggle Rich!"
+            );
+
+            // --- 2. LLM Bar `PickerKind::Model` (`model-select`) ---
+            window.click("model-select", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).overlays.active_picker,
+                Some(PickerKind::Model)
+            );
+            assert!(window.find("jinrai-picker-backdrop").visible());
+            assert!(window.find("jinrai-picker-popup").visible());
+
+            // Keyboard negative invariants while Model picker is open
+            window.press(k_rich, cx);
+            window.press(k_brief, cx);
+            window.press(k_clear, cx);
+            window.press("ctrl-w", cx);
+            window.press(k_expand, cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).results.markdown_formatted, md_init);
+            assert_eq!(app_entity.read(cx).results.brief_mode, brief_init);
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+                "Keep this prompt untouched"
+            );
+            assert!(app_entity.read(cx).layout.maximized_pane.is_none());
+
+            // Click directly on Results bar `Rich` toggle behind open Model picker:
+            // MUST close picker AND MUST NOT toggle Rich!
+            click_at(window, rich_center, cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).overlays.active_picker.is_none());
+            assert_eq!(
+                app_entity.read(cx).results.markdown_formatted,
+                md_init,
+                "clicking Results bar Rich switch while Model picker was open MUST NOT toggle Rich!"
+            );
+
+            // --- 3. Comfy Bar `gpui_kit::Select` (`comfy-bar-mp-select`) & `PickerKind::ComfyWorkflow` ---
+            window.press(k_bar_swap, cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Comfy);
+
+            let mp_center = window.find("comfy-bar-mp-select").bounds().center();
+            click_at(window, mp_center, cx);
+            window.render_frame(cx);
+            assert!(
+                gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+                "opening comfy-bar-mp-select must register deferred Select context"
+            );
+            assert!(window.find("jinrai-select-backdrop").visible());
+
+            // Clicking Results bar `Brief` behind open Comfy MP dropdown MUST only close dropdown
+            click_at(window, brief_center, cx);
+            window.render_frame(cx);
+            assert!(!gpui_kit::base::GlobalState::is_in_deferred_context(cx));
+            assert_eq!(
+                app_entity.read(cx).results.brief_mode,
+                brief_init,
+                "clicking Results bar Brief switch while Comfy MP dropdown was open MUST NOT toggle Brief!"
+            );
+
+            // Open Comfy Workflow picker (`PickerKind::ComfyWorkflow`) & click Results bar `Images`
+            window.click("comfy-wf-select", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).overlays.active_picker,
+                Some(PickerKind::ComfyWorkflow)
+            );
+            window.press(k_brief, cx);
+            click_at(window, images_center, cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).overlays.active_picker.is_none());
+            assert_eq!(app_entity.read(cx).results.brief_mode, brief_init);
+            assert_eq!(
+                app_entity.read(cx).results.images_enabled,
+                images_init,
+                "clicking Results bar Images switch while Comfy Workflow picker was open MUST NOT toggle Images!"
+            );
+        })
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_panel(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_crumb_iso_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // 1. Scrollable CSV table
+    let mut csv = String::from("item,revenue,notes\n");
+    for i in 1..=60 {
+        csv.push_str(&format!("Row {i},{},Note for row {i}\n", i * 100));
+    }
+    std::fs::write(ws_dir.join("budget.csv"), &csv).unwrap();
+
+    // 2. Scrollable YAML structured doc
+    let mut yaml = String::from("assumptions:\n");
+    for i in 1..=60 {
+        yaml.push_str(&format!("  metric_{i}: {}\n", i * 10));
+    }
+    std::fs::write(ws_dir.join("assumptions.yaml"), &yaml).unwrap();
+
+    // 3. Scrollable Markdown doc (<3.5KB so TextView parses synchronously) with REAL working jinrai:// links!
+    let mut md = String::from("# Overview\n\n");
+    for i in 1..=18 {
+        md.push_str(&format!(
+            "## Section {i}\n\n[Open Providers {i}](jinrai://open-providers/llm) — [Open Providers {i}B](jinrai://open-providers/llm)\n\n"
+        ));
+    }
+    std::fs::write(ws_dir.join("plan.md"), &md).unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    store
+        .create_session("CrumbIso", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    // Realistic human click: MouseMove -> MouseDown -> frame renders -> MouseUp!
+    let human_click_at = |window: &mut Window, pos: Point<Pixels>, cx: &mut App| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: pos,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                position: pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                position: pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            let ws_str = ws_dir.to_string_lossy().to_string();
+            app.workspace
+                .dir_input
+                .update(cx, |st, cx| st.set_value(ws_str, window, cx));
+            app.attach_workspace_from_input(window, cx);
+            app.open_workspace_doc("budget.csv", Some(window), cx);
+            app.layout.doc_col_open = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // Verify CSV table cell is visible AND confirm scroll actually works when NO dropdown is open
+        let cell_bounds = window.find("doc-tbl-c-0-0").bounds();
+        assert!(cell_bounds.size.width > px(0.), "table cell must be visible");
+        assert!(app_entity.read(cx).doc.active_table_selected_cell.is_none());
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                position: cell_bounds.center(),
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                modifiers: gpui_kit::Modifiers::default(),
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                ..ScrollEvent::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let scrolled_once = app_entity.read(cx).doc.table_scroll.offset();
+        assert!(
+            scrolled_once.y != px(0.),
+            "sanity check: table MUST scroll when no dropdown is open (offset={:?})",
+            scrolled_once
+        );
+
+        // Open Document Breadcrumb dropdown (`ws-doc-select`)
+        let doc_crumb_pos = window.find("ws-doc-select").bounds().center();
+        human_click_at(window, doc_crumb_pos, cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::WorkspaceDoc),
+            "clicking ws-doc-select must open WorkspaceDoc breadcrumb picker"
+        );
+        let backdrop_bounds = window.find("jinrai-picker-backdrop").bounds();
+        let popup_bounds = window.find("jinrai-picker-popup").bounds();
+        assert!(
+            backdrop_bounds.size.width >= px(1200.) && backdrop_bounds.size.height >= px(800.),
+            "picker backdrop must cover full window, got {:?}",
+            backdrop_bounds
+        );
+
+        // 1. Scroll directly over open popup AND over document cell behind it -> MUST NOT scroll table!
+        let tbl_scroll_before = app_entity.read(cx).doc.table_scroll.offset();
+        for &dy in &[-240.0_f32, 240.0_f32] {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                    position: popup_bounds.center(),
+                    delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                    ..ScrollEvent::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                    position: cell_bounds.center(),
+                    delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                    ..ScrollEvent::default()
+                }),
+                cx,
+            );
+        }
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc.table_scroll.offset(),
+            tbl_scroll_before,
+            "scrolling while breadcrumb dropdown is open must NOT scroll table behind it"
+        );
+
+        // 2. Click directly on table cell behind open breadcrumb dropdown -> MUST only close dropdown, NOT select cell!
+        human_click_at(window, cell_bounds.center(), cx);
+        assert!(app_entity.read(cx).overlays.active_picker.is_none());
+        assert!(
+            app_entity.read(cx).doc.active_table_selected_cell.is_none(),
+            "clicking table cell behind breadcrumb dropdown must NOT select cell!"
+        );
+
+        // 3. Double-click on table cell behind open breadcrumb dropdown -> MUST NOT select OR yank into prompt!
+        human_click_at(window, doc_crumb_pos, cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::WorkspaceDoc)
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                position: cell_bounds.center(),
+                modifiers: gpui_kit::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                position: cell_bounds.center(),
+                modifiers: gpui_kit::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 2,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.active_picker.is_none());
+        assert!(
+            app_entity.read(cx).doc.active_table_selected_cell.is_none(),
+            "double-clicking behind breadcrumb dropdown must NOT select cell"
+        );
+        assert!(
+            app_entity.read(cx).workspace.editing_file.is_none(),
+            "double-clicking behind breadcrumb dropdown must NOT yank document into prompt!"
+        );
+
+        // 4. Switch to Markdown document (`plan.md`) with clickable links everywhere.
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("plan.md", Some(window), cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let md_crumb_pos = window.find("md-section-select").bounds().center();
+        let doc_surface_bounds = window.find("jinrai-doc-text-surface").bounds();
+
+        // SANITY CHECK: find an exact pixel on `plan.md` where a real click opens Providers modal!
+        let mut live_link_pos: Option<Point<Pixels>> = None;
+        for dy in (40..360).step_by(12) {
+            let p = point(
+                doc_surface_bounds.origin.x + px(55.),
+                doc_surface_bounds.origin.y + px(dy as f32),
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: p,
+                    pressed_button: None,
+                    modifiers: gpui_kit::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            human_click_at(window, p, cx);
+            if app_entity.read(cx).comfy.modal_open {
+                live_link_pos = Some(p);
+                app_entity.update(cx, |app, cx| {
+                    app.comfy.modal_open = false;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                break;
+            }
+        }
+        let live_link_pos = live_link_pos.expect("sanity check: clicking a Markdown link in plan.md must open Providers modal");
+
+        // Now open `md-section-select` and click on THAT EXACT live_link_pos!
+        human_click_at(window, md_crumb_pos, cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::MarkdownSection)
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: live_link_pos,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        human_click_at(window, live_link_pos, cx);
+        assert!(
+            !app_entity.read(cx).comfy.modal_open,
+            "LEAK! Clicking outside md-section-select directly on a Markdown link fired MouseUp link click behind it!"
+        );
+
+        // Now open `md-section-select`, hover & click a picker row (`picker-hit-0`) directly over `plan.md` links!
+        human_click_at(window, md_crumb_pos, cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::MarkdownSection)
+        );
+        // Find any picker-hit row that overlaps a live link y-coordinate!
+        let mut clicked_row = false;
+        for idx in 0..8 {
+            let h = window.find(format!("picker-hit-{idx}"));
+            if h.visible() {
+                let p = h.bounds().center();
+                window.dispatch_event(
+                    gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                        position: p,
+                        pressed_button: None,
+                        modifiers: gpui_kit::Modifiers::default(),
+                    }),
+                    cx,
+                );
+                window.render_frame(cx);
+                human_click_at(window, p, cx);
+                clicked_row = true;
+                assert!(
+                    !app_entity.read(cx).comfy.modal_open,
+                    "LEAK! Clicking picker-hit-{idx} at {:?} fired MouseUp on Markdown link behind it!",
+                    p
+                );
+                // Re-open for next row check
+                human_click_at(window, md_crumb_pos, cx);
+            }
+        }
+        assert!(clicked_row);
+        // Close via Esc (after clicking inside picker search input) and verify pointer shield is NOT left stuck!
+        let search_pos = window.find("picker-search-input").bounds().center();
+        human_click_at(window, search_pos, cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.active_picker.is_none());
+        assert!(
+            !app_entity.read(cx).overlays.swallow_pointer_until_up,
+            "closing picker via Esc after clicking search input must NOT leave pointer shield stuck"
+        );
+
+        // 5. Open a `gpui_kit::Select` (`ctx-select`) and click outside directly on `live_link_pos`
+        //    (shifted below the open Select menu if it overlaps `ctx-select` horizontally) with
+        //    realistic MouseMove -> MouseDown -> render_frame -> MouseUp: MUST close Select AND
+        //    MUST NOT fire the Markdown link behind it!
+        let ctx_pos = window.find("ctx-select").bounds().center();
+        human_click_at(window, ctx_pos, cx);
+        assert!(gpui_kit::base::GlobalState::is_in_deferred_context(cx));
+        // If `ctx-select` opens over `live_link_pos`, click at `live_link_pos` first to verify
+        // interacting inside the open Select menu never fires the Markdown link behind it, then
+        // click an outside Markdown link position (y = doc_surface_bounds.bottom() - 80) or
+        // directly on `live_link_pos` if outside.
+        let outside_link_pos = if (live_link_pos.x - ctx_pos.x).abs() < px(140.)
+            && live_link_pos.y < px(360.)
+        {
+            point(live_link_pos.x, px(520.))
+        } else {
+            live_link_pos
+        };
+        human_click_at(window, outside_link_pos, cx);
+        assert!(
+            !gpui_kit::base::GlobalState::is_in_deferred_context(cx),
+            "clicking outside ctx-select at {:?} (ctx_pos={:?}) must close Select",
+            outside_link_pos,
+            ctx_pos
+        );
+        assert!(
+            !app_entity.read(cx).overlays.swallow_pointer_until_up,
+            "pointer shield must disarm immediately on MouseUp"
+        );
+        assert!(
+            !app_entity.read(cx).comfy.modal_open,
+            "clicking outside gpui_kit::Select directly on a Markdown link MUST NOT fire MouseUp link click behind it!"
+        );
+
+        // Confirm normal clicking STILL works once dropdown + pointer shield are closed!
+        human_click_at(window, live_link_pos, cx);
+        assert!(
+            app_entity.read(cx).comfy.modal_open,
+            "subsequent normal click on Markdown link after dropdown closed must work normally"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.comfy.modal_open = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 6. Switch to YAML structured doc (`assumptions.yaml`) and test `structured-path-select`
+        //    breadcrumb dropdown: scroll isolation (with sanity check) + click isolation!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("assumptions.yaml", Some(window), cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let yaml_crumb_pos = window.find("structured-path-select").bounds().center();
+        let yaml_scroll_target = point(
+            doc_surface_bounds.center().x,
+            doc_surface_bounds.center().y,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                position: yaml_scroll_target,
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                modifiers: gpui_kit::Modifiers::default(),
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                ..ScrollEvent::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let yaml_scrolled = app_entity.read(cx).doc.structured_scroll.offset();
+        assert!(
+            yaml_scrolled.y != px(0.),
+            "sanity check: YAML structured doc must scroll when no dropdown is open"
+        );
+
+        human_click_at(window, yaml_crumb_pos, cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::StructuredPath)
+        );
+        let yaml_scroll_before = app_entity.read(cx).doc.structured_scroll.offset();
+        let yaml_popup_center = window.find("jinrai-picker-popup").bounds().center();
+        for &dy in &[-240.0_f32, 240.0_f32] {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                    position: yaml_popup_center,
+                    delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                    ..ScrollEvent::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                    position: yaml_scroll_target,
+                    delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                    ..ScrollEvent::default()
+                }),
+                cx,
+            );
+        }
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc.structured_scroll.offset(),
+            yaml_scroll_before,
+            "scrolling while YAML structured-path breadcrumb dropdown is open must NOT scroll YAML behind it"
+        );
+        human_click_at(window, yaml_scroll_target, cx);
+        assert!(app_entity.read(cx).overlays.active_picker.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+

@@ -534,6 +534,28 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
         assert!(live_md.contains("Visible answer"));
         assert!(!live_md.contains("*Thinking… (3 words)*"));
 
+        // Non-thinking / Thinking-OFF models still show immediate animated waiting feedback
+        // in Results until the first token arrives so cloud/slow responses never look stuck.
+        app_entity.update(cx, |app, cx| {
+            app.llm.thinking_enabled = false;
+            app.llm.streaming_thinking.clear();
+            app.llm.streaming_content.clear();
+            app.llm.thinking_started_at = Some(Instant::now() - Duration::from_millis(2400));
+            app.llm.thinking_tick = 1;
+            app.sync_results_views(Some(window), cx);
+        });
+        window.render_frame(cx);
+        let waiting_md = app_entity.read(cx).results.cached_transcript_raw.clone();
+        assert!(
+            waiting_md.contains("`[/]` *Waiting for gemma4:latest — 2s…*"),
+            "waiting_md={waiting_md}"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.llm.busy = false;
+            app.llm.thinking_enabled = true;
+            app.sync_results_views(Some(window), cx);
+        });
+
         // Top-bar Skills button opens Skills Manager modal cleanly
         window.click("skills-btn", cx);
         window.render_frame(cx);

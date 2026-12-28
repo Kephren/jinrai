@@ -238,11 +238,64 @@ pub fn auto_feature_skills(
     out
 }
 
+/// Returns `true` for Diffusion / image-prompt-crafting skills (both the auto-loaded
+/// `comfyui` skill and manual prompt-enhancer skills like `moss` or `qwen-image`) that should
+/// only ride along on image-related turns so they never hijack normal chat, document edits, or
+/// web searches.
+pub fn is_diffusion_prompt_skill(entry: &SkillEntry) -> bool {
+    if entry
+        .auto_feature
+        .as_deref()
+        .is_some_and(|f| f.eq_ignore_ascii_case("Diffusion"))
+    {
+        return true;
+    }
+    let name = entry.name.trim().to_ascii_lowercase();
+    let folder = entry
+        .path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let desc = entry.description.to_ascii_lowercase();
+
+    matches!(
+        name.as_str(),
+        "comfyui" | "moss" | "qwen-image" | "moss-image-prompt-enhancer" | "qwen-image-prompt-enhancer"
+    ) || matches!(folder.as_str(), "comfyui" | "moss" | "qwen-image")
+        || name.contains("image-prompt")
+        || name.contains("prompt-enhancer")
+        || name.contains("comfyui")
+        || (desc.contains("caption prompt")
+            && (desc.contains("image") || desc.contains("moss") || desc.contains("qwen")))
+}
+
 pub fn build_effective_skill_system_message(
     manual_paths: &[String],
     online_enabled: bool,
     comfy_enabled: bool,
     workspace_enabled: bool,
+) -> Option<(String, usize)> {
+    build_effective_skill_system_message_scoped(
+        manual_paths,
+        online_enabled,
+        comfy_enabled,
+        workspace_enabled,
+        true,
+    )
+}
+
+/// Intent-scoped skill builder: when `include_diffusion_skills` is `false` (e.g. normal `Chat`,
+/// `WebSearch`, or `WorkspaceEdit` turns), Diffusion/image-prompt-enhancer skills (`comfyui`,
+/// `moss`, `qwen-image`) are withheld for that turn while all general/writing/workspace/search
+/// skills remain active.
+pub fn build_effective_skill_system_message_scoped(
+    manual_paths: &[String],
+    online_enabled: bool,
+    comfy_enabled: bool,
+    workspace_enabled: bool,
+    include_diffusion_skills: bool,
 ) -> Option<(String, usize)> {
     let mut sections = Vec::new();
     let mut total_tokens = 0usize;
@@ -253,13 +306,20 @@ pub fn build_effective_skill_system_message(
         if let Some(entry) = parse_skill_file(p)
             && !entry.body.is_empty()
         {
+            if !include_diffusion_skills && is_diffusion_prompt_skill(&entry) {
+                continue;
+            }
             seen_names.insert(entry.name.trim().to_lowercase());
             total_tokens += entry.est_tokens;
             sections.push(format!("## Skill: {}\n\n{}", entry.name, entry.body));
         }
     }
 
-    for entry in auto_feature_skills(online_enabled, comfy_enabled, workspace_enabled) {
+    for entry in auto_feature_skills(
+        online_enabled,
+        comfy_enabled && include_diffusion_skills,
+        workspace_enabled,
+    ) {
         let key = entry.name.trim().to_lowercase();
         if seen_names.contains(&key) || entry.body.is_empty() {
             continue;
@@ -345,5 +405,32 @@ mod tests {
                 .count(),
             1
         );
+
+        // Intent-scoped skill builder: withhold diffusion prompt-enhancers on non-image turns
+        // while preserving general manual skills!
+        let moss_dir = dir.path().join("moss");
+        std::fs::create_dir_all(&moss_dir).unwrap();
+        let moss_path = moss_dir.join("SKILL.md");
+        std::fs::write(
+            &moss_path,
+            "---\nname: moss-image-prompt-enhancer\ndescription: Craft caption prompts for MOSS-Image\n---\n\nRewrite user text into a visual caption.",
+        )
+        .unwrap();
+        let manual = vec![
+            skill_path.to_string_lossy().to_string(),
+            moss_path.to_string_lossy().to_string(),
+        ];
+        let (chat_msg, _) =
+            build_effective_skill_system_message_scoped(&manual, false, true, false, false)
+                .unwrap();
+        assert!(chat_msg.contains("custom-writer"));
+        assert!(!chat_msg.contains("moss-image-prompt-enhancer"));
+        assert!(!chat_msg.contains("ComfyUI Prompt Drafting"));
+
+        let (img_msg, _) =
+            build_effective_skill_system_message_scoped(&manual, false, true, false, true)
+                .unwrap();
+        assert!(img_msg.contains("custom-writer"));
+        assert!(img_msg.contains("moss-image-prompt-enhancer"));
     }
 }

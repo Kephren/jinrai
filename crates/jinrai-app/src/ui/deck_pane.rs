@@ -78,7 +78,7 @@ impl JinraiApp {
         self.deck.scan_seq = self.deck.scan_seq.wrapping_add(1);
         self.deck.loading = false;
         self.deck.visible_limit = DECK_PAGE_SIZE;
-        self.deck.trash_count = count_deck_trash(&out_dir);
+        self.deck.trash_count = count_deck_trash_for_session(&out_dir, &sess_name);
         self.deck.items = scan_deck_items(
             &out_dir,
             &sess_name,
@@ -144,7 +144,7 @@ impl JinraiApp {
         let rt = self.rt.clone();
 
         let handle = rt.spawn_blocking(move || {
-            let trash_count = count_deck_trash(&out_dir);
+            let trash_count = count_deck_trash_for_session(&out_dir, &sess_name);
             let items = scan_deck_items(
                 &out_dir,
                 &sess_name,
@@ -668,13 +668,14 @@ impl JinraiApp {
 
     pub(crate) fn empty_deck_trash_confirmed(&mut self, cx: &mut Context<Self>) {
         let out_dir = self.config.comfyui.output_dir.clone();
-        match empty_deck_trash(&out_dir) {
+        let sess_name = self.active_session_name();
+        match empty_deck_trash_for_session(&out_dir, &sess_name) {
             Ok(n) => {
                 self.deck.confirm_empty_trash = false;
                 self.refresh_deck_items();
                 self.hydrate_visible_deck_items(cx);
                 self.status_text = SharedString::from(format!(
-                    "Emptied Deck Trash ({n} {} permanently deleted)",
+                    "Emptied session Trash ({n} {} permanently deleted)",
                     if n == 1 { "render" } else { "renders" }
                 ));
             }
@@ -1184,9 +1185,9 @@ impl JinraiApp {
         if self.deck.items.is_empty() {
             let empty_msg = match self.deck.scope {
                 DeckScope::Session => "No renders in this session yet — render with /comfy, /render, or Deck → Matrix.",
-                DeckScope::Starred => "No favorites yet — click ★ on any render to save it here.",
+                DeckScope::Starred => "No favorites in this session yet — click ★ on any render to save it here.",
                 DeckScope::All => "No rendered images found in your ComfyUI output folder.",
-                DeckScope::Trash => "Trash is empty.",
+                DeckScope::Trash => "Trash is empty for this session.",
             };
             return root.child(
                 div()
@@ -3030,15 +3031,59 @@ impl JinraiApp {
         deferred(
             div()
                 .id("deck-matrix-multiselect-backdrop")
+                .test_support()
                 .absolute()
                 .inset_0()
                 .occlude()
+                .cursor_default()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
+                        this.arm_pointer_release_shield(cx);
                         this.deck.matrix_menu_open = false;
+                        cx.stop_propagation();
                         cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.deck.matrix_menu_open = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.deck.matrix_menu_open = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
                     }),
                 )
                 .child(
@@ -3062,7 +3107,23 @@ impl JinraiApp {
                                 .flex_col()
                                 .gap_1p5()
                                 .on_scroll(|_, _, cx| cx.stop_propagation())
+                                .on_mouse_move(|_, _, cx| cx.stop_propagation())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_up(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_up(MouseButton::Right, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_up(MouseButton::Middle, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
                                 .child(
@@ -3080,7 +3141,7 @@ impl JinraiApp {
                         ),
                 ),
         )
-        .with_priority(2)
+        .with_priority(90)
     }
 
     /// Full-pane Interactive 2D Radial Constellation Word-Web inside the Deck (`Word-Web` view).
