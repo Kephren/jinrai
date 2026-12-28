@@ -2579,7 +2579,7 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
     );
     assert_eq!(
         crate::keybindings::format_combo_for_platform("Ctrl + Space", true),
-        "⌃Space"
+        "⌘⇧Space"
     );
     assert_eq!(
         crate::keybindings::format_combo_for_platform("Alt + Enter", true),
@@ -2605,14 +2605,40 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             "Toggle Dark / Light theme (Ctrl+Shift+L)",
             true
         ),
-        "Toggle Dark / Light theme (⌘⇧L)"
+        "Toggle Dark / Light theme (⌃⇧L)"
+    );
+    assert_eq!(
+        crate::keybindings::localize_shortcut_hint_for_platform(
+            "Toggle Document (Alt+D) • Collage (Alt+Shift+D) • Zen (Ctrl+Shift+Z) • Vim (Alt+Shift+V) • Yank (Ctrl+Shift+Y)",
+            true
+        ),
+        "Toggle Document (⌃⌥D) • Collage (⌘⌥⇧D) • Zen (⌘⌥Z) • Vim (⌃⌥V) • Yank (⌃⇧Y)"
+    );
+    assert_eq!(
+        crate::keybindings::localize_shortcut_hint_for_platform(
+            "Toggle Document (Alt+D) • Zen (Ctrl+Shift+Z) • Fix (Ctrl+Space)",
+            false
+        ),
+        "Toggle Document (Alt+D) • Zen (Ctrl+Shift+Z) • Fix (Ctrl+Space)"
     );
     assert_eq!(
         crate::keybindings::localize_shortcut_hint_for_platform(
             "Direct ComfyUI (Alt+Enter) • Negative (Alt+Shift+N) • Fix (Ctrl+Space) • History (Ctrl+R)",
             true
         ),
-        "Direct ComfyUI (⌥Enter) • Negative (⌘⌥⇧N) • Fix (⌥Esc / ⌃Space) • History (⌘R / ⌃R)"
+        "Direct ComfyUI (⌥Enter) • Negative (⌘⌥⇧N) • Fix (⌘⇧Space / ⌃Space) • History (⌘R / ⌃R)"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Alt + D", true),
+        "⌃⌥D"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Space", true),
+        "⌘⇧Space"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Shift + Z", true),
+        "⌘⌥Z"
     );
     assert_eq!(
         crate::keybindings::localize_shortcut_hint_for_platform(

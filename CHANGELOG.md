@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.0.261] — 2026-12-28
+
+### Highlights
+- **Collision-Free macOS Shortcuts (Zero Impact on Linux & Windows):** Eliminated every macOS system, Services, and text-editor shortcut conflict (`⌃⌥D` for Document panel off macOS Dock, `⌘⇧Space` for Predictive/Quick-Fix off Spotlight, `⌘⌥Z` for Zen Mode off Redo/`F11` Show Desktop, `⌃⇧L`/`⌃⇧Y`/`⌃⇧↑/↓` off Services & Editor selection, and `⌃⌥V` for Vim off Paste & Match Style) while keeping Linux & Windows bindings 100% unchanged.
+
+### Fixed
+- **Collision-Free macOS Shortcuts (Zero Impact on Linux & Windows):** Remapped macOS shortcuts that collided with macOS system, Services, and text-editor defaults—while leaving Linux and Windows bindings 100% unchanged:
+  - **Toggle Document panel:** `⌘⌥D` (macOS Show/Hide Dock) → **`⌃⌥D`** (keeps `D`)
+  - **Predictive menu & Quick-Fix:** dropped `⌘⌥Space` (Spotlight Finder) → **`⌘⇧Space`** (easy Spacebar combo, plus `⌃Space` on single-layout Macs)
+  - **Toggle Zen Mode:** `⌘⇧Z` (native Redo) & `F11` (Show Desktop) → **`⌘⌥Z`**
+  - **Toggle Theme / Yank Last Reply / Pull & Jump Results:** `⌘⇧L` (Search With Google), `⌘⇧Y` (Sticky Note), `⌘⇧↑/↓` (Select to edge) → **`⌃⇧L`**, **`⌃⇧Y`**, **`⌃⇧↑/↓`**
+  - **Toggle Vim Mode:** `⌘⌥⇧V` (Paste & Match Style) → **`⌃⌥V`**
+
 ## [1.0.260] — 2026-12-28
 
 ### Highlights

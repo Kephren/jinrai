@@ -211,7 +211,7 @@ pub fn build_starter_example_markdown(session_name: &str) -> String {
                 "⌘⌥Y",
                 "⌘⌥N",
                 "⌘Enter",
-                "⌘⇧Z",
+                "⌘⌥Z",
             )
         } else {
             (

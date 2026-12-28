@@ -2332,7 +2332,7 @@ impl JinraiApp {
                             .gap_1()
                             .child({
                                 let vim_key = if cfg!(target_os = "macos") {
-                                    "⌘⌥⇧V"
+                                    "⌃⌥V"
                                 } else {
                                     "Alt+Shift+V"
                                 };

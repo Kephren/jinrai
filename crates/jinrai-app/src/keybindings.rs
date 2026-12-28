@@ -17,15 +17,25 @@ pub(crate) fn sc_hint(text: impl AsRef<str>) -> String {
 }
 
 pub(crate) fn localize_shortcut_hint_for_platform(text: &str, is_macos: bool) -> String {
-    if !is_macos || (!text.contains("Ctrl+") && !text.contains("Alt+")) {
+    if !is_macos || (!text.contains("Ctrl+") && !text.contains("Alt+") && !text.contains("F11")) {
         return text.to_string();
     }
     text.replace(" • macOS: Cmd+Opt+I", "")
+        .replace(" (or F11)", "")
         .replace("Alt+Shift+Enter", "⌥⇧Enter")
         .replace("Alt+Enter", "⌥Enter")
+        .replace("Alt+Shift+V", "⌃⌥V")
         .replace("Alt+Shift+", "⌘⌥⇧")
+        .replace("Alt+Down", "⌘⌥↓")
+        .replace("Alt+Up", "⌘⌥↑")
+        .replace("Alt+D", "⌃⌥D")
         .replace("Alt+", "⌘⌥")
-        .replace("Ctrl+Space", "⌥Esc / ⌃Space")
+        .replace("Ctrl+Space", "⌘⇧Space / ⌃Space")
+        .replace("Ctrl+Shift+Z", "⌘⌥Z")
+        .replace("Ctrl+Shift+L", "⌃⇧L")
+        .replace("Ctrl+Shift+Y", "⌃⇧Y")
+        .replace("Ctrl+Shift+↑", "⌃⇧↑")
+        .replace("Ctrl+Shift+↓", "⌃⇧↓")
         .replace("Ctrl+Tab", "⌃Tab")
         .replace("Ctrl+PgUp", "⌃PgUp")
         .replace("Ctrl+PgDn", "⌃PgDn")
@@ -38,9 +48,23 @@ pub(crate) fn format_combo_for_platform(combo: &str, is_macos: bool) -> String {
     if !is_macos {
         return combo.to_string();
     }
+    // Exact collision-free macOS overrides (avoiding Dock ⌘⌥D, Spotlight ⌘⌥Space,
+    // Redo ⌘⇧Z, Paste & Match Style ⌘⌥⇧V, Google/Stickies Services ⌘⇧L/⌘⇧Y, Editor Select ⌘⇧↑/↓)
+    match combo {
+        "Alt + D" => return "⌃⌥D".to_string(),
+        "Alt + Shift + V" => return "⌃⌥V".to_string(),
+        "Ctrl + Space" => return "⌘⇧Space".to_string(),
+        "Ctrl + Shift + Z" => return "⌘⌥Z".to_string(),
+        "Ctrl + Shift + L" => return "⌃⇧L".to_string(),
+        "Ctrl + Shift + Y" => return "⌃⇧Y".to_string(),
+        "Ctrl + Shift + ↑" => return "⌃⇧↑".to_string(),
+        "Ctrl + Shift + ↓" => return "⌃⇧↓".to_string(),
+        "Alt + Enter" => return "⌥Enter".to_string(),
+        "Alt + Shift + Enter" => return "⌥⇧Enter".to_string(),
+        _ => {}
+    }
     // Shortcuts that intentionally remain Control-based on macOS (readline / terminal / popup nav)
     const MAC_CTRL_EXCEPTIONS: &[&str] = &[
-        "Ctrl + Space",
         "Ctrl + R",
         "Ctrl + ↑",
         "Ctrl + ↓",
@@ -56,13 +80,6 @@ pub(crate) fn format_combo_for_platform(combo: &str, is_macos: bool) -> String {
     ];
     if MAC_CTRL_EXCEPTIONS.contains(&combo) {
         return combo.replace("Ctrl + ", "⌃");
-    }
-    // Alt + Enter / Alt + Shift + Enter stay Option-based on macOS
-    if combo == "Alt + Enter" {
-        return "⌥Enter".to_string();
-    }
-    if combo == "Alt + Shift + Enter" {
-        return "⌥⇧Enter".to_string();
     }
     // Compound " / " or " • " combos: transform each side independently
     if let Some((left, right)) = combo.split_once(" / ")
@@ -108,7 +125,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Ctrl + U", "Delete to start of line (Insert mode)"),
                 ("Ctrl + R", "History search (Insert • macOS: ⌘R) / Redo (Vim Normal)"),
                 ("Ctrl + ↑ / ↓", "Recall previous / next prompt in history (macOS: ⌃⌥↑/↓)"),
-                ("Ctrl + Space", "Predictive menu & Spelling/Grammar Quick-Fix (macOS: ⌥Esc)"),
+                ("Ctrl + Space", "Predictive menu & Spelling/Grammar Quick-Fix (macOS: ⌘⇧Space)"),
                 ("F8 / Shift + F8", "Jump to next / previous Spelling or Grammar note"),
                 ("Ctrl + J / K", "Next / prev item in active popup or search"),
                 ("Tab / →", "Accept ghost, slash, or predictive item"),
@@ -423,7 +440,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-/", ShowShortcuts, None),
         KeyBinding::new("f1", CycleHelp, None),
         KeyBinding::new("ctrl-shift-z", ToggleZenMode, None),
-        KeyBinding::new("f11", ToggleZenMode, None),
         KeyBinding::new("ctrl-s", SaveWorkspaceDoc, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
@@ -431,6 +447,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     // Linux & Windows Alt-tier bindings (Model bar, Modals, Workspace, 2D Dataspace, Panels)
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
+        KeyBinding::new("f11", ToggleZenMode, None),
         KeyBinding::new("alt-x", ToggleConfigBarMode, None),
         KeyBinding::new("alt-x", ToggleConfigBarMode, Some("Editor")),
         KeyBinding::new("alt-x", ToggleConfigBarMode, Some("Input")),
@@ -523,7 +540,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-g", ToggleComfyModal, None),
         KeyBinding::new("cmd-alt-p", PreloadModel, None),
         KeyBinding::new("cmd-alt-shift-p", OpenZenReferencePicker, None),
-        KeyBinding::new("cmd-alt-shift-v", ToggleVimMode, None),
+        KeyBinding::new("ctrl-alt-v", ToggleVimMode, None),
+        KeyBinding::new("ctrl-alt-v", ToggleVimMode, Some("Editor")),
+        KeyBinding::new("ctrl-alt-v", ToggleVimMode, Some("Input")),
         KeyBinding::new("cmd-alt-shift-s", ToggleSpellcheck, None),
         KeyBinding::new("cmd-alt-shift-g", ToggleGrammar, None),
         KeyBinding::new("cmd-alt-shift-m", CycleGrammarMode, None),
@@ -552,7 +571,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-y", ApproveWorkspaceEdit, None),
         KeyBinding::new("cmd-alt-shift-y", ApproveAllWorkspaceEdits, None),
         KeyBinding::new("cmd-alt-n", RejectWorkspaceEdit, None),
-        KeyBinding::new("cmd-alt-d", ToggleDocColumn, None),
+        KeyBinding::new("ctrl-alt-d", ToggleDocColumn, None),
+        KeyBinding::new("ctrl-alt-d", ToggleDocColumn, Some("Editor")),
+        KeyBinding::new("ctrl-alt-d", ToggleDocColumn, Some("Input")),
         KeyBinding::new("cmd-alt-shift-d", ToggleCollageLayout, None),
         KeyBinding::new("cmd-alt-f", ExpandActivePane, None),
         KeyBinding::new("cmd-alt-f", ExpandActivePane, Some("Editor")),
@@ -577,9 +598,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-.", StopGeneration, None),
         KeyBinding::new("cmd-shift-e", EditLastEntry, None),
         KeyBinding::new("cmd-shift-c", CopyLastReply, None),
-        KeyBinding::new("cmd-shift-y", YankLastReply, None),
-        KeyBinding::new("cmd-shift-up", PullLastResult, None),
-        KeyBinding::new("cmd-shift-down", JumpResultsBottom, None),
         KeyBinding::new("cmd-v", InputPaste, Some("Input")),
         KeyBinding::new("cmd-shift-v", InputPaste, Some("Input")),
         KeyBinding::new("cmd-shift-k", CompactSession, None),
@@ -588,8 +606,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-r", OpenHistorySearch, None),
         KeyBinding::new("ctrl-alt-up", HistoryPrev, None),
         KeyBinding::new("ctrl-alt-down", HistoryNext, None),
+        KeyBinding::new("cmd-shift-space", OpenPredictive, None),
+        KeyBinding::new("cmd-shift-space", OpenPredictive, Some("Editor")),
+        KeyBinding::new("cmd-shift-space", OpenPredictive, Some("Input")),
         KeyBinding::new("alt-escape", OpenPredictive, None),
-        KeyBinding::new("cmd-alt-space", OpenPredictive, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-b", ToggleTimeline, None),
         KeyBinding::new("cmd-p", OpenWorkspaceFiles, None),
@@ -608,13 +628,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-]", NextSession, None),
         KeyBinding::new("cmd-shift-}", NextSession, None),
         KeyBinding::new("cmd-}", NextSession, None),
-        KeyBinding::new("cmd-shift-l", ToggleThemeMode, None),
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
         KeyBinding::new("cmd-/", ShowShortcuts, None),
-        KeyBinding::new("cmd-shift-z", ToggleZenMode, None),
+        KeyBinding::new("cmd-alt-z", ToggleZenMode, None),
+        KeyBinding::new("cmd-alt-z", ToggleZenMode, Some("Editor")),
+        KeyBinding::new("cmd-alt-z", ToggleZenMode, Some("Input")),
         KeyBinding::new("cmd-alt-i", ToggleAiDrawer, None),
         KeyBinding::new("cmd-s", SaveWorkspaceDoc, None),
         KeyBinding::new("cmd-q", Quit, None),
