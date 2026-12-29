@@ -525,6 +525,9 @@ pub fn build_workspace_system_prompt(
             "\nIf the user asks you to create or edit text workspace files (such as `{target_hint}`), never claim you edited them via a tool—output EACH complete text file inside its own fenced block formatted ` ````jinrai-file path=\"<relative_path>\" ` (using 4 backticks if the file contains ` ``` ` code blocks) so Jinrai can show the Approval/Diff queue and update the workspace. Never emit `jinrai-file` for binary files (`.xlsx`, `.pdf`, `.docx`, `.pptx`).\n"
         ));
     }
+    sys.push_str(
+        "Optional app actions: when the user explicitly asks to plot a chart, filter a table, jump to a location, pin a file, switch deck view, or export a document, you may include a compact fenced block ` ```jinrai-action ` containing one valid slash command per line (e.g. `/chart bar Product Revenue`, `/filter region=US`, `/go plan.md::section[goals]`, `/export pdf business`).\n",
+    );
     sys
 }
 
@@ -2121,7 +2124,7 @@ mod tests {
             Some("business_plan_budget.xlsx"),
         ));
         assert!(detect_workspace_write_intent(
-            "budget.xlsx::Sheet1.col[revenue] increase by 10%",
+            "budget.xlsx::Sheet1.column[revenue] increase by 10%",
             true,
             Some("budget.xlsx"),
         ));

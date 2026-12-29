@@ -2560,6 +2560,455 @@ pub fn splice_markdown_section(
     Ok((next, diff))
 }
 
+/// Phase 1.2: Indexed Markdown / plain-text paragraph block (1-based index).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownParagraph {
+    /// 1-based paragraph number within the document or section.
+    pub index: usize,
+    /// 1-based inclusive line numbers in the source document.
+    pub line_start: usize,
+    pub line_end: usize,
+    /// Exact UTF-8 byte range in the source document (excluding trailing newline).
+    pub byte_start: usize,
+    pub byte_end: usize,
+    /// Compact one-line preview for breadcrumb dropdowns.
+    pub preview: String,
+}
+
+impl MarkdownParagraph {
+    pub fn slice<'a>(&self, raw: &'a str) -> &'a str {
+        let s = self.byte_start.min(raw.len());
+        let e = self.byte_end.min(raw.len()).max(s);
+        &raw[s..e]
+    }
+}
+
+/// Phase 1.2: Indexed sentence inside a `MarkdownParagraph` (1-based index).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownSentence {
+    /// 1-based sentence number within the paragraph.
+    pub index: usize,
+    /// Exact UTF-8 byte range in the source document.
+    pub byte_start: usize,
+    pub byte_end: usize,
+    /// Compact one-line preview for breadcrumb dropdowns.
+    pub preview: String,
+}
+
+impl MarkdownSentence {
+    pub fn slice<'a>(&self, raw: &'a str) -> &'a str {
+        let s = self.byte_start.min(raw.len());
+        let e = self.byte_end.min(raw.len()).max(s);
+        &raw[s..e]
+    }
+}
+
+fn compact_prose_preview(text: &str, max_chars: usize) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = one_line.chars().collect();
+    if chars.len() > max_chars {
+        format!("{}…", chars[..max_chars.saturating_sub(1)].iter().collect::<String>())
+    } else {
+        one_line
+    }
+}
+
+/// Phase 1.2: Indexes paragraphs inside a Markdown or plain-text document (or inside a specific
+/// `MarkdownSection`). Skips ATX heading lines (`# ...`) and keeps fenced code blocks intact
+/// as single paragraph blocks so code lines never shatter into false paragraphs.
+pub fn index_markdown_paragraphs(
+    raw: &str,
+    section: Option<&MarkdownSection>,
+) -> Vec<MarkdownParagraph> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let (range_start, range_end, base_line) = if let Some(sec) = section {
+        (
+            sec.byte_start.min(raw.len()),
+            sec.byte_end.min(raw.len()),
+            sec.line_start,
+        )
+    } else {
+        (0, raw.len(), 1)
+    };
+    if range_start >= range_end {
+        return Vec::new();
+    }
+    let slice = &raw[range_start..range_end];
+
+    let mut lines: Vec<(usize, usize, usize, &str)> = Vec::new(); // (doc_start, doc_end_no_nl, line_1b, text)
+    let mut off = range_start;
+    for (idx, chunk) in slice.split_inclusive('\n').enumerate() {
+        let text = chunk.trim_end_matches(['\r', '\n']);
+        let end_no_nl = off + text.len();
+        lines.push((off, end_no_nl, base_line + idx, text));
+        off += chunk.len();
+    }
+
+    let mut paras: Vec<MarkdownParagraph> = Vec::new();
+    let mut cur_start: Option<(usize, usize)> = None; // (byte_start, line_start)
+    let mut cur_end: (usize, usize) = (0, 0); // (byte_end, line_end)
+    let mut in_fence: Option<(char, usize)> = None;
+
+    let flush = |paras: &mut Vec<MarkdownParagraph>,
+                 cur_start: &mut Option<(usize, usize)>,
+                 cur_end: (usize, usize)| {
+        if let Some((bs, ls)) = cur_start.take() {
+            let be = cur_end.0.max(bs).min(raw.len());
+            let txt = &raw[bs..be];
+            if !txt.trim().is_empty() {
+                let idx = paras.len() + 1;
+                paras.push(MarkdownParagraph {
+                    index: idx,
+                    line_start: ls,
+                    line_end: cur_end.1.max(ls),
+                    byte_start: bs,
+                    byte_end: be,
+                    preview: compact_prose_preview(txt, 56),
+                });
+            }
+        }
+    };
+
+    for &(l_start, l_end, l_num, text) in &lines {
+        let trimmed = text.trim_start();
+        if let Some((fch, flen)) = in_fence {
+            if cur_start.is_none() {
+                cur_start = Some((l_start, l_num));
+            }
+            cur_end = (l_end, l_num);
+            let run = trimmed.chars().take_while(|&c| c == fch).count();
+            if run >= flen && trimmed[run..].trim().is_empty() {
+                in_fence = None;
+                flush(&mut paras, &mut cur_start, cur_end);
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let fch = trimmed.chars().next().unwrap();
+            let flen = trimmed.chars().take_while(|&c| c == fch).count();
+            if flen >= 3 {
+                flush(&mut paras, &mut cur_start, cur_end);
+                in_fence = Some((fch, flen));
+                cur_start = Some((l_start, l_num));
+                cur_end = (l_end, l_num);
+                continue;
+            }
+        }
+        if trimmed.is_empty() {
+            flush(&mut paras, &mut cur_start, cur_end);
+            continue;
+        }
+        if parse_atx_heading(trimmed).is_some() {
+            flush(&mut paras, &mut cur_start, cur_end);
+            continue;
+        }
+        if cur_start.is_none() {
+            cur_start = Some((l_start, l_num));
+        }
+        cur_end = (l_end, l_num);
+    }
+    flush(&mut paras, &mut cur_start, cur_end);
+    paras
+}
+
+fn is_sentence_abbrev(before_dot: &str) -> bool {
+    const ABBREVS: &[&str] = &[
+        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "eg", "ie", "e.g", "i.e",
+        "no", "fig", "vol", "al", "inc", "ltd", "co", "u.s", "u.k",
+    ];
+    let token = before_dot
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '“' | '‘'))
+        .next()
+        .unwrap_or("");
+    let clean = token.trim_matches(|c: char| !c.is_alphabetic() && c != '.');
+    if clean.is_empty() {
+        return false;
+    }
+    let low = clean.to_ascii_lowercase();
+    if ABBREVS.contains(&low.as_str()) {
+        return true;
+    }
+    // Single-letter initials like "J." or "A."
+    clean.chars().count() == 1 && clean.chars().all(|c| c.is_alphabetic())
+}
+
+/// Phase 1.2: Indexes prose sentences inside a `MarkdownParagraph` with document-relative UTF-8
+/// byte spans so surgical editing and splice-back preserve exact surrounding text.
+pub fn index_paragraph_sentences(raw: &str, para: &MarkdownParagraph) -> Vec<MarkdownSentence> {
+    let base = para.byte_start.min(raw.len());
+    let end = para.byte_end.min(raw.len()).max(base);
+    let text = &raw[base..end];
+    let trimmed_start = text.trim_start();
+    if trimmed_start.is_empty()
+        || trimmed_start.starts_with("```")
+        || trimmed_start.starts_with("~~~")
+    {
+        return Vec::new();
+    }
+
+    let mut sentences: Vec<MarkdownSentence> = Vec::new();
+    let mut seg_start = 0usize;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut ci = 0usize;
+
+    while ci < chars.len() {
+        let (byte_i, ch) = chars[ci];
+        if matches!(ch, '.' | '!' | '?') {
+            // Skip decimals like `1.2` or `$4.50`
+            if ch == '.' {
+                let prev_digit = ci > 0 && chars[ci - 1].1.is_ascii_digit();
+                let next_digit = ci + 1 < chars.len() && chars[ci + 1].1.is_ascii_digit();
+                if prev_digit && next_digit {
+                    ci += 1;
+                    continue;
+                }
+            }
+            // Consume run of terminal punctuation (`...`, `?!`, `!!`)
+            let mut end_ci = ci;
+            while end_ci + 1 < chars.len() && matches!(chars[end_ci + 1].1, '.' | '!' | '?') {
+                end_ci += 1;
+            }
+            let is_ellipsis = ch == '.' && end_ci > ci;
+            let is_abbrev = ch == '.' && !is_ellipsis && is_sentence_abbrev(&text[seg_start..byte_i]);
+
+            // Consume trailing closing quotes/parens attached to punctuation
+            let mut close_ci = end_ci;
+            while close_ci + 1 < chars.len()
+                && matches!(chars[close_ci + 1].1, '"' | '\'' | '”' | '’' | ')' | ']')
+            {
+                close_ci += 1;
+            }
+            let next_after = close_ci + 1;
+            let at_boundary = next_after >= chars.len() || chars[next_after].1.is_whitespace();
+
+            if at_boundary && !is_abbrev && !is_ellipsis {
+                let seg_end_rel = if next_after < chars.len() {
+                    chars[next_after].0
+                } else {
+                    text.len()
+                };
+                let slice = &text[seg_start..seg_end_rel];
+                let lead_ws = slice.len() - slice.trim_start().len();
+                let trail_trimmed = slice.trim();
+                if !trail_trimmed.is_empty() {
+                    let s_abs = base + seg_start + lead_ws;
+                    let e_abs = s_abs + trail_trimmed.len();
+                    let idx = sentences.len() + 1;
+                    sentences.push(MarkdownSentence {
+                        index: idx,
+                        byte_start: s_abs,
+                        byte_end: e_abs,
+                        preview: compact_prose_preview(trail_trimmed, 56),
+                    });
+                }
+                seg_start = seg_end_rel;
+                ci = next_after;
+                continue;
+            }
+            ci = close_ci + 1;
+            continue;
+        }
+        ci += 1;
+    }
+
+    if seg_start < text.len() {
+        let slice = &text[seg_start..];
+        let lead_ws = slice.len() - slice.trim_start().len();
+        let trail_trimmed = slice.trim();
+        if !trail_trimmed.is_empty() {
+            let s_abs = base + seg_start + lead_ws;
+            let e_abs = s_abs + trail_trimmed.len();
+            let idx = sentences.len() + 1;
+            sentences.push(MarkdownSentence {
+                index: idx,
+                byte_start: s_abs,
+                byte_end: e_abs,
+                preview: compact_prose_preview(trail_trimmed, 56),
+            });
+        }
+    }
+
+    sentences
+}
+
+/// Phase 1.2: Indexed word inside a sentence or prose span (1-based index).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownWord {
+    /// 1-based word number within the sentence (or paragraph/document).
+    pub index: usize,
+    /// Exact UTF-8 byte range in the source document.
+    pub byte_start: usize,
+    pub byte_end: usize,
+    /// Surface word text.
+    pub text: String,
+}
+
+impl MarkdownWord {
+    pub fn slice<'a>(&self, raw: &'a str) -> &'a str {
+        let s = self.byte_start.min(raw.len());
+        let e = self.byte_end.min(raw.len()).max(s);
+        &raw[s..e]
+    }
+}
+
+/// Phase 1.2: Indexes words inside any UTF-8 byte span of `raw` with document-relative offsets.
+/// Keeps internal apostrophes and hyphens attached (e.g. `don't`, `well-known`, `4.50`).
+pub fn index_span_words(raw: &str, span_start: usize, span_end: usize) -> Vec<MarkdownWord> {
+    let base = span_start.min(raw.len());
+    let end = span_end.min(raw.len()).max(base);
+    let text = &raw[base..end];
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut words = Vec::new();
+    let mut i = 0usize;
+    let is_word_core = |c: char| c.is_alphanumeric();
+    let is_word_joiner = |c: char| matches!(c, '\'' | '’' | '-' | '.');
+
+    while i < chars.len() {
+        if !is_word_core(chars[i].1) {
+            i += 1;
+            continue;
+        }
+        let start_rel = chars[i].0;
+        let mut end_ci = i;
+        i += 1;
+        while i < chars.len() {
+            let ch = chars[i].1;
+            if is_word_core(ch) {
+                end_ci = i;
+                i += 1;
+            } else if is_word_joiner(ch)
+                && i + 1 < chars.len()
+                && is_word_core(chars[i + 1].1)
+            {
+                // Keep decimal dots (`4.50`), contractions (`don't`), and hyphens (`well-known`)
+                if ch == '.' && (!chars[i - 1].1.is_ascii_digit() || !chars[i + 1].1.is_ascii_digit()) {
+                    break;
+                }
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let end_rel = chars[end_ci].0 + chars[end_ci].1.len_utf8();
+        let w_text = &text[start_rel..end_rel];
+        let idx = words.len() + 1;
+        words.push(MarkdownWord {
+            index: idx,
+            byte_start: base + start_rel,
+            byte_end: base + end_rel,
+            text: w_text.to_string(),
+        });
+    }
+    words
+}
+
+/// Phase 1.2: Indexes words inside a `MarkdownSentence` with document-relative UTF-8 byte spans.
+pub fn index_sentence_words(raw: &str, sent: &MarkdownSentence) -> Vec<MarkdownWord> {
+    index_span_words(raw, sent.byte_start, sent.byte_end)
+}
+
+/// Phase 1.2: Extracts the exact document-relative UTF-8 byte span and text slice for a
+/// Markdown/plain-text `paragraph[N]`, `paragraph[A..B]`, `sentence[N]`, `sentence[A..B]`,
+/// `word[N]`, or `word[A..B]` target (optionally scoped to a `MarkdownSection`).
+pub fn extract_markdown_prose_slice(
+    raw: &str,
+    section: Option<&MarkdownSection>,
+    para_range: Option<(usize, usize)>,
+    sent_range: Option<(usize, usize)>,
+    word_range: Option<(usize, usize)>,
+) -> Option<(usize, usize, String)> {
+    let paras = index_markdown_paragraphs(raw, section);
+    if paras.is_empty() {
+        return None;
+    }
+
+    // 1. Resolve base span (paragraph/sentence level) before optional word slicing
+    let base_span: Option<(usize, usize)> = match (para_range, sent_range) {
+        (Some((p1, p2)), None) => {
+            if p1 == 0 || p2 < p1 || p1 > paras.len() {
+                return None;
+            }
+            let first = &paras[p1 - 1];
+            let last = &paras[p2.min(paras.len()) - 1];
+            Some((first.byte_start, last.byte_end.max(first.byte_start).min(raw.len())))
+        }
+        (Some((p1, _)), Some((s1, s2))) => {
+            let para = paras.get(p1.checked_sub(1)?)?;
+            let sents = index_paragraph_sentences(raw, para);
+            if s1 == 0 || s2 < s1 || s1 > sents.len() {
+                return None;
+            }
+            let first = &sents[s1 - 1];
+            let last = &sents[s2.min(sents.len()) - 1];
+            Some((first.byte_start, last.byte_end.max(first.byte_start).min(raw.len())))
+        }
+        (None, Some((s1, s2))) => {
+            let mut all_sents = Vec::new();
+            for p in &paras {
+                all_sents.extend(index_paragraph_sentences(raw, p));
+            }
+            if s1 == 0 || s2 < s1 || s1 > all_sents.len() {
+                return None;
+            }
+            let first = &all_sents[s1 - 1];
+            let last = &all_sents[s2.min(all_sents.len()) - 1];
+            Some((first.byte_start, last.byte_end.max(first.byte_start).min(raw.len())))
+        }
+        (None, None) => {
+            if word_range.is_some() {
+                let first = paras.first()?;
+                let last = paras.last()?;
+                Some((first.byte_start, last.byte_end.max(first.byte_start).min(raw.len())))
+            } else {
+                None
+            }
+        }
+    };
+
+    let (base_start, base_end) = base_span?;
+    if let Some((w1, w2)) = word_range {
+        let words = index_span_words(raw, base_start, base_end);
+        if w1 == 0 || w2 < w1 || w1 > words.len() {
+            return None;
+        }
+        let first = &words[w1 - 1];
+        let last = &words[w2.min(words.len()) - 1];
+        let bs = first.byte_start;
+        let be = last.byte_end.max(bs).min(raw.len());
+        return Some((bs, be, raw[bs..be].to_string()));
+    }
+    Some((base_start, base_end, raw[base_start..base_end].to_string()))
+}
+
+/// Phase 1.2: Surgically splices an edited paragraph, paragraph range, or sentence back into
+/// `raw` at exact byte offsets and returns `(updated_doc, DiffSummary)`.
+pub fn splice_markdown_prose_slice(
+    raw: &str,
+    rel_path: &str,
+    byte_start: usize,
+    byte_end: usize,
+    replacement: &str,
+) -> Result<(String, DiffSummary)> {
+    if byte_start > byte_end
+        || byte_end > raw.len()
+        || !raw.is_char_boundary(byte_start)
+        || !raw.is_char_boundary(byte_end)
+    {
+        return Err(anyhow!(
+            "Invalid prose splice byte range {byte_start}..{byte_end} for `{rel_path}`"
+        ));
+    }
+    let cleaned = replacement.trim_end_matches(['\r', '\n']);
+    let mut next = String::with_capacity(raw.len() + cleaned.len());
+    next.push_str(&raw[..byte_start]);
+    next.push_str(cleaned);
+    next.push_str(&raw[byte_end..]);
+    let diff = unified_diff(raw, &next, rel_path);
+    Ok((next, diff))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3074,5 +3523,66 @@ Launch Q3.
         )
         .unwrap();
         assert!(out_toml.contains("host = \"localhost\""));
+    }
+
+    #[test]
+    fn dataspace_v2_indexes_paragraphs_sentences_ranges_and_splices_surgically() {
+        let md = "\
+# Chapter One
+
+Dr. Vance checked the gauge at 4.50 bar. The hull groaned! Would it hold?
+
+```rust
+fn ignore_me() { println!(\"not a sentence.\"); }
+```
+
+Second prose paragraph here. Another crisp sentence follows.
+
+# Epilogue
+
+Final thoughts end cleanly.
+";
+        let sections = index_markdown_sections(md);
+        let ch1 = find_markdown_section(&sections, "#chapter-one").unwrap();
+        let paras = index_markdown_paragraphs(md, Some(ch1));
+        assert_eq!(paras.len(), 3, "section should contain 2 prose paras + 1 fenced code block");
+        assert!(paras[0].slice(md).starts_with("Dr. Vance"));
+        assert!(paras[1].slice(md).starts_with("```rust"));
+        assert!(paras[2].slice(md).starts_with("Second prose"));
+
+        // Sentences respect abbreviations (`Dr.`), decimals (`4.50`), and terminal `!`/`?`
+        let sents = index_paragraph_sentences(md, &paras[0]);
+        assert_eq!(sents.len(), 3);
+        assert_eq!(sents[0].slice(md), "Dr. Vance checked the gauge at 4.50 bar.");
+        assert_eq!(sents[1].slice(md), "The hull groaned!");
+        assert_eq!(sents[2].slice(md), "Would it hold?");
+
+        // Code block does not split into prose sentences
+        assert!(index_paragraph_sentences(md, &paras[1]).is_empty());
+
+        // Range slice across paragraph[1..2], surgical sentence splice, and word[N] / word[A..B] splice!
+        let (bs_r, be_r, slice_r) =
+            extract_markdown_prose_slice(md, Some(ch1), Some((1, 2)), None, None).unwrap();
+        assert!(slice_r.contains("Dr. Vance") && slice_r.contains("fn ignore_me"));
+        assert!(bs_r < be_r);
+
+        let (bs_s, be_s, slice_s) =
+            extract_markdown_prose_slice(md, Some(ch1), Some((1, 1)), Some((2, 2)), None).unwrap();
+        assert_eq!(slice_s, "The hull groaned!");
+        let (spliced, diff) =
+            splice_markdown_prose_slice(md, "chapter.md", bs_s, be_s, "The steel hull shrieked!").unwrap();
+        assert!(spliced.contains("Dr. Vance checked the gauge at 4.50 bar. The steel hull shrieked! Would it hold?"));
+        assert!(spliced.contains("# Epilogue\n\nFinal thoughts end cleanly."));
+        assert!(diff.added >= 1 && diff.removed >= 1);
+
+        let (bs_w, be_w, slice_w) =
+            extract_markdown_prose_slice(md, Some(ch1), Some((1, 1)), Some((2, 2)), Some((3, 3))).unwrap();
+        assert_eq!(slice_w, "groaned");
+        let (spliced_w, _) =
+            splice_markdown_prose_slice(md, "chapter.md", bs_w, be_w, "shuddered").unwrap();
+        assert!(spliced_w.contains("The hull shuddered!"));
+        let (_, _, slice_wr) =
+            extract_markdown_prose_slice(md, Some(ch1), Some((1, 1)), Some((2, 2)), Some((1, 2))).unwrap();
+        assert_eq!(slice_wr, "The hull");
     }
 }

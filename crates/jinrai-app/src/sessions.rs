@@ -110,6 +110,31 @@ impl JinraiApp {
             && self.doc.active_word.is_none()
             && self.doc.active_deck.is_none();
         let md_content = if is_plain_markdown
+            && (self.doc.active_md_para.is_some()
+                || self.doc.active_md_sent.is_some()
+                || self.doc.active_md_word.is_some())
+        {
+            let active_sec = self
+                .doc
+                .active_md_section
+                .and_then(|i| self.doc.active_md_sections.get(i));
+            let para_range = self.doc.active_md_para.map(|p| (p, p));
+            let sent_range = self.doc.active_md_sent.map(|s| (s, s));
+            let word_range = self.doc.active_md_word.map(|w| (w, w));
+            extract_markdown_prose_slice(
+                self.doc.content.as_ref(),
+                active_sec,
+                para_range,
+                sent_range,
+                word_range,
+            )
+            .map(|(_, _, slice)| slice)
+            .unwrap_or_else(|| {
+                active_sec
+                    .map(|sec| sec.snippet(self.doc.content.as_ref()).to_string())
+                    .unwrap_or_else(|| self.doc.content.to_string())
+            })
+        } else if is_plain_markdown
             && let Some(sec) = self
                 .doc.active_md_section
                 .and_then(|i| self.doc.active_md_sections.get(i))
@@ -2211,13 +2236,42 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn set_global_search_scope(
+        &mut self,
+        scope: GlobalSearchScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.results.global_search_scope = scope;
+        self.recompute_global_search(cx);
+        self.results
+            .global_search_input
+            .update(cx, |inp, cx| inp.focus(window, cx));
+    }
+
+    pub(crate) fn cycle_global_search_scope(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if forward {
+            self.results.global_search_scope.next()
+        } else {
+            self.results.global_search_scope.prev()
+        };
+        self.set_global_search_scope(next, window, cx);
+    }
+
     pub(crate) fn recompute_global_search(&mut self, cx: &mut Context<Self>) {
         let raw_q = self.results.global_search_input.read(cx).value().trim().to_string();
-        if raw_q.is_empty() {
+        let active_scope = self.results.global_search_scope;
+        if raw_q.is_empty() && active_scope != GlobalSearchScope::Guides {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
             self.results.global_search_ws_semantic_hits.clear();
             self.results.global_search_guide_hits.clear();
+            self.results.global_search_scope_counts = [0; 4];
             self.semantic.ws_query_busy = false;
             self.semantic.ws_query_error = None;
             self.results.global_search_selected_idx = 0;
@@ -2226,101 +2280,132 @@ impl JinraiApp {
             return;
         }
 
-        // Always search Help & Guides + Workspace + Sessions + Metadata together,
-        // with optional inline power-user prefixes `ws:`, `concept:`, `meaning:`, `chat:`, `meta:`, `guide:`, or `help:`.
+        // Inline power-user prefixes (`ws:`, `concept:`, `meaning:`, `chat:`, `meta:`, `guide:`, `help:`)
+        // take precedence over the active scope tab; otherwise the active Scope Filter Tab controls display.
         let low = raw_q.to_ascii_lowercase();
-        let (want_ws, want_chat, want_meta, want_guide, explicit_guide, q) =
-            if let Some(rest) = low.strip_prefix("ws:") {
-                let offset = raw_q.len() - rest.len();
-                (true, false, false, false, false, raw_q[offset..].trim().to_string())
-            } else if let Some(rest) = low.strip_prefix("concept:") {
-                let offset = raw_q.len() - rest.len();
-                (true, false, false, false, false, raw_q[offset..].trim().to_string())
-            } else if let Some(rest) = low.strip_prefix("meaning:") {
-                let offset = raw_q.len() - rest.len();
-                (true, false, false, false, false, raw_q[offset..].trim().to_string())
-            } else if let Some(rest) = low.strip_prefix("chat:") {
-                let offset = raw_q.len() - rest.len();
-                (false, true, false, false, false, raw_q[offset..].trim().to_string())
-            } else if let Some(rest) = low.strip_prefix("meta:") {
-                let offset = raw_q.len() - rest.len();
-                // `meta:` searches both session metadata and Jinr.ai app meta/help/controls
-                (false, false, true, true, false, raw_q[offset..].trim().to_string())
-            } else if let Some(rest) = low.strip_prefix("guide:") {
-                let offset = raw_q.len() - rest.len();
-                (false, false, false, true, true, raw_q[offset..].trim().to_string())
-            } else if let Some(rest) = low.strip_prefix("help:") {
-                let offset = raw_q.len() - rest.len();
-                (false, false, false, true, true, raw_q[offset..].trim().to_string())
-            } else {
-                (true, true, true, true, false, raw_q)
-            };
+        let (prefix_scope, explicit_guide, q) = if let Some(rest) = low.strip_prefix("ws:") {
+            let offset = raw_q.len() - rest.len();
+            (Some(GlobalSearchScope::Workspace), false, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("concept:") {
+            let offset = raw_q.len() - rest.len();
+            (Some(GlobalSearchScope::Workspace), false, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("meaning:") {
+            let offset = raw_q.len() - rest.len();
+            (Some(GlobalSearchScope::Workspace), false, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("chat:") {
+            let offset = raw_q.len() - rest.len();
+            (Some(GlobalSearchScope::Sessions), false, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("meta:") {
+            let offset = raw_q.len() - rest.len();
+            (Some(GlobalSearchScope::Meta), false, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("guide:") {
+            let offset = raw_q.len() - rest.len();
+            (Some(GlobalSearchScope::Guides), true, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("help:") {
+            let offset = raw_q.len() - rest.len();
+            (Some(GlobalSearchScope::Guides), true, raw_q[offset..].trim().to_string())
+        } else {
+            (None, active_scope == GlobalSearchScope::Guides, raw_q)
+        };
+
+        let eff_scope = prefix_scope.unwrap_or(active_scope);
+        let want_ws = matches!(eff_scope, GlobalSearchScope::All | GlobalSearchScope::Workspace);
+        let want_chat = matches!(eff_scope, GlobalSearchScope::All | GlobalSearchScope::Sessions);
+        let want_meta = matches!(eff_scope, GlobalSearchScope::All | GlobalSearchScope::Meta);
+        let want_guide = matches!(
+            eff_scope,
+            GlobalSearchScope::All | GlobalSearchScope::Guides | GlobalSearchScope::Meta
+        );
 
         if q.is_empty() && !explicit_guide {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
             self.results.global_search_ws_semantic_hits.clear();
             self.results.global_search_guide_hits.clear();
+            self.results.global_search_scope_counts = [0; 4];
             self.results.global_search_selected_idx = 0;
             self.results.global_search_scroll.scroll_to_item(0);
             cx.notify();
             return;
         }
 
-        let ws_limit = if want_chat || want_meta { 15 } else { 40 };
-        let chat_limit = if want_ws { 25 } else { 40 };
-        let meta_limit = if want_chat || want_ws { 5 } else { 20 };
-        let guide_limit = if explicit_guide {
-            20
-        } else if want_ws || want_chat {
-            4
-        } else {
+        let ws_limit = if eff_scope == GlobalSearchScope::Workspace { 40 } else { 15 };
+        let chat_limit = if eff_scope == GlobalSearchScope::Sessions { 40 } else { 25 };
+        let meta_limit = if eff_scope == GlobalSearchScope::Meta { 20 } else { 5 };
+        let guide_limit = if eff_scope == GlobalSearchScope::Guides {
+            24
+        } else if eff_scope == GlobalSearchScope::Meta {
             12
+        } else {
+            4
         };
 
         let newest_first = self.results.global_search_sort_newest;
+        let ql = q.to_lowercase();
 
-        if want_ws && !q.is_empty() && let Some(root) = self.workspace.dir.as_deref() {
-            self.results.global_search_ws_hits = self
-                .store
+        // Compute all 4 scopes (lightweight <1ms SQLite FTS5) so live scope tab counts stay accurate!
+        let mut all_ws_hits = if !q.is_empty() && let Some(root) = self.workspace.dir.as_deref() {
+            self.store
                 .search_workspace_sorted(root, &q, ws_limit, newest_first)
-                .unwrap_or_default();
-            self.trigger_workspace_concept_search(q.clone(), cx);
+                .unwrap_or_default()
         } else {
-            self.results.global_search_ws_hits.clear();
-            self.results.global_search_ws_semantic_hits.clear();
-            self.semantic.ws_query_busy = false;
+            Vec::new()
+        };
+        // Ranking polish (Relevance mode): boost exact filename / stem / heading title matches above body mentions!
+        if !newest_first && !ql.is_empty() && all_ws_hits.len() > 1 {
+            all_ws_hits.sort_by_key(|h| {
+                let rel_l = h.rel_path.to_lowercase();
+                let stem_l = std::path::Path::new(&rel_l)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&rel_l);
+                let title_l = h.title.to_lowercase();
+                if rel_l == ql || stem_l == ql {
+                    0u8
+                } else if rel_l.contains(&ql) || title_l == ql {
+                    1u8
+                } else if title_l.contains(&ql) {
+                    2u8
+                } else {
+                    3u8
+                }
+            });
         }
 
-        if want_guide {
-            if q.is_empty() && explicit_guide {
-                self.results.global_search_guide_hits = self
-                    .store
-                    .list_featured_app_guides(guide_limit)
-                    .unwrap_or_default();
-            } else if q.len() >= 2 {
-                self.results.global_search_guide_hits = self
-                    .store
-                    .search_app_guide(&q, guide_limit)
-                    .unwrap_or_default();
-            } else {
-                self.results.global_search_guide_hits.clear();
-            }
+        let all_guide_hits = if q.is_empty() && explicit_guide {
+            self.store
+                .list_featured_app_guides(guide_limit)
+                .unwrap_or_default()
+        } else if q.len() >= 2 {
+            self.store
+                .search_app_guide(&q, guide_limit.max(8))
+                .unwrap_or_default()
         } else {
-            self.results.global_search_guide_hits.clear();
-        }
+            Vec::new()
+        };
 
-        let mut hits = if want_chat && !q.is_empty() {
+        let mut all_chat_hits = if !q.is_empty() {
             self.store
                 .search_global_sorted(&q, chat_limit, newest_first)
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
+        if !newest_first && !ql.is_empty() && all_chat_hits.len() > 1 {
+            all_chat_hits.sort_by_key(|h| {
+                let name_l = h.session_name.to_lowercase();
+                if name_l == ql {
+                    0u8
+                } else if name_l.contains(&ql) {
+                    1u8
+                } else {
+                    2u8
+                }
+            });
+        }
 
-        if want_meta && !q.is_empty() {
-            let ql = q.to_lowercase();
-            let mut meta_hits: Vec<SearchHit> = Vec::new();
+        let mut all_meta_hits: Vec<SearchHit> = Vec::new();
+        if !q.is_empty() {
             for s in &self.sessions {
                 let meta = format!(
                     "{} {} {} {}",
@@ -2330,8 +2415,7 @@ impl JinraiApp {
                     s.workspace_dir.as_deref().unwrap_or("")
                 );
                 if meta.to_lowercase().contains(&ql)
-                    && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
-                    && !meta_hits.iter().any(|h| h.session_id == s.id)
+                    && !all_meta_hits.iter().any(|h| h.session_id == s.id)
                 {
                     let mut parts = vec![
                         format!("Model: {}", s.model),
@@ -2342,7 +2426,7 @@ impl JinraiApp {
                     {
                         parts.push(format!("Workspace: {ws}"));
                     }
-                    meta_hits.push(SearchHit {
+                    all_meta_hits.push(SearchHit {
                         session_id: s.id.clone(),
                         session_name: s.name.clone(),
                         turn_id: format!("meta-{}", s.id),
@@ -2354,10 +2438,44 @@ impl JinraiApp {
                 }
             }
             if newest_first {
-                meta_hits.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                all_meta_hits.sort_by(|a, b| b.created_at.cmp(&a.created_at));
             }
-            meta_hits.truncate(meta_limit);
-            hits.extend(meta_hits);
+        }
+
+        self.results.global_search_scope_counts = [
+            all_guide_hits.len(),
+            all_ws_hits.len(),
+            all_chat_hits.len(),
+            all_meta_hits.len(),
+        ];
+
+        if want_ws && !q.is_empty() && self.workspace.dir.is_some() {
+            self.results.global_search_ws_hits = all_ws_hits;
+            self.trigger_workspace_concept_search(q.clone(), cx);
+        } else {
+            self.results.global_search_ws_hits.clear();
+            self.results.global_search_ws_semantic_hits.clear();
+            self.semantic.ws_query_busy = false;
+        }
+
+        if want_guide {
+            self.results.global_search_guide_hits =
+                all_guide_hits.into_iter().take(guide_limit).collect();
+        } else {
+            self.results.global_search_guide_hits.clear();
+        }
+
+        let mut hits = if want_chat { all_chat_hits } else { Vec::new() };
+        if want_meta {
+            all_meta_hits.truncate(meta_limit);
+            for mh in all_meta_hits {
+                if !hits
+                    .iter()
+                    .any(|h| h.session_id == mh.session_id && h.role == "settings")
+                {
+                    hits.push(mh);
+                }
+            }
         }
         self.results.global_search_hits = hits;
 
@@ -2774,7 +2892,12 @@ impl JinraiApp {
                 return;
             }
         } else if self.ai_drawer.open {
-            if self.layout.zen_mode {
+            if self.ai_drawer.completion_open {
+                self.ai_drawer.completion_open = false;
+                self.ai_drawer.completion_items.clear();
+                self.ai_drawer.completion_idx = 0;
+                changed = true;
+            } else if self.layout.zen_mode {
                 let ai_focused = self
                     .ai_drawer
                     .input
@@ -2785,17 +2908,26 @@ impl JinraiApp {
                     // In Zen Mode, Esc from the Companion returns focus straight to your writing
                     // cursor while keeping the Assistant results visible beside your draft!
                     self.ai_drawer.slash_matches.clear();
+                    self.ai_drawer.active_signature_help = None;
+                    self.ai_drawer.completion_items.clear();
+                    self.ai_drawer.completion_open = false;
                     self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     changed = true;
                 } else {
                     self.ai_drawer.open = false;
                     self.ai_drawer.slash_matches.clear();
+                    self.ai_drawer.active_signature_help = None;
+                    self.ai_drawer.completion_items.clear();
+                    self.ai_drawer.completion_open = false;
                     self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     changed = true;
                 }
             } else {
                 self.ai_drawer.open = false;
                 self.ai_drawer.slash_matches.clear();
+                self.ai_drawer.active_signature_help = None;
+                self.ai_drawer.completion_items.clear();
+                self.ai_drawer.completion_open = false;
                 self.focus_after_overlay(window, cx);
                 changed = true;
             }
@@ -2857,6 +2989,9 @@ impl JinraiApp {
         } else if self.results.find_bar_open {
             self.results.find_bar_open = false;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.prompt.grammar_hover.is_some() {
+            self.dismiss_grammar_hover(cx);
             changed = true;
         } else if self.prompt.triage_open {
             self.prompt.triage_open = false;

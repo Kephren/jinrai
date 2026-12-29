@@ -1831,7 +1831,7 @@ fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppConte
         // 1. Pin Tray is hidden when empty
         assert!(window.try_find("jinrai-pin-tray").is_none());
 
-        // 2. Ctrl+Shift+F searches Workspace + Sessions + Metadata together (zero scope buttons!)
+        // 2. Ctrl+Shift+F searches Guides + Workspace + Sessions + Metadata together by default (`All` scope tab)
         app_entity.update(cx, |app, cx| {
             app.open_global_search(window, cx);
             app.results.global_search_input.update(cx, |inp, cx| {
@@ -1840,8 +1840,11 @@ fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppConte
             app.recompute_global_search(cx);
         });
         window.render_frame(cx);
-        assert!(window.try_find("global-search-all").is_none());
-        assert!(window.try_find("gsearch-scope-workspace").is_none());
+        assert!(window.find("gsearch-scope-tabs").visible());
+        assert_eq!(
+            app_entity.read(cx).results.global_search_scope,
+            GlobalSearchScope::All
+        );
         assert_eq!(app_entity.read(cx).results.global_search_ws_hits.len(), 1);
         assert_eq!(
             app_entity.read(cx).results.global_search_ws_hits[0].canonical_address(),

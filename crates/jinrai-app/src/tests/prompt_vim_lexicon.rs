@@ -4166,5 +4166,152 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn persistent_interactive_spelling_and_grammar_hover_popover(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-hover-card-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Spelling typo hover card: opens, survives moving pointer into the card & background
+        //    grammar refresh, and applies fix in 1 click!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.spell_enabled = true;
+            app.prompt.grammar_enabled = true;
+            let txt = "This is definately working well.".to_string();
+            let end = txt.len();
+            app.set_prompt_text_at(txt, end, true, window, cx);
+            app.run_grammar_check_now(false, cx);
+        });
+        window.render_frame(cx);
+
+        let typo_bounds = app_entity
+            .read(cx)
+            .prompt
+            .input
+            .read(cx)
+            .range_to_bounds(&(8..18))
+            .expect("bounds for misspelled word 'definately'");
+        let word_center = point(
+            typo_bounds.origin.x + typo_bounds.size.width / 2.0,
+            typo_bounds.origin.y + typo_bounds.size.height / 2.0,
+        );
+        app_entity.update(cx, |app, cx| {
+            app.update_grammar_hover(word_center, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.find("jinrai-grammar-hover-popover").visible(),
+            "Hovering misspelled word must show persistent interactive hover card"
+        );
+        assert!(window.find("hover-spell-fix-0").visible());
+        assert!(window.find("hover-spell-global-dict").visible());
+        assert!(window.find("hover-spell-ignore-session").visible());
+
+        // Moving pointer UP across the gap into the painted hover card MUST keep it open!
+        let card_bounds = window.find("jinrai-grammar-hover-popover").bounds();
+        let bridge_pos = point(
+            word_center.x,
+            (typo_bounds.origin.y + card_bounds.bottom()) / 2.0,
+        );
+        let card_center = point(
+            card_bounds.origin.x + card_bounds.size.width / 2.0,
+            card_bounds.origin.y + card_bounds.size.height / 2.0,
+        );
+        app_entity.update(cx, |app, cx| {
+            app.update_grammar_hover(bridge_pos, cx);
+            app.update_grammar_hover(card_center, cx);
+            // Background grammar refresh while hovering MUST NOT wipe the open card!
+            app.run_grammar_check_now(false, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.find("jinrai-grammar-hover-popover").visible(),
+            "Hover card must stay open when pointer crosses bridge into card and across grammar refresh"
+        );
+
+        // Clicking fix #0 replaces `definately` -> `definitely` in-place and dismisses card!
+        window.click("hover-spell-fix-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-grammar-hover-popover").is_none());
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "This is definitely working well."
+        );
+
+        // 2. Grammar issue hover card: opens, survives refresh & card hover, applies fix on click!
+        app_entity.update(cx, |app, cx| {
+            let txt = "This is an test sentence.".to_string();
+            let end = txt.len();
+            app.set_prompt_text_at(txt, end, true, window, cx);
+            app.run_grammar_check_now(false, cx);
+        });
+        window.render_frame(cx);
+
+        let issue_range = app_entity
+            .read(cx)
+            .prompt
+            .grammar_issues
+            .first()
+            .expect("expected grammar issue on 'an test'")
+            .byte_range
+            .clone();
+        let g_bounds = app_entity
+            .read(cx)
+            .prompt
+            .input
+            .read(cx)
+            .range_to_bounds(&issue_range)
+            .expect("bounds for grammar issue");
+        let g_center = point(
+            g_bounds.origin.x + g_bounds.size.width / 2.0,
+            g_bounds.origin.y + g_bounds.size.height / 2.0,
+        );
+        app_entity.update(cx, |app, cx| {
+            app.update_grammar_hover(g_center, cx);
+            app.run_grammar_check_now(false, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-grammar-hover-popover").visible());
+        assert!(window.find("hover-fix-btn-0").visible());
+        assert!(window.find("hover-mute-rule-btn").visible());
+
+        window.click("hover-fix-btn-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-grammar-hover-popover").is_none());
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "This is a test sentence."
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 

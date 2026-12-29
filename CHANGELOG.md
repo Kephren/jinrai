@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.2.264] — 2026-12-28
+
+### Highlights
+- **IDE-Style Typed Slash Command Help, Semantic Autocomplete & Safe AI Actions:** Typing any slash command in the main Prompt, floating `Alt+I` AI / Prompt Popover, or Zen Companion opens a live signature strip highlighting the active parameter slot, checking off already-set options, and resolving live workspace files, Dataspace paths, active CSV/Excel columns & sheets, and ComfyUI workflows with full-word semantic badges (`[document]`, `[section]`, `[paragraph]`, `[sentence]`, `[word]`, `[column]`, `[row]`, `[cell]`, `[option]`, `[command]`) synced zero-drift into `F1 → Guides` and `/guide`. Assistants can emit Rust-validated ```` ```jinrai-action ```` blocks (auto-executing safe read-only view commands while surfacing file-writing `/export` or `/board` actions as 1-click confirmation buttons).
+- **Dataspace v2 (Paragraph/Sentence/Word Prose Depth, Full-Word Axes & Range Slicing):** Drill deeper inside Markdown and plain-text documents (`section[slug]` → `paragraph[N]` → `sentence[N]` → `word[N]`) with `Alt+↓`/`Alt+↑`/`Alt+←`/`Alt+→`, per-level `paragraph[N] ▾` / `sentence[N] ▾` / `word[N] ▾` breadcrumb pickers (`Alt+/`), full-word **`column[...]`**, **`paragraph[...]`**, **`sentence[...]`**, and **`word[...]`** autocomplete, and surgical range `/yank` + splice-back across `paragraph[1..3]`, `row[2..5]`, and `column[1..3]`.
+- **Global Search Scope Filter Tabs & Exact-Title Ranking (`Ctrl+Shift+F`):** Filter instantly across **`All` | `Guides` | `Workspace` | `Sessions` | `Meta`** tabs with live per-scope match counts, `Tab` / `Shift+Tab` keyboard tab cycling, and boosted ranking for exact filenames, headings, and session names.
+
+### Added
+- **Typed Command IDE & Rust-Validated LLM Actions:**
+  - Unified `COMMAND_SCHEMAS` covering all 35 slash commands powering a live signature bar with active-slot highlighting, clickable quick-completion chips, and live-resolved typed `Ctrl+Space` / Dataspace (`file::node`) completions across the main Prompt, the floating `Alt+I` AI / Prompt Popover, and the Zen AI Companion.
+  - Rust-validated ```` ```jinrai-action ```` block extractor that runs strictly non-destructive commands (`/chart`, `/filter`, `/deck`, `/go`, `/pin`, `/preflight`, `/radar`, `/spark`) automatically, surfaces file-writing actions (`/export`, `/board`) in a 1-click confirmation strip, and blocks all unsafe/invalid commands.
+  - Generated `F1 → Guides`, `/guide`, and `Ctrl+Shift+F` command entries now include live typed signatures and parameter hints directly from the schema.
+- **Dataspace v2 Prose Depth, Full-Word Axes & Range Slicing:**
+  - Full-word axes across breadcrumbs, autocomplete, parser, and `/go`/`/yank`: **`paragraph[N]`**, **`sentence[N]`**, **`word[N]`**, and **`column[...]`**.
+  - Drill all the way through Markdown and plain-text documents (`section` → `paragraph` → `sentence` → `word`, respecting abbreviations, decimals, and fenced code blocks) with per-level breadcrumb dropdowns and surgical splice-back into `.jinrai-backups/`.
+  - Multi-paragraph (`paragraph[1..3]`), multi-word (`word[1..4]`), multi-row (`row[2..5]`), and multi-column (`column[1..3]` / `column[B..D]`) range slicing for `/go`, `/yank`, and surgical edits.
+- **Global Search Scope Tabs (`Ctrl+Shift+F`):**
+  - Added clickable & `Tab`/`Shift+Tab`-navigable **`All`**, **`Guides`**, **`Workspace`**, **`Sessions`**, and **`Meta`** scope filter tabs with live match counts and exact filename/stem/heading/session-name ranking boosts.
+
+### Fixed
+- **Persistent, Interactive Spelling & Grammar Hover Cards:** Hovering over any spelling typo or grammar/style underline now opens a persistent card that stays open as you move your pointer up across the gap and onto the card (with a forgiving grace delay and survival across background grammar refreshes), and provides 1-click **Apply Fix**, **+ Project Dict**, **+ Global Dict**, **Ignore**, **Lexicon**, and **Mute Rule** buttons directly inside the popover.
+
 ## [1.1.263] — 2026-12-28
 
 ### Fixed

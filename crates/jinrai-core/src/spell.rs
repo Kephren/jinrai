@@ -1530,7 +1530,7 @@ mod tests {
             .collect();
         assert_eq!(xml_bad, vec!["speling"]);
 
-        let md = "Check `xzyinline` and @budget.xlsx::Sheet.col[xzycol] and =VLOOKUP(A1,B2:C9,2,FALSE) plus speling.\n```rust\nlet xzycode = 1;\n```\n";
+        let md = "Check `xzyinline` and @budget.xlsx::Sheet.column[xzycol] and =VLOOKUP(A1,B2:C9,2,FALSE) plus speling.\n```rust\nlet xzycode = 1;\n```\n";
         let md_bad: Vec<&str> = checker
             .check_text_for_file(md, Some("notes.md"))
             .into_iter()

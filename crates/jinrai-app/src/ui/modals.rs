@@ -963,7 +963,7 @@ impl JinraiApp {
                 .filter(|l| !l.is_empty())
                 .collect::<Vec<_>>()
                 .join(" ↵ ");
-            let tag = format!("[{}]", item.source.tag());
+            let tag = format!("[{}]", item.badge());
 
             rows = rows.child(
                 div()
@@ -6452,6 +6452,13 @@ impl JinraiApp {
 
     /// Floating Inline AI Command Drawer (`Ctrl+I`) — works over both Zen Mode and Normal Mode.
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ai_drawer_syntax_el = if self.ai_drawer.active_signature_help.is_some()
+            || (self.ai_drawer.completion_open && !self.ai_drawer.completion_items.is_empty())
+        {
+            Some(self.render_ai_drawer_syntax_and_completions("ai-drawer", cx))
+        } else {
+            None
+        };
         let theme = cx.theme();
         let has_reply = !self.ai_drawer.reply_raw.trim().is_empty();
         let resolved_target = self.resolve_ai_drawer_target(cx);
@@ -6643,12 +6650,39 @@ impl JinraiApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.ai_drawer.input)
-                                        .id("ai-drawer-input")
-                                        .aria_label("AI Drawer instruction")
-                                        .text_base(),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .capture_key_down(cx.listener(
+                                        |this, ev: &KeyDownEvent, window, cx| {
+                                            let ks = &ev.keystroke;
+                                            let is_completion_chord = (ks.modifiers.control
+                                                && !ks.modifiers.alt
+                                                && !ks.modifiers.platform
+                                                && !ks.modifiers.shift
+                                                && (ks.key == "space" || ks.key == " "))
+                                                || (cfg!(target_os = "macos")
+                                                    && !ks.modifiers.control
+                                                    && ((ks.modifiers.platform
+                                                        && ks.modifiers.shift
+                                                        && !ks.modifiers.alt
+                                                        && (ks.key == "space" || ks.key == " "))
+                                                        || (ks.modifiers.alt
+                                                            && !ks.modifiers.platform
+                                                            && !ks.modifiers.shift
+                                                            && ks.key == "escape")));
+                                            if is_completion_chord {
+                                                this.open_ai_drawer_completions(window, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    ))
+                                    .child(
+                                        Input::new(&self.ai_drawer.input)
+                                            .id("ai-drawer-input")
+                                            .aria_label("AI Drawer instruction")
+                                            .text_base(),
+                                    ),
                             )
                             .child(if self.ai_drawer.busy {
                                 Button::new("ai-drawer-stop")
@@ -6672,6 +6706,7 @@ impl JinraiApp {
                                     }))
                             }),
                     )
+                    .children(ai_drawer_syntax_el)
                     .when(!slash_matches.is_empty(), |el| {
                         let mut list = div()
                             .id("ai-drawer-slash-menu")
@@ -6712,12 +6747,16 @@ impl JinraiApp {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, window, cx| {
+                                            let end_pos = cmd_fill.len();
                                             this.ai_drawer.input.update(cx, |inp, cx| {
                                                 inp.set_value(cmd_fill.clone(), window, cx);
+                                                inp.set_selections(
+                                                    vec![(end_pos..end_pos, false)],
+                                                    cx,
+                                                );
                                                 inp.focus(window, cx);
                                             });
-                                            this.ai_drawer.slash_matches.clear();
-                                            cx.notify();
+                                            this.on_ai_drawer_changed(cx);
                                         }),
                                     )
                                     .child(

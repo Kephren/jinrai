@@ -1975,21 +1975,21 @@ fn xlsx_rendering_breadcrumbs_and_edit_yank_regression(cx: &mut TestAppContext) 
             app.set_prompt_text_at(String::new(), 0, false, window, cx);
         });
 
-        // Click column header Cost -> breadcrumb must reflect col[cost] AND clicking the leaf
-        // chip inserts the FULL leaf address (`...col[cost]`), never truncated to its parent!
+        // Click column header Cost -> breadcrumb must reflect column[cost] AND clicking the leaf
+        // chip inserts the FULL leaf address (`...column[cost]`), never truncated to its parent!
         window.click("table-col-hdr-1", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-doc-subfocus-chip").visible());
         assert_eq!(
             app_entity.read(cx).doc_breadcrumb_address().0,
-            r#"budget.xlsx::["Q1 2026 Budget"].col[cost]"#
+            r#"budget.xlsx::["Q1 2026 Budget"].column[cost]"#
         );
         window.click("jinrai-doc-subfocus-chip", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            r#"budget.xlsx::["Q1 2026 Budget"].col[cost]"#,
-            "Clicking col[cost] leaf chip must insert the exact column leaf address into Prompt"
+            r#"budget.xlsx::["Q1 2026 Budget"].column[cost]"#,
+            "Clicking column[cost] leaf chip must insert the exact column leaf address into Prompt"
         );
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at(String::new(), 0, false, window, cx);

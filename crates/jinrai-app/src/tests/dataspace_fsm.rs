@@ -807,18 +807,18 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         assert_eq!(app_entity.read(cx).doc.active_table_selected_row, None);
         assert!(window.try_find("jinrai-doc-subfocus-chip").is_none());
 
-        // Column header click -> Alt+Right steps columns cleanly (col[item] -> col[revenue])!
+        // Column header click -> Alt+Right steps columns cleanly (column[item] -> column[revenue])!
         window.click("table-col-hdr-0", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
-            Some("col[item]")
+            Some("column[item]")
         );
         window.press(nav_right, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
-            Some("col[revenue]")
+            Some("column[revenue]")
         );
         assert_eq!(app_entity.read(cx).doc.active_table_selected_row, None);
 
@@ -1056,23 +1056,23 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         {
             let items = &app_entity.read(cx).overlays.picker_all_items;
             assert!(
-                items.iter().any(|s| s.starts_with("col[item]")),
+                items.iter().any(|s| s.starts_with("column[item]")),
                 "Depth-2 TableAxis picker must include columns as peers: {items:?}"
             );
             assert!(
-                items.iter().any(|s| s.starts_with("col[revenue]")),
-                "Depth-2 TableAxis picker must include col[revenue]: {items:?}"
+                items.iter().any(|s| s.starts_with("column[revenue]")),
+                "Depth-2 TableAxis picker must include column[revenue]: {items:?}"
             );
             assert!(
                 items.iter().any(|s| s.starts_with("row[1]")),
                 "Depth-2 TableAxis picker must include rows as peers: {items:?}"
             );
         }
-        // Pick `col[revenue]` from the unified Depth-2 picker while at Depth 3 ->
-        // flips cleanly to Column-anchored Depth 3 (`Q1 ▾ . col[revenue] ▾ . [cell[B2] | ▾]`)!
+        // Pick `column[revenue]` from the unified Depth-2 picker while at Depth 3 ->
+        // flips cleanly to Column-anchored Depth 3 (`Q1 ▾ . column[revenue] ▾ . [cell[B2] | ▾]`)!
         app_entity.update(cx, |app, cx| {
             app.overlays.picker_search_input.update(cx, |inp, cx| {
-                inp.set_value("col[revenue]", window, cx);
+                inp.set_value("column[revenue]", window, cx);
             });
             app.recompute_picker_matches(cx);
         });
@@ -1119,7 +1119,7 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         window.press("escape", cx);
         window.render_frame(cx);
 
-        // Alt+Up from Column-anchored Cell drops Cell and keeps `col[revenue]` at Depth 2!
+        // Alt+Up from Column-anchored Cell drops Cell and keeps `column[revenue]` at Depth 2!
         window.press(nav_up, cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 2);
@@ -1128,7 +1128,7 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         assert!(window.find("table-col-select").visible());
         assert_eq!(
             app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
-            Some("col[revenue]")
+            Some("column[revenue]")
         );
         // Alt+Up 2x more drops Col -> Sheet -> File cleanly!
         window.press(nav_up, cx);
@@ -1140,42 +1140,42 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         assert!(window.try_find("table-sheet-select").is_none());
         assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
 
-        // 5. 1-based numeric indexing works (`/yank budget.xlsx::Q1.col[2]` -> Revenue column),
-        //    while `col[0]` gives a clear 1-based hint and never pollutes history autocomplete!
+        // 5. 1-based numeric indexing works (`/yank budget.xlsx::Q1.column[2]` -> Revenue column),
+        //    while `column[0]` gives a clear 1-based hint and never pollutes history autocomplete!
         app_entity.update(cx, |app, cx| {
-            let cmd = "/yank budget.xlsx::Q1.col[0]".to_string();
+            let cmd = "/yank budget.xlsx::Q1.column[0]".to_string();
             app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
             app.send_prompt(window, cx);
         });
         window.render_frame(cx);
         assert!(
             app_entity.read(cx).workspace.editing_file.is_none(),
-            "col[0] must be rejected cleanly"
+            "column[0] must be rejected cleanly"
         );
         assert!(
             app_entity
                 .read(cx)
                 .status_text
                 .contains("1-based"),
-            "col[0] must explain 1-based column indexing, got: {}",
+            "column[0] must explain 1-based column indexing, got: {}",
             app_entity.read(cx).status_text
         );
-        // Typing `/yank budget.xlsx::Q1.col[` must NOT ghost-suggest the failed `col[0]` from history!
+        // Typing `/yank budget.xlsx::Q1.column[` must NOT ghost-suggest the failed `column[0]` from history!
         app_entity.update(cx, |app, cx| {
-            let partial = "/yank budget.xlsx::Q1.col[".to_string();
+            let partial = "/yank budget.xlsx::Q1.column[".to_string();
             app.set_prompt_text_at(partial.clone(), partial.len(), true, window, cx);
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
         if let Some(g) = app_entity.read(cx).prompt.ghost_suggestion.as_ref() {
             assert!(
-                !g.full_text.contains("col[0]"),
-                "history autocomplete must not recycle invalid col[0]: {g:?}"
+                !g.full_text.contains("column[0]"),
+                "history autocomplete must not recycle invalid column[0]: {g:?}"
             );
         }
-        // `/yank budget.xlsx::Q1.col[2]` yanks column 2 (Revenue) cleanly!
+        // `/yank budget.xlsx::Q1.column[2]` yanks column 2 (Revenue) cleanly!
         app_entity.update(cx, |app, cx| {
-            let cmd = "/yank budget.xlsx::Q1.col[2]".to_string();
+            let cmd = "/yank budget.xlsx::Q1.column[2]".to_string();
             app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
             app.send_prompt(window, cx);
         });
@@ -1200,7 +1200,7 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
                     .read(cx)
                     .value()
                     .contains("200"),
-            "col[2] must yank Revenue values (100, 200)"
+            "column[2] must yank Revenue values (100, 200)"
         );
 
         // 6. Keyboard-First Navigation: Alt+/ opens the active breadcrumb dropdown at every depth,
@@ -1379,7 +1379,7 @@ fn linkify_workspace_doc_refs_preserves_code_links_and_urls() {
     ];
 
     let sample = concat!(
-        "See assumptions.yaml and `budget.xlsx::Q1.col[revenue]` or `@chapters/01.md`.\n",
+        "See assumptions.yaml and `budget.xlsx::Q1.column[revenue]` or `@chapters/01.md`.\n",
         "Compare [A] with assumptions.yaml and [site](https://example.com/assumptions.yaml).\n",
         "External https://example.com/budget.xlsx and unknown.yaml stay plain.\n",
         "```yaml\n",
@@ -1392,10 +1392,10 @@ fn linkify_workspace_doc_refs_preserves_code_links_and_urls() {
         out.contains("[`assumptions.yaml`](jinrai://open-doc/assumptions.yaml)"),
         "bare workspace filename should be linkified: {out}"
     );
-    let expected_enc = jinrai_core::encode_guide_uri_component("budget.xlsx::Q1.col[revenue]");
+    let expected_enc = jinrai_core::encode_guide_uri_component("budget.xlsx::Q1.column[revenue]");
     assert!(
         out.contains(&format!(
-            "[`budget.xlsx::Q1.col[revenue]`](jinrai://open-doc/{expected_enc})"
+            "[`budget.xlsx::Q1.column[revenue]`](jinrai://open-doc/{expected_enc})"
         )),
         "backticked canonical address should be linkified: {out}"
     );
@@ -1489,9 +1489,9 @@ fn option4_discussed_doc_momentum_and_results_links(cx: &mut TestAppContext) {
         });
         window.render_frame(cx);
 
-        // 1. Empty/closed Doc panel auto-opens on first prompt mentioning `budget.xlsx::Q1.col[revenue]`!
+        // 1. Empty/closed Doc panel auto-opens on first prompt mentioning `budget.xlsx::Q1.column[revenue]`!
         app_entity.update(cx, |app, cx| {
-            let p = "Explain the trend in budget.xlsx::Q1.col[revenue]".to_string();
+            let p = "Explain the trend in budget.xlsx::Q1.column[revenue]".to_string();
             app.set_prompt_text_at(p.clone(), p.len(), true, window, cx);
         });
         window.press(send_key, cx);
@@ -1659,7 +1659,7 @@ fn option4_discussed_doc_momentum_and_results_links(cx: &mut TestAppContext) {
         // 6. Safety guard: active editing MUST block auto-switching!
         app_entity.update(cx, |app, cx| {
             app.workspace.editing_file = Some("assumptions.yaml".into());
-            let p = "Check budget.xlsx::Q1.col[revenue]".to_string();
+            let p = "Check budget.xlsx::Q1.column[revenue]".to_string();
             app.set_prompt_text_at(p.clone(), p.len(), true, window, cx);
             app.send_prompt_from_text(p, false, window, cx);
             app.stop_generation(cx);
@@ -1678,7 +1678,7 @@ fn option4_discussed_doc_momentum_and_results_links(cx: &mut TestAppContext) {
         // 7. Clicking a `jinrai://open-doc/...` link in Results opens & jumps straight to target!
         let url = format!(
             "jinrai://open-doc/{}",
-            jinrai_core::encode_guide_uri_component("budget.xlsx::Q1.col[revenue]")
+            jinrai_core::encode_guide_uri_component("budget.xlsx::Q1.column[revenue]")
         );
         app_entity.update(cx, |app, cx| {
             app.handle_markdown_link_click_with_event(&url, 1, false, None, window, cx);
@@ -1692,6 +1692,535 @@ fn option4_discussed_doc_momentum_and_results_links(cx: &mut TestAppContext) {
         assert_eq!(
             app_entity.read(cx).workspace.discussed_doc_return.as_deref(),
             Some("assumptions.yaml")
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_2_global_search_scope_tabs_tab_cycling_and_exact_title_ranking(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-test-p12-gsearch-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("budget.md"),
+        "# Budget\n\nAnnual overview notes.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("notes.md"),
+        "# General Notes\n\nMentioning budget once in passing inside notes.\n",
+    )
+    .unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1400.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            let _ = app.store.sync_workspace_index(&ws_dir);
+            app.open_global_search(window, cx);
+            app.results.global_search_input.update(cx, |inp, cx| {
+                inp.set_value("budget", window, cx);
+            });
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+
+        // Scope tab strip visible and exact filename `budget.md` ranks above `notes.md`
+        assert!(window.find("gsearch-scope-tabs").visible());
+        assert!(window.find("gsearch-scope-workspace").visible());
+        assert_eq!(
+            app_entity.read(cx).results.global_search_scope,
+            GlobalSearchScope::All
+        );
+        let ws_hits = &app_entity.read(cx).results.global_search_ws_hits;
+        assert!(
+            ws_hits.len() >= 2 && ws_hits[0].rel_path == "budget.md",
+            "Exact filename match `budget.md` should rank #1, got: {ws_hits:?}"
+        );
+
+        // Real Tab key cycles scope tabs (All -> Guides -> Workspace) without leaking into Prompt
+        let prompt_before = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).results.global_search_scope,
+            GlobalSearchScope::Guides
+        );
+        assert!(app_entity.read(cx).results.global_search_ws_hits.is_empty());
+
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).results.global_search_scope,
+            GlobalSearchScope::Workspace
+        );
+        assert!(!app_entity.read(cx).results.global_search_ws_hits.is_empty());
+        assert!(app_entity.read(cx).results.global_search_guide_hits.is_empty());
+
+        // Real Shift+Tab steps backward cleanly (Workspace -> Guides)
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).results.global_search_scope,
+            GlobalSearchScope::Guides
+        );
+
+        // Negative invariant: Tab inside Global Search never mutated Prompt text
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+            prompt_before
+        );
+
+        // Clicking `All` scope chip restores all scopes
+        window.click("gsearch-scope-all", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).results.global_search_scope,
+            GlobalSearchScope::All
+        );
+        assert!(!app_entity.read(cx).results.global_search_ws_hits.is_empty());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_2_typed_command_signature_strip_live_completions_and_validated_llm_actions(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-test-p12-cmdide-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("sales.csv"),
+        "Region,Revenue,Cost\nUS,1200,400\nEU,900,300\n",
+    )
+    .unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1400.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.open_workspace_doc("sales.csv", Some(window), cx);
+            // 1. Typing `/export ` surfaces live Signature Help Strip (`jinrai-cmd-sig-bar`)
+            app.set_prompt_text_at("/export ".into(), 8, true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-cmd-sig-bar").visible());
+        assert!(window.find("cmd-sig-chip-0").visible());
+        {
+            let sig = app_entity
+                .read(cx)
+                .prompt
+                .active_signature_help
+                .as_ref()
+                .expect("signature help active for /export");
+            assert_eq!(sig.cmd, "/export");
+            assert!(sig.completions.iter().any(|c| c.label == "pdf"));
+            assert!(sig.completions.iter().any(|c| c.label == "docx"));
+        }
+
+        // 2. Clicking a signature quick-chip inserts `docx ` cleanly into Prompt
+        window.click("cmd-sig-chip-0", cx);
+        window.render_frame(cx);
+        let after_chip = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        assert!(
+            after_chip.starts_with("/export docx"),
+            "Expected quick chip to insert `/export docx`, got: {after_chip:?}"
+        );
+
+        // 3. `/chart bar ` resolves live CSV columns (`region`, `revenue`, `cost`) in `Ctrl+Space`!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/chart bar ".into(), 11, true, window, cx);
+            app.on_prompt_changed(cx);
+            app.open_floating_completions(window, cx);
+        });
+        window.render_frame(cx);
+        let labels: Vec<String> = app_entity
+            .read(cx)
+            .prompt
+            .predictive_items
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert!(
+            labels.iter().any(|l| l.eq_ignore_ascii_case("region"))
+                && labels.iter().any(|l| l.eq_ignore_ascii_case("revenue")),
+            "Expected live CSV columns in /chart completions, got: {labels:?}"
+        );
+
+        // 4. Rust-validated LLM `jinrai-action` block:
+        //    - `/filter region=US` auto-executes safely
+        //    - `/export html` queues in `jinrai-llm-actions-bar` (never silently writes files!)
+        //    - `/comfy hack` is strictly rejected
+        let llm_reply =
+            "Here you go:\n```jinrai-action\n/filter region=US\n/export html\n/comfy hack\n```\n";
+        app_entity.update(cx, |app, cx| {
+            app.apply_validated_llm_actions_from_reply(llm_reply, Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.table_filter_query, "region=US");
+        assert!(window.find("jinrai-llm-actions-bar").visible());
+        assert_eq!(app_entity.read(cx).results.pending_llm_actions.len(), 1);
+        assert_eq!(
+            app_entity.read(cx).results.pending_llm_actions[0].command_line,
+            "/export html"
+        );
+        // Dismiss button clears pending action bar cleanly
+        window.click("llm-actions-dismiss-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results.pending_llm_actions.is_empty());
+
+        // 5. Full parity in the floating `Alt+I` AI / Prompt Popover (`ai_drawer`):
+        //    Typed command signature help, clickable quick chips, live Ctrl+Space CSV column
+        //    completions, and auto-triggered `file::` Dataspace completions + Esc isolation!
+        app_entity.update(cx, |app, cx| {
+            app.ai_drawer.open = true;
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value("/export ", window, cx);
+                inp.set_selections(vec![(8..8, false)], cx);
+                inp.focus(window, cx);
+            });
+            app.on_ai_drawer_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("ai-drawer-cmd-sig-bar").visible());
+        assert!(window.find("ai-drawer-sig-chip-0").visible());
+        window.click("ai-drawer-sig-chip-0", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .ai_drawer
+                .input
+                .read(cx)
+                .value()
+                .starts_with("/export docx"),
+            "Clicking quick chip in AI Drawer must insert `/export docx`"
+        );
+
+        // Live Dataspace `sales.csv::` completions auto-open inside AI Drawer with full-word `column[...]`
+        app_entity.update(cx, |app, cx| {
+            let v = "Summarize sales.csv::";
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value(v, window, cx);
+                inp.set_selections(vec![(v.len()..v.len(), false)], cx);
+                inp.focus(window, cx);
+            });
+            app.on_ai_drawer_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("ai-drawer-completions-menu").visible());
+        {
+            let labels: Vec<String> = app_entity
+                .read(cx)
+                .ai_drawer
+                .completion_items
+                .iter()
+                .map(|i| i.label.clone())
+                .collect();
+            assert!(
+                labels.iter().any(|l| l.contains("column[revenue]") || l.contains("row[1]")),
+                "AI Drawer `file::` completions must expose full-word Dataspace paths: {labels:?}"
+            );
+        }
+        // First Esc dismisses the completion list WITHOUT closing the AI Drawer!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).ai_drawer.open,
+            "First Esc in AI Drawer must close completions only, keeping AI Drawer open"
+        );
+        assert!(!app_entity.read(cx).ai_drawer.completion_open);
+
+        // Ctrl+Space inside `/chart bar ` in AI Drawer surfaces live CSV columns & Enter accepts cleanly!
+        app_entity.update(cx, |app, cx| {
+            let v = "/chart bar ";
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value(v, window, cx);
+                inp.set_selections(vec![(v.len()..v.len(), false)], cx);
+                inp.focus(window, cx);
+            });
+            app.on_ai_drawer_changed(cx);
+            app.open_ai_drawer_completions(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("ai-drawer-completions-menu").visible());
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).ai_drawer.open,
+            "Enter with AI Drawer completions open must accept the completion, not prematurely close/submit"
+        );
+        let drawer_after_enter = app_entity.read(cx).ai_drawer.input.read(cx).value().to_string();
+        assert!(
+            drawer_after_enter.starts_with("/chart bar ") && drawer_after_enter.len() > "/chart bar ".len(),
+            "Enter must insert selected CSV column into AI Drawer input, got: {drawer_after_enter:?}"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_2_dataspace_v2_para_sent_navigation_breadcrumbs_and_range_yank_splice(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-test-p12-dataspace-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let story_path = ws_dir.join("story.md");
+    std::fs::write(
+        &story_path,
+        "# Opening\n\nFirst sentence here. Second sentence follows!\n\nSecond paragraph stands alone.\n\n# Ending\n\nClosing line.\n",
+    )
+    .unwrap();
+    let csv_path = ws_dir.join("budget.csv");
+    std::fs::write(
+        &csv_path,
+        "Item,Q1,Q2\nAlpha,10,20\nBeta,30,40\nGamma,50,60\n",
+    )
+    .unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1400.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.open_workspace_doc("story.md", Some(window), cx);
+            app.workspace.dataspace_depth = 0;
+            app.doc.active_md_section = None;
+            app.doc.active_md_para = None;
+            app.doc.active_md_sent = None;
+            app.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        });
+        window.render_frame(cx);
+
+        let down_key = if cfg!(target_os = "macos") { "cmd-alt-down" } else { "alt-down" };
+        let up_key = if cfg!(target_os = "macos") { "cmd-alt-up" } else { "alt-up" };
+        let right_key = if cfg!(target_os = "macos") { "cmd-alt-right" } else { "alt-right" };
+        let slash_key = if cfg!(target_os = "macos") { "cmd-alt-/" } else { "alt-/" };
+
+        // Depth 0 -> Alt+Down -> section[opening]
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening]")
+        );
+
+        // Alt+Down -> section[opening].paragraph[1]
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[1]")
+        );
+
+        // Alt+Down -> section[opening].paragraph[1].sentence[1]
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[1].sentence[1]")
+        );
+
+        // Alt+Right -> sentence[2]
+        window.press(right_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[1].sentence[2]")
+        );
+
+        // Alt+Down -> section[opening].paragraph[1].sentence[2].word[1], Alt+Right -> word[2]
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[1].sentence[2].word[1]")
+        );
+        window.press(right_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[1].sentence[2].word[2]")
+        );
+
+        // Alt+/ opens MarkdownWord breadcrumb picker cleanly!
+        window.press(slash_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::MarkdownWord)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Alt+Up ascends word -> sentence[2], then Alt+/ opens MarkdownSent
+        window.press(up_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[1].sentence[2]")
+        );
+        window.press(slash_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::MarkdownSent)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Alt+Up ascends sentence -> paragraph[1], then Alt+Right -> paragraph[2]
+        window.press(up_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[1]")
+        );
+        window.press(right_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("story.md::section[opening].paragraph[2]")
+        );
+
+        // `/yank story.md::section[opening].paragraph[1..2]` yanks both paragraphs & splices surgically!
+        app_entity.update(cx, |app, cx| {
+            let ok = app.navigate_to_dataspace_address(
+                "story.md::section[opening].paragraph[1..2]",
+                true,
+                Some(window),
+                cx,
+            );
+            assert!(ok);
+        });
+        window.render_frame(cx);
+        let yanked = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        assert!(
+            yanked.contains("First sentence here.")
+                && yanked.contains("Second paragraph stands alone.")
+                && !yanked.contains("Closing line."),
+            "para[1..2] yank must contain exact 2-paragraph slice, got: {yanked:?}"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(
+                "Rewritten opening paragraph.\n\nRewritten second paragraph.".into(),
+                57,
+                true,
+                window,
+                cx,
+            );
+            app.save_ws_file_from_prompt(true, false, window, cx);
+        });
+        window.render_frame(cx);
+        let on_disk = std::fs::read_to_string(&story_path).unwrap();
+        assert!(
+            on_disk.contains("# Opening\n\nRewritten opening paragraph.\n\nRewritten second paragraph.\n\n# Ending\n\nClosing line."),
+            "Surgical prose range splice must preserve surrounding headings & sections, got:\n{on_disk}"
+        );
+
+        // `/yank budget.csv::row[1..2]` yanks multi-row range cleanly!
+        app_entity.update(cx, |app, cx| {
+            let ok = app.navigate_to_dataspace_address(
+                "budget.csv::row[1..2]",
+                true,
+                Some(window),
+                cx,
+            );
+            assert!(ok);
+        });
+        window.render_frame(cx);
+        let csv_yanked = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        assert!(
+            csv_yanked.contains("Alpha\t10\t20")
+                && csv_yanked.contains("Beta\t30\t40")
+                && !csv_yanked.contains("Gamma"),
+            "row[1..2] yank must contain exact 2-row slice, got: {csv_yanked:?}"
         );
     })
     .unwrap();

@@ -2011,7 +2011,7 @@ impl JinraiApp {
                 && let Some(c) = self.doc.active_table_selected_col
                 && let Some(col) = sheet.columns.get(c)
             {
-                return Some(format!("col[{}]", col.key));
+                return Some(format!("column[{}]", col.key));
             }
             return None;
         }
@@ -2434,16 +2434,16 @@ impl JinraiApp {
                         let col_lbl = sheet
                             .columns
                             .get(c)
-                            .map(|col| format!("col[{}]", col.key))
-                            .unwrap_or_else(|| format!("col[{}]", excel_col_letter(c)));
+                            .map(|col| format!("column[{}]", col.key))
+                            .unwrap_or_else(|| format!("column[{}]", excel_col_letter(c)));
                         trail.push(
                             self.render_breadcrumb_picker_crumb(
                                 PickerKind::TableAxis,
                                 "table-col-select",
                                 SharedString::from(col_lbl),
-                                "Col / Row…",
+                                "Column / Row…",
                                 SharedString::from(sc_hint(PickerKind::TableAxis.tooltip())),
-                                150.0,
+                                170.0,
                                 false,
                                 cx,
                             )
@@ -2500,7 +2500,7 @@ impl JinraiApp {
                     trail.push(make_sep(col_sep).into_any_element());
                     trail.push(
                         self.render_breadcrumb_active_leaf_crumb(
-                            format!("col[{}]", col.key),
+                            format!("column[{}]", col.key),
                             tip_chip.clone(),
                             PickerKind::TableAxis,
                             "table-col-select",
@@ -2755,70 +2755,169 @@ impl JinraiApp {
                     .into_any_element(),
                 );
             }
-            // 7. Markdown (.md): file ▾ :: H1 ▾ . H2 ▾ . [section[slug] | ▾] [›]
-            else if !self.doc.active_md_sections.is_empty() {
+            // 7. Markdown / Plain Prose (.md / .txt): file ▾ :: H1 ▾ . H2 ▾ . para[N] ▾ . sent[N] ▾
+            else if self.is_plain_prose_doc() {
                 let chain = self.md_ancestor_chain();
-                if chain.is_empty() {
-                    let lbl = SharedString::from(format!(
-                        "All sections ({})",
-                        self.doc.active_md_sections.len()
-                    ));
-                    trail.push(make_sep("::").into_any_element());
+                let has_prose_tail = self.doc.active_md_para.is_some()
+                    || self.doc.active_md_sent.is_some()
+                    || self.doc.active_md_word.is_some();
+                if !self.doc.active_md_sections.is_empty() {
+                    if chain.is_empty() && !has_prose_tail {
+                        let lbl = SharedString::from(format!(
+                            "All sections ({})",
+                            self.doc.active_md_sections.len()
+                        ));
+                        trail.push(make_sep("::").into_any_element());
+                        trail.push(
+                            self.render_breadcrumb_picker_crumb(
+                                PickerKind::MarkdownLevel(0),
+                                "md-section-select",
+                                lbl,
+                                "Sections…",
+                                SharedString::from(sc_hint(PickerKind::MarkdownLevel(0).tooltip())),
+                                crumb_max_w,
+                                true,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    } else {
+                        let last_lvl = chain.len().saturating_sub(1);
+                        for (lvl, &sec_idx) in chain.iter().enumerate() {
+                            let Some(sec) = self.doc.active_md_sections.get(sec_idx) else {
+                                continue;
+                            };
+                            trail.push(make_sep(if lvl == 0 { "::" } else { "." }).into_any_element());
+                            let kind = PickerKind::MarkdownLevel(lvl);
+                            let lvl_tip = SharedString::from(sc_hint(format!(
+                                "{} — {}",
+                                sec.title,
+                                kind.tooltip()
+                            )));
+                            if lvl < last_lvl || has_prose_tail {
+                                trail.push(
+                                    self.render_breadcrumb_picker_crumb(
+                                        kind,
+                                        format!("md-crumb-{lvl}"),
+                                        SharedString::from(sec.title.clone()),
+                                        "",
+                                        lvl_tip,
+                                        crumb_max_w,
+                                        false,
+                                        cx,
+                                    )
+                                    .into_any_element(),
+                                );
+                            } else {
+                                let slug_lbl = format!("section[{}]", sec.slug.trim_start_matches('#'));
+                                trail.push(
+                                    self.render_breadcrumb_active_leaf_crumb(
+                                        slug_lbl,
+                                        tip_chip.clone(),
+                                        kind,
+                                        "md-section-select",
+                                        lvl_tip,
+                                        cx,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(p_idx) = self.doc.active_md_para {
+                    let sep = if chain.is_empty() { "::" } else { "." };
+                    trail.push(make_sep(sep).into_any_element());
+                    let para_lbl = format!("paragraph[{p_idx}]");
+                    let para_tip = SharedString::from(sc_hint(PickerKind::MarkdownPara.tooltip()));
+                    if self.doc.active_md_sent.is_some() || self.doc.active_md_word.is_some() {
+                        trail.push(
+                            self.render_breadcrumb_picker_crumb(
+                                PickerKind::MarkdownPara,
+                                "md-para-select",
+                                SharedString::from(para_lbl),
+                                "",
+                                para_tip,
+                                crumb_max_w,
+                                false,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    } else {
+                        trail.push(
+                            self.render_breadcrumb_active_leaf_crumb(
+                                para_lbl,
+                                tip_chip.clone(),
+                                PickerKind::MarkdownPara,
+                                "md-para-select",
+                                para_tip,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                }
+                if let Some(s_idx) = self.doc.active_md_sent {
+                    let sep = if chain.is_empty() && self.doc.active_md_para.is_none() {
+                        "::"
+                    } else {
+                        "."
+                    };
+                    trail.push(make_sep(sep).into_any_element());
+                    let sent_lbl = format!("sentence[{s_idx}]");
+                    let sent_tip = SharedString::from(sc_hint(PickerKind::MarkdownSent.tooltip()));
+                    if self.doc.active_md_word.is_some() {
+                        trail.push(
+                            self.render_breadcrumb_picker_crumb(
+                                PickerKind::MarkdownSent,
+                                "md-sent-select",
+                                SharedString::from(sent_lbl),
+                                "",
+                                sent_tip,
+                                crumb_max_w,
+                                false,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    } else {
+                        trail.push(
+                            self.render_breadcrumb_active_leaf_crumb(
+                                sent_lbl,
+                                tip_chip.clone(),
+                                PickerKind::MarkdownSent,
+                                "md-sent-select",
+                                sent_tip,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                }
+                if let Some(w_idx) = self.doc.active_md_word {
+                    let sep = if chain.is_empty()
+                        && self.doc.active_md_para.is_none()
+                        && self.doc.active_md_sent.is_none()
+                    {
+                        "::"
+                    } else {
+                        "."
+                    };
+                    trail.push(make_sep(sep).into_any_element());
+                    let word_lbl = format!("word[{w_idx}]");
+                    let word_tip = SharedString::from(sc_hint(PickerKind::MarkdownWord.tooltip()));
                     trail.push(
-                        self.render_breadcrumb_picker_crumb(
-                            PickerKind::MarkdownLevel(0),
-                            "md-section-select",
-                            lbl,
-                            "Sections…",
-                            SharedString::from(sc_hint(PickerKind::MarkdownLevel(0).tooltip())),
-                            crumb_max_w,
-                            true,
+                        self.render_breadcrumb_active_leaf_crumb(
+                            word_lbl,
+                            tip_chip.clone(),
+                            PickerKind::MarkdownWord,
+                            "md-word-select",
+                            word_tip,
                             cx,
                         )
                         .into_any_element(),
                     );
-                } else {
-                    let last_lvl = chain.len() - 1;
-                    for (lvl, &sec_idx) in chain.iter().enumerate() {
-                        let Some(sec) = self.doc.active_md_sections.get(sec_idx) else {
-                            continue;
-                        };
-                        trail.push(make_sep(if lvl == 0 { "::" } else { "." }).into_any_element());
-                        let kind = PickerKind::MarkdownLevel(lvl);
-                        let lvl_tip = SharedString::from(sc_hint(format!(
-                            "{} — {}",
-                            sec.title,
-                            kind.tooltip()
-                        )));
-                        if lvl < last_lvl {
-                            trail.push(
-                                self.render_breadcrumb_picker_crumb(
-                                    kind,
-                                    format!("md-crumb-{lvl}"),
-                                    SharedString::from(sec.title.clone()),
-                                    "",
-                                    lvl_tip,
-                                    crumb_max_w,
-                                    false,
-                                    cx,
-                                )
-                                .into_any_element(),
-                            );
-                        } else {
-                            let slug_lbl = format!("section[{}]", sec.slug.trim_start_matches('#'));
-                            trail.push(
-                                self.render_breadcrumb_active_leaf_crumb(
-                                    slug_lbl,
-                                    tip_chip.clone(),
-                                    kind,
-                                    "md-section-select",
-                                    lvl_tip,
-                                    cx,
-                                )
-                                .into_any_element(),
-                            );
-                        }
-                    }
                 }
             }
         }

@@ -1872,7 +1872,7 @@ pub fn build_table_context_for_llm(
                     TableSnippetTarget::Column { col_idx: c, .. } => {
                         if let Some(col) = sh.columns.get(c) {
                             exact_target_lines.push(format!(
-                                "- `{}!col[{}]` (Excel col `{}`, header `{}`)",
+                                "- `{}!column[{}]` (Excel column `{}`, header `{}`)",
                                 sh.name, col.key, col.excel_col, col.header
                             ));
                         }
@@ -2805,9 +2805,9 @@ pub fn parse_table_snippet_target(
     let sheet = wb.sheets.get(sheet_idx)?;
 
     // Normalize nested `row 2/revenue` or `row_2.revenue` into space-separated tokens for step 3
-    // (skip `col <name>` so column headers containing `/` or `.` stay untouched!)
+    // (skip `col <name>` and range syntax `2..5` so column headers or `..` ranges stay untouched!)
     let normalized_nested = if !rest.contains(':')
-        && !rest.to_ascii_lowercase().starts_with("col ")
+        && !rest.contains("..")
         && !rest.to_ascii_lowercase().starts_with("column ")
     {
         if let Some((a, b)) = rest.split_once('/').or_else(|| rest.split_once('.')) {
@@ -2863,10 +2863,27 @@ pub fn parse_table_snippet_target(
         });
     }
 
-    // 3. Explicit row / row+col (`row 2`, `row 2 revenue`, `row 2/revenue`, `row 2 col B`, `r2`, `r2 revenue`, `row_2`, `L2`)
+    // 3. Explicit row / row-range / row+col (`row 2`, `row 2..5`, `row 2 revenue`, `r2`, `L2`)
     let tokens: Vec<&str> = rest_str.split_whitespace().collect();
     if !tokens.is_empty() {
         let first_low = tokens[0].to_ascii_lowercase();
+        // Phase 1.2: Multi-row range (`row 2..5` / `row[2..5]`) -> rectangular `Range` spanning all columns
+        if matches!(first_low.as_str(), "row" | "r")
+            && tokens.len() == 2
+            && tokens[1].contains("..")
+            && let Some((r1, r2)) = crate::dataspace::parse_one_based_range(tokens[1])
+        {
+            let excel_r1 = if sheet.has_header { r1 + 1 } else { r1 };
+            let excel_r2 = if sheet.has_header { r2 + 1 } else { r2 };
+            let last_col = sheet.columns.len().saturating_sub(1);
+            return Some(TableSnippetTarget::Range {
+                sheet_idx,
+                excel_r1,
+                c1: 0,
+                excel_r2,
+                c2: last_col,
+            });
+        }
         let row_num_and_tail: Option<(usize, &[&str])> = if matches!(first_low.as_str(), "row" | "r")
             && tokens.len() >= 2
         {
@@ -2893,7 +2910,7 @@ pub fn parse_table_snippet_target(
             if tail.is_empty() {
                 return Some(TableSnippetTarget::Row { sheet_idx, row_idx });
             }
-            let col_tokens = if matches!(tail[0].to_ascii_lowercase().as_str(), "col" | "column")
+            let col_tokens = if tail[0].eq_ignore_ascii_case("column")
                 && tail.len() >= 2
             {
                 &tail[1..]
@@ -2914,9 +2931,42 @@ pub fn parse_table_snippet_target(
         }
     }
 
-    // 4. Explicit column (`col B`, `col revenue`, `column monthly_revenue`)
-    if tokens.len() >= 2 && matches!(tokens[0].to_ascii_lowercase().as_str(), "col" | "column") {
+    // 4. Explicit column or column-range (`column B`, `column revenue`, `column 1..3`, `column B..D`)
+    if tokens.len() >= 2 && tokens[0].eq_ignore_ascii_case("column") {
         let col_spec = tokens[1..].join(" ");
+        if let Some((left_raw, right_raw)) = col_spec
+            .split_once("..=")
+            .or_else(|| col_spec.split_once(".."))
+        {
+            let resolve_col_endpoint = |tok: &str| -> Option<usize> {
+                let t = tok.trim();
+                if let Ok(n) = t.parse::<usize>()
+                    && n >= 1
+                {
+                    return Some(n - 1);
+                }
+                sheet
+                    .resolve_column_index(t)
+                    .or_else(|| parse_excel_col_letter(t))
+            };
+            if let (Some(c_a), Some(c_b)) = (
+                resolve_col_endpoint(left_raw),
+                resolve_col_endpoint(right_raw),
+            ) {
+                let last_excel_row = if sheet.has_header {
+                    sheet.rows.len() + 1
+                } else {
+                    sheet.rows.len().max(1)
+                };
+                return Some(TableSnippetTarget::Range {
+                    sheet_idx,
+                    excel_r1: 1,
+                    c1: c_a.min(c_b),
+                    excel_r2: last_excel_row,
+                    c2: c_a.max(c_b),
+                });
+            }
+        }
         if let Some(col_idx) = sheet
             .resolve_column_index(&col_spec)
             .or_else(|| parse_excel_col_letter(&col_spec))
@@ -4823,8 +4873,8 @@ mod tests {
         let (wb, _) = apply_table_snippet(&wb, &t_row, &edited_row).unwrap();
         assert_eq!(wb.sheets[0].rows[1][1].as_number(), Some(49000.0));
 
-        // 3. Column pluck & commit (`col revenue` -> `B1: Header` / `B2: val`)
-        let t_col = parse_table_snippet_target(&wb, 0, "col revenue").unwrap();
+        // 3. Column pluck & commit (`column revenue` -> `B1: Header` / `B2: val`)
+        let t_col = parse_table_snippet_target(&wb, 0, "column revenue").unwrap();
         let (_, raw_col) = extract_table_snippet(&wb, &t_col).unwrap();
         assert!(raw_col.contains("B1: Revenue"));
         assert!(raw_col.contains("B2: 42000"));
@@ -5168,5 +5218,50 @@ mod tests {
             "42000",
             "set_cell on B1 must rename header, never overwrite data row B2!"
         );
+    }
+
+    #[test]
+    fn dataspace_v2_parses_and_splices_row_and_column_ranges() {
+        let csv = "Item,Q1,Q2,Total\nAlpha,10,20,=B2+C2\nBeta,30,40,=B3+C3\nGamma,50,60,=B4+C4\n";
+        let wb = load_delimited_str("budget.csv", csv, TableFileKind::Csv, None).unwrap();
+
+        // Multi-row range: `row[1..2]` -> Excel rows 2..3 across all 4 columns (A2:D3)
+        let r_tgt = parse_table_snippet_target(&wb, 0, "budget.csv::row[1..2]").unwrap();
+        assert_eq!(
+            r_tgt,
+            TableSnippetTarget::Range {
+                sheet_idx: 0,
+                excel_r1: 2,
+                c1: 0,
+                excel_r2: 3,
+                c2: 3,
+            }
+        );
+        let (_, r_snip) = extract_table_snippet(&wb, &r_tgt).unwrap();
+        assert!(r_snip.contains("Alpha\t10\t20\t=B2+C2"));
+        assert!(r_snip.contains("Beta\t30\t40\t=B3+C3"));
+        assert!(!r_snip.contains("Gamma"));
+
+        // Edit row[1..2] and splice back without disturbing row 3 (Gamma)
+        let edited = "Alpha\t15\t25\t=B2+C2\nBeta\t35\t45\t=B3+C3";
+        let (wb2, _) = apply_table_snippet(&wb, &r_tgt, edited).unwrap();
+        assert_eq!(wb2.sheets[0].rows[0][1].display(), "15");
+        assert_eq!(wb2.sheets[0].rows[1][2].display(), "45");
+        assert_eq!(wb2.sheets[0].rows[2][0].display(), "Gamma");
+
+        // Multi-column range: `column[2..3]` (1-based Q1..Q2 -> B1:C4)
+        let c_tgt = parse_table_snippet_target(&wb, 0, "column[2..3]").unwrap();
+        assert_eq!(
+            c_tgt,
+            TableSnippetTarget::Range {
+                sheet_idx: 0,
+                excel_r1: 1,
+                c1: 1,
+                excel_r2: 4,
+                c2: 2,
+            }
+        );
+        let (_, c_snip) = extract_table_snippet(&wb, &c_tgt).unwrap();
+        assert!(c_snip.starts_with("Q1\tQ2\n10\t20\n30\t40\n50\t60"));
     }
 }

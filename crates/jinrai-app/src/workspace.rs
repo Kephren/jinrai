@@ -691,6 +691,9 @@ impl JinraiApp {
                 self.refresh_active_structured_from_doc(&norm_rel, &content);
                 if switching_doc {
                     self.doc.active_md_section = None;
+                    self.doc.active_md_para = None;
+                    self.doc.active_md_sent = None;
+                    self.doc.active_md_word = None;
                     self.reset_doc_md_scroll(cx);
                 }
                 self.refresh_active_md_sections(&norm_rel, &content);
@@ -757,6 +760,9 @@ impl JinraiApp {
             self.workspace.dataspace_depth = 0;
             self.doc.active_structured_node = None;
             self.doc.active_md_section = None;
+            self.doc.active_md_para = None;
+            self.doc.active_md_sent = None;
+            self.doc.active_md_word = None;
             self.doc.active_html_section = None;
             self.doc.active_word_section = None;
             self.doc.active_table_selected_cell = None;
@@ -1196,7 +1202,7 @@ impl JinraiApp {
                     .map(str::to_string)
                     .unwrap_or_else(|| {
                         format!(
-                            "No cell/row/column matching '{}' in {} (try B2, row[1], col[1], col[B], or col[<header>])",
+                            "No cell/row/column matching '{}' in {} (try B2, row[1], column[1], column[B], or column[<header>])",
                             target_opt.unwrap_or(""),
                             wb.rel_path
                         )
@@ -1281,11 +1287,83 @@ impl JinraiApp {
             return;
         }
 
-        // 4. Markdown / Prose Documents (Section-level plucking via ATX # headings!)
+        // 4. Markdown / Prose Documents (Section, Paragraph, Range, and Sentence plucking!)
         if let Some(rel) = self.workspace.active_doc.clone() {
             if self.doc.active_md_sections.is_empty() {
                 let raw_doc = self.doc.content.clone();
                 self.refresh_active_md_sections(&rel, raw_doc.as_ref());
+            }
+            // 4a. Phase 1.2 Dataspace v2: Paragraph / Sentence / Word surgical yank
+            let explicit_pq: Option<MarkdownProseQuery> = target_opt
+                .and_then(DataspaceAddress::parse)
+                .map(|a| a.to_markdown_prose_query())
+                .filter(MarkdownProseQuery::has_prose_target);
+            let focused_pq: Option<MarkdownProseQuery> = if target_opt.is_none()
+                && (self.doc.active_md_para.is_some()
+                    || self.doc.active_md_sent.is_some()
+                    || self.doc.active_md_word.is_some())
+            {
+                let sec_slug = self
+                    .doc
+                    .active_md_section
+                    .and_then(|i| self.doc.active_md_sections.get(i))
+                    .map(|s| s.slug.clone());
+                Some(MarkdownProseQuery {
+                    section: sec_slug,
+                    para_range: self.doc.active_md_para.map(|p| (p, p)),
+                    sent_range: self.doc.active_md_sent.map(|s| (s, s)),
+                    word_range: self.doc.active_md_word.map(|w| (w, w)),
+                    line_range: None,
+                })
+            } else {
+                None
+            };
+            if let Some(pq) = explicit_pq.or(focused_pq) {
+                let sec = pq.section.as_deref().and_then(|sq| {
+                    find_markdown_section(&self.doc.active_md_sections, sq).cloned()
+                });
+                let raw_str = self.doc.content.to_string();
+                let Some((bs, be, snippet)) = extract_markdown_prose_slice(
+                    &raw_str,
+                    sec.as_ref(),
+                    pq.para_range,
+                    pq.sent_range,
+                    pq.word_range,
+                ) else {
+                    self.status_text = SharedString::from(format!(
+                        "No matching paragraph/sentence/word slice in {rel}"
+                    ));
+                    cx.notify();
+                    return;
+                };
+                if self.workspace.editing_file.is_none() {
+                    self.workspace.edit_saved_draft = self.prompt.input.read(cx).value().to_string();
+                }
+                self.prompt.editing_turn = None;
+                self.clear_pending_ws_approvals();
+                self.workspace.panel_open = false;
+                self.layout.doc_col_open = true;
+                let edit_kind = ActiveSnippetEdit::MarkdownProse {
+                    section_slug: sec.as_ref().map(|s| s.slug.clone()),
+                    para_range: pq.para_range,
+                    sent_range: pq.sent_range,
+                    word_range: pq.word_range,
+                    byte_start: bs,
+                    byte_end: be,
+                };
+                let lbl = edit_kind.display_label(None);
+                self.workspace.editing_file = Some(rel.clone());
+                self.workspace.editing_snippet = Some(edit_kind);
+                self.workspace.edit_original_content = snippet.clone();
+                self.prompt.input.update(cx, |ed, cx| {
+                    ed.set_value(snippet, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!(
+                    "Editing prose {rel} :: {lbl} — Ctrl+Enter splices back • Ctrl+L cancels"
+                ));
+                cx.notify();
+                return;
             }
             if !self.doc.active_md_sections.is_empty() {
                 let sec = if let Some(tgt) = target_opt {
@@ -1547,6 +1625,105 @@ impl JinraiApp {
                                 self.workspace.edit_original_content = new_content;
                                 self.status_text = SharedString::from(format!(
                                     "Saved section {written_rel} :: {next_slug} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Save failed: {err}"));
+                        }
+                    }
+                }
+                ActiveSnippetEdit::MarkdownProse {
+                    section_slug,
+                    para_range,
+                    sent_range,
+                    word_range,
+                    byte_start,
+                    byte_end,
+                } => {
+                    let (norm_rel, disk_raw) = match read_workspace_file(&root, &rel) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Read failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let fresh_sections = index_markdown_sections(&disk_raw);
+                    let fresh_sec = section_slug.as_deref().and_then(|sq| {
+                        find_markdown_section(&fresh_sections, sq).cloned()
+                    });
+                    let (bs, be) = extract_markdown_prose_slice(
+                        &disk_raw,
+                        fresh_sec.as_ref(),
+                        para_range,
+                        sent_range,
+                        word_range,
+                    )
+                    .map(|(s, e, _)| (s, e))
+                    .unwrap_or((byte_start, byte_end));
+                    let (spliced_full, _) = match splice_markdown_prose_slice(
+                        &disk_raw,
+                        &norm_rel,
+                        bs,
+                        be,
+                        &new_content,
+                    ) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            let msg = format!("{err}");
+                            self.workspace.edit_commit_error = Some(msg.clone());
+                            self.status_text = SharedString::from(format!("Prose splice failed: {msg}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let edit_lbl = ActiveSnippetEdit::MarkdownProse {
+                        section_slug: section_slug.clone(),
+                        para_range,
+                        sent_range,
+                        word_range,
+                        byte_start: bs,
+                        byte_end: be,
+                    }
+                    .display_label(None);
+                    match write_workspace_file(&root, &norm_rel, &spliced_full, true) {
+                        Ok((written_rel, diff)) => {
+                            self.doc.title = SharedString::from(written_rel.clone());
+                            self.doc.content = SharedString::from(spliced_full.clone());
+                            self.refresh_active_md_sections(&written_rel, &spliced_full);
+                            self.sync_doc_views(Some(window), cx);
+                            self.refresh_workspace_files();
+                            self.refresh_predictive_sources();
+                            let next_be = bs + new_content.trim_end_matches(['\r', '\n']).len();
+                            if close_after {
+                                self.workspace.editing_file = None;
+                                self.workspace.editing_snippet = None;
+                                self.workspace.edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("{written_rel}::{edit_lbl} ")
+                                } else {
+                                    std::mem::take(&mut self.workspace.edit_saved_draft)
+                                };
+                                self.workspace.edit_saved_draft.clear();
+                                self.set_prompt_text_at_end(next_prompt, true, window, cx);
+                                self.status_text = SharedString::from(format!(
+                                    "Spliced {written_rel} :: {edit_lbl} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.workspace.editing_snippet = Some(ActiveSnippetEdit::MarkdownProse {
+                                    section_slug,
+                                    para_range,
+                                    sent_range,
+                                    word_range,
+                                    byte_start: bs,
+                                    byte_end: next_be,
+                                });
+                                self.workspace.edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved prose {written_rel} :: {edit_lbl} (+{} / -{}) — still editing",
                                     diff.added, diff.removed
                                 ));
                             }
@@ -1826,6 +2003,9 @@ impl JinraiApp {
                         self.doc.active_md_section = Some(sec.index);
                         self.sync_doc_views(Some(window), cx);
                     }
+                }
+                ActiveSnippetEdit::MarkdownProse { .. } => {
+                    self.sync_doc_views(Some(window), cx);
                 }
             }
             self.status_text = SharedString::from(format!(

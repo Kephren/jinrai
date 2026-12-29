@@ -113,6 +113,7 @@ pub(crate) enum ActivePopover {
     HistoryPopup,
     PredictivePopup,
     SlashPopup,
+    AiDrawerCompletions,
     AiDrawerSlash,
     ZenRedline,
 }
@@ -252,6 +253,14 @@ impl HelpModalKind {
 pub(crate) enum ActiveSnippetEdit {
     Structured(String),
     MarkdownSection(String),
+    MarkdownProse {
+        section_slug: Option<String>,
+        para_range: Option<(usize, usize)>,
+        sent_range: Option<(usize, usize)>,
+        word_range: Option<(usize, usize)>,
+        byte_start: usize,
+        byte_end: usize,
+    },
     Table(TableSnippetTarget),
 }
 
@@ -261,6 +270,44 @@ impl ActiveSnippetEdit {
         match self {
             Self::Structured(path) => path.clone(),
             Self::MarkdownSection(slug) => slug.clone(),
+            Self::MarkdownProse {
+                section_slug,
+                para_range,
+                sent_range,
+                word_range,
+                ..
+            } => {
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(slug) = section_slug {
+                    parts.push(format!("section[{}]", slug.trim_start_matches('#')));
+                }
+                if let Some((a, b)) = *para_range {
+                    if a == b {
+                        parts.push(format!("paragraph[{a}]"));
+                    } else {
+                        parts.push(format!("paragraph[{a}..{b}]"));
+                    }
+                }
+                if let Some((a, b)) = *sent_range {
+                    if a == b {
+                        parts.push(format!("sentence[{a}]"));
+                    } else {
+                        parts.push(format!("sentence[{a}..{b}]"));
+                    }
+                }
+                if let Some((a, b)) = *word_range {
+                    if a == b {
+                        parts.push(format!("word[{a}]"));
+                    } else {
+                        parts.push(format!("word[{a}..{b}]"));
+                    }
+                }
+                if parts.is_empty() {
+                    "prose".to_string()
+                } else {
+                    parts.join(".")
+                }
+            }
             Self::Table(target) => active_table
                 .map(|wb| target.display_label(wb))
                 .unwrap_or_else(|| format!("{target:?}")),
@@ -415,6 +462,9 @@ pub(crate) enum PickerKind {
     DeckSlide,
     MarkdownSection,
     MarkdownLevel(usize),
+    MarkdownPara,
+    MarkdownSent,
+    MarkdownWord,
     ExportDoc,
     DeckCompareA,
     DeckCompareB,
@@ -478,7 +528,7 @@ impl PickerKind {
             Self::TableDelimiter => "Filter or type any single delimiter…",
             Self::TableWriteQuotes => "Filter quote-on-write policy…",
             Self::TableSheet => "Filter worksheets…",
-            Self::TableAxis => "Filter columns or rows (col[…], row[…])…",
+            Self::TableAxis => "Filter columns or rows (column[…], row[…])…",
             Self::TableCell => "Jump to cell along active row or column…",
             Self::StructuredPath => "Jump to key, path, tag, or line…",
             Self::StructuredLevel(0) => "Filter top-level keys…",
@@ -494,6 +544,9 @@ impl PickerKind {
             Self::MarkdownSection => "Jump to Markdown heading…",
             Self::MarkdownLevel(0) => "Filter top-level headings…",
             Self::MarkdownLevel(_) => "Filter subheadings at this level…",
+            Self::MarkdownPara => "Jump to paragraph (paragraph[N])…",
+            Self::MarkdownSent => "Jump to sentence (sentence[N])…",
+            Self::MarkdownWord => "Jump to word (word[N])…",
             Self::ExportDoc => "Filter export format or preset…",
             Self::DeckCompareA => "Pick render for slot A (name, #, or workflow)…",
             Self::DeckCompareB => "Pick render for slot B (name, #, or workflow)…",
@@ -546,6 +599,9 @@ impl PickerKind {
             Self::MarkdownSection => "Markdown Sections",
             Self::MarkdownLevel(0) => "Top Headings",
             Self::MarkdownLevel(_) => "Subheadings",
+            Self::MarkdownPara => "Paragraphs",
+            Self::MarkdownSent => "Sentences",
+            Self::MarkdownWord => "Words",
             Self::ExportDoc => "Export Document",
             Self::DeckCompareA => "Compare Slot A",
             Self::DeckCompareB => "Compare Slot B",
@@ -590,6 +646,7 @@ impl PickerKind {
             Self::DeckSlide => 340.0,
             Self::MarkdownSection => 340.0,
             Self::MarkdownLevel(_) => 300.0,
+            Self::MarkdownPara | Self::MarkdownSent | Self::MarkdownWord => 340.0,
             Self::ExportDoc => 320.0,
             Self::DeckCompareA | Self::DeckCompareB => 320.0,
             Self::TableChartType => 170.0,
@@ -636,6 +693,9 @@ impl PickerKind {
             Self::DeckSlide => "Jump to presentation slide (Alt+←/→ • /go)",
             Self::MarkdownSection => "Jump to Markdown heading (Alt+←/→ • /go)",
             Self::MarkdownLevel(_) => "Switch Markdown heading at this level (Alt+←/→)",
+            Self::MarkdownPara => "Switch paragraph at this level (Alt+←/→ • Alt+↓ for sentences)",
+            Self::MarkdownSent => "Switch sentence in this paragraph (Alt+←/→ • Alt+↓ for words)",
+            Self::MarkdownWord => "Switch word in this sentence (Alt+←/→ • Alt+↑ for sentences)",
             Self::ExportDoc => "Export active document (DOCX / CSV / Excel / PDF / HTML — /export)",
             Self::DeckCompareA => "Select render image for Compare slot A",
             Self::DeckCompareB => "Select render image for Compare slot B",
@@ -743,6 +803,66 @@ pub(crate) struct LayoutState {
     pub(crate) timeline_selected_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum GlobalSearchScope {
+    #[default]
+    All,
+    Guides,
+    Workspace,
+    Sessions,
+    Meta,
+}
+
+impl GlobalSearchScope {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::All,
+        Self::Guides,
+        Self::Workspace,
+        Self::Sessions,
+        Self::Meta,
+    ];
+
+    pub(crate) fn id_suffix(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Guides => "guides",
+            Self::Workspace => "workspace",
+            Self::Sessions => "sessions",
+            Self::Meta => "meta",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Guides => "Guides",
+            Self::Workspace => "Workspace",
+            Self::Sessions => "Sessions",
+            Self::Meta => "Meta",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::All => Self::Guides,
+            Self::Guides => Self::Workspace,
+            Self::Workspace => Self::Sessions,
+            Self::Sessions => Self::Meta,
+            Self::Meta => Self::All,
+        }
+    }
+
+    pub(crate) fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Meta,
+            Self::Guides => Self::All,
+            Self::Workspace => Self::Guides,
+            Self::Sessions => Self::Workspace,
+            Self::Meta => Self::Sessions,
+        }
+    }
+}
+
 pub(crate) struct ResultsState {
     pub(crate) markdown_formatted: bool,
     pub(crate) brief_mode: bool,
@@ -763,6 +883,9 @@ pub(crate) struct ResultsState {
     pub(crate) find_error: Option<SharedString>,
     pub(crate) find_input: Entity<InputState>,
     pub(crate) global_search_open: bool,
+    pub(crate) global_search_scope: GlobalSearchScope,
+    /// Per-scope match counts `[guides, workspace_fts, sessions, meta]` for live tab badges.
+    pub(crate) global_search_scope_counts: [usize; 4],
     pub(crate) global_search_sort_newest: bool,
     pub(crate) global_search_hits: Vec<SearchHit>,
     pub(crate) global_search_ws_hits: Vec<WorkspaceSearchHit>,
@@ -776,8 +899,69 @@ pub(crate) struct ResultsState {
     pub(crate) render_prompt_expanded: std::collections::HashSet<String>,
     pub(crate) edit_blocks_expanded: std::collections::HashSet<String>,
     pub(crate) pending_validator_repairs: HashMap<String, PendingValidatorRepair>,
+    /// Phase 1.2: Validated LLM `jinrai-action` commands awaiting 1-click user confirmation
+    /// (e.g. file-writing `/export`, `/board`) or recently suggested by the assistant.
+    pub(crate) pending_llm_actions: Vec<ValidatedLlmAction>,
     pub(crate) turn_actions_popover: Option<String>,
     pub(crate) cached_transcript_raw: String,
+}
+
+/// Persistent interactive hover card target for either a Grammar/Style note or a Spelling typo
+/// in the Prompt / Zen editor.
+#[derive(Debug, Clone)]
+pub(crate) enum EditorHoverIssue {
+    Grammar {
+        issue_idx: usize,
+        byte_range: std::ops::Range<usize>,
+        rule_name: String,
+        anchor_bounds: Bounds<Pixels>,
+    },
+    Spelling {
+        byte_range: std::ops::Range<usize>,
+        word: String,
+        suggestions: Vec<String>,
+        anchor_bounds: Bounds<Pixels>,
+    },
+}
+
+impl EditorHoverIssue {
+    pub(crate) fn anchor_bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Grammar { anchor_bounds, .. } | Self::Spelling { anchor_bounds, .. } => {
+                *anchor_bounds
+            }
+        }
+    }
+
+    pub(crate) fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Grammar {
+                    byte_range: a,
+                    rule_name: ra,
+                    ..
+                },
+                Self::Grammar {
+                    byte_range: b,
+                    rule_name: rb,
+                    ..
+                },
+            ) => a == b && ra == rb,
+            (
+                Self::Spelling {
+                    byte_range: a,
+                    word: wa,
+                    ..
+                },
+                Self::Spelling {
+                    byte_range: b,
+                    word: wb,
+                    ..
+                },
+            ) => a == b && wa == wb,
+            _ => false,
+        }
+    }
 }
 
 /// Tracks the most recent inline safe auto-correct so a single immediate `Backspace` reverts it
@@ -837,7 +1021,9 @@ pub(crate) struct PromptState {
     pub(crate) grammar_checker: Arc<Mutex<JinraiGrammarChecker>>,
     pub(crate) grammar_debounce_seq: u64,
     pub(crate) grammar_nav_idx: usize,
-    pub(crate) grammar_hover: Option<(usize, Bounds<Pixels>)>,
+    pub(crate) grammar_hover: Option<EditorHoverIssue>,
+    pub(crate) grammar_hover_card_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) grammar_hover_leave_seq: u64,
     /// #17 Opt-in inline safe auto-correct (undoable on Backspace).
     pub(crate) autocorrect_enabled: bool,
     pub(crate) last_autocorrect: Option<LastAutocorrect>,
@@ -860,6 +1046,8 @@ pub(crate) struct PromptState {
     pub(crate) preflight_open: bool,
     pub(crate) preflight_report: Option<PreflightReport>,
     pub(crate) preflight_target_is_prompt: bool,
+    /// Phase 1.2: Live IDE-style typed signature help for the slash command under cursor.
+    pub(crate) active_signature_help: Option<ActiveSignatureHelp>,
     pub(crate) vim_enabled: bool,
     pub(crate) vim: VimEngine,
     pub(crate) vim_cmd_input: Entity<InputState>,
@@ -964,6 +1152,13 @@ pub(crate) struct AiDrawerState {
     pub(crate) slash_matches: Vec<&'static SlashCommandSpec>,
     pub(crate) slash_idx: usize,
     pub(crate) slash_scroll: ScrollHandle,
+    /// Phase 1.2: Live IDE-style typed command signature help inside the AI / Prompt Popover.
+    pub(crate) active_signature_help: Option<ActiveSignatureHelp>,
+    /// Phase 1.2: Live Dataspace (`file::node`) & typed command argument completions inside the AI / Prompt Popover.
+    pub(crate) completion_items: Vec<CompletionItem>,
+    pub(crate) completion_idx: usize,
+    pub(crate) completion_scroll: ScrollHandle,
+    pub(crate) completion_open: bool,
     pub(crate) reply_raw: String,
     pub(crate) history: Vec<(String, String)>,
     pub(crate) pending_prompt: Option<String>,
@@ -1298,6 +1493,12 @@ pub(crate) struct DocViewState {
     pub(crate) pending_structured_scroll: Option<(usize, bool)>,
     pub(crate) active_md_sections: Vec<MarkdownSection>,
     pub(crate) active_md_section: Option<usize>,
+    /// Phase 1.2 Dataspace v2: 1-based paragraph focus inside active section (or whole doc).
+    pub(crate) active_md_para: Option<usize>,
+    /// Phase 1.2 Dataspace v2: 1-based sentence focus inside `active_md_para`.
+    pub(crate) active_md_sent: Option<usize>,
+    /// Phase 1.2 Dataspace v2: 1-based word focus inside `active_md_sent`.
+    pub(crate) active_md_word: Option<usize>,
     pub(crate) active_pdf: Option<LoadedPdfDoc>,
     pub(crate) active_pdf_page: usize,
     pub(crate) active_pdf_loading: bool,

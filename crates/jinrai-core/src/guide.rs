@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+use crate::command_schema::{command_schema_signature, find_command_schema};
 use crate::prompt_engine::SLASH_COMMANDS;
 
 /// Kind of entry stored in Jinrai's unified App Knowledge Index (`app_guide_fts`).
@@ -622,8 +623,8 @@ pub const PLAYBOOKS: &[Playbook] = &[
         goal: "Organize project files with zero folder-setup friction, search everything in milliseconds, and pin exact slices into LLM context.",
         steps: &[
             "Start saving or scaffolding right away (`/new`, `/save`, `/scaffold`, `/board`)—Jinrai auto-creates a clean session folder under `<Documents>/jinrai/<session>/`, or attach any existing folder via `Alt+W`.",
-            "Press `Ctrl+Shift+F` to search Workspace files, Sessions, Metadata, and Guides together (`ws:`, `chat:`, `meta:`, `guide:`). Switch docs quickly with `Ctrl+P` or `Alt+[` / `Alt+]`.",
-            "Click Pin on any search hit or Document header (or run `/pin file.md::section`) to add it to the Context Pin Tray, watching the live `tk` budget pill; run `/pin clear` when done.",
+            "Press `Ctrl+Shift+F` to search across **All**, **Guides**, **Workspace**, **Sessions**, and **Meta** scope filter tabs (press `Tab` / `Shift+Tab` to cycle tabs, or type `ws:`, `concept:`, `chat:`, `meta:`, `guide:`) with exact filename/title ranking boosts. Switch docs quickly with `Ctrl+P` or `Alt+[` / `Alt+]`.",
+            "Click Pin on any search hit or Document header (or run `/pin file.md::section[intro]`) to add it to the Context Pin Tray, watching the live `tk` budget pill; run `/pin clear` when done.",
         ],
         next_step: "Next, navigate inside files with 2D Alt+Arrows and surgically yank just one slice.",
         commands: &["/new", "/save", "/pin"],
@@ -635,21 +636,42 @@ pub const PLAYBOOKS: &[Playbook] = &[
         ],
     },
     Playbook {
+        id: "playbook-typed-commands",
+        title: "Typed Slash Command Help, Semantic Autocomplete & Safe AI Actions",
+        journey: GuideJourney::Core,
+        stage: GuideStage::Intermediate,
+        category: "Core · Command IDE",
+        goal: "Discover every slash command parameter live as you type—with zero memorization—and let assistants trigger safe view or confirmed export actions.",
+        steps: &[
+            "Type any slash command followed by a space (e.g. `/export `, `/chart bar `, `/render 16:9 `, `/go `) in the main Prompt, the floating `Alt+I` AI Drawer, or the Zen Companion to reveal the live Signature Help Strip highlighting the active parameter slot and checking off already-set options.",
+            "Press `Ctrl+Space` (or click a quick chip on the signature strip) to insert live workspace files, Dataspace paths, CSV/Excel columns, sheets, or ComfyUI workflows—every item carries a full-word semantic badge (`[document]`, `[section]`, `[paragraph]`, `[sentence]`, `[word]`, `[column]`, `[row]`, `[cell]`, `[option]`).",
+            "Ask the assistant to plot, filter, jump, pin, or export—Rust-validated `jinrai-action` blocks auto-run read-only view commands (`/chart`, `/filter`, `/go`, `/pin`, `/deck`) and show a 1-click confirmation button for file-writing commands (`/export`, `/board`).",
+        ],
+        next_step: "Combine typed `/go` & `/yank` commands with 2D Dataspace breadcrumbs.",
+        commands: &["/go", "/yank", "/export", "/chart", "/filter", "/render"],
+        shortcuts: &["/", "Ctrl+Space", "Alt+I", "Tab"],
+        aliases: "typed command schema signature help autocomplete badges parameter strip jinrai-action safe ai actions popover drawer",
+        actions: &[
+            PlaybookAction { label: "Yank /export", target: "yank:/export " },
+            PlaybookAction { label: "Yank /chart", target: "yank:/chart " },
+        ],
+    },
+    Playbook {
         id: "playbook-surgical-yank",
-        title: "2D Dataspace Navigation, Double-Click Yank & Surgical Slice Editing",
+        title: "2D Dataspace v2: Prose Depth, Range Slicing & Surgical Editing",
         journey: GuideJourney::Planning,
         stage: GuideStage::Intermediate,
         category: "Planning · Dataspace",
-        goal: "Jump to an exact key, heading, cell, or row in JSON/YAML/TOML/XML/Markdown/Tables and edit just that slice without blowing context.",
+        goal: "Jump to an exact heading, paragraph, sentence, word, key, column, row, cell, or multi-item range and edit just that slice without blowing context.",
         steps: &[
-            "Click inline `file ▾ :: section ▾` breadcrumbs, step siblings with `Alt+Left/Right` and depth with `Alt+Up/Down`, or jump directly with `/go <file::path>`.",
-            "Double-click any editable cell/row/column, JSON/YAML/TOML/XML node, or Markdown section directly in Document (or press `Alt+Shift+E` / `/yank`) to pull only that slice into Prompt (auto-pretty-formatting minified JSON/XML), or press `Alt+.` (`Alt+Shift+.`) to drop its canonical address at cursor.",
-            "Press `Ctrl+Enter` (`:wq`) to validate and splice back—or click `Commit & Ask…` to pre-fill the canonical `file::path` address for AI follow-ups. AI edit snippets start collapsed in Results (`[+ Table Patch …]` / `[+ Splice …]`) and expand on click into pretty-formatted, color-coded blocks alongside unified diffs (`Alt+Y` approve, `Alt+Shift+Y` approve all, `Alt+N` reject).",
+            "Click per-level `file ▾ :: section ▾ . paragraph[1] ▾ . sentence[1] ▾ . word[1] ▾` (or `column[revenue] ▾`) breadcrumbs, press `Alt+/` to open the active crumb dropdown, step breadth with `Alt+Left/Right` and depth with `Alt+Up/Down`, or jump directly with `/go <file::path>`.",
+            "Double-click any editable cell/row/column, JSON/YAML/TOML/XML field, or Markdown section in Document—or press `Alt+Shift+E` / `/yank` with single nodes or ranges (`paragraph[1..3]`, `word[1..4]`, `row[2..5]`, `column[1..3]`)—to pull only that slice into Prompt, or press `Alt+.` (`Alt+Shift+.`) to drop its full-word address at cursor.",
+            "Press `Ctrl+Enter` (`:wq`) to validate and splice back—or click `Commit & Ask…` to pre-fill the canonical `file::path` address for AI follow-ups. AI edit snippets start collapsed in Results and expand on click alongside unified diffs (`Alt+Y` approve, `Alt+Shift+Y` approve all, `Alt+N` reject).",
         ],
         next_step: "Made a bold edit? Inspect and roll back any change with Time-Travel Backup History.",
         commands: &["/go", "/yank", "/edit", "/format"],
-        shortcuts: &["Alt+← / →", "Alt+↑ / ↓", "Alt+.", "Alt+Shift+E", "Alt+Y"],
-        aliases: "surgical splice json xml yaml toml markdown section key value cell row column node breadcrumb double click commit ask collapsed pretty color dataspace approval diff",
+        shortcuts: &["Alt+← / →", "Alt+↑ / ↓", "Alt+/", "Alt+.", "Alt+Shift+E", "Alt+Y"],
+        aliases: "surgical splice json xml yaml toml markdown section paragraph sentence word range slicing key value cell row column breadcrumb double click commit ask dataspace approval diff",
         actions: &[
             PlaybookAction { label: "Yank /go example", target: "yank:/go " },
             PlaybookAction { label: "Yank /yank example", target: "yank:/yank " },
@@ -752,7 +774,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
         category: "Writing · Proofing",
         goal: "Catch typos, project-name slips, style-guide rules, undefined acronyms, wordy phrasing, echoes, and broken Markdown locally—then triage hands-free or run voice-preserving AI proofreading.",
         steps: &[
-            "Toggle quiet live Grammar (`Alt+Shift+G`, cycle `Light`/`Standard`/`Strict` with `Alt+Shift+M`), Spellcheck (`Alt+Shift+S`), and Safe Auto-Correct on the Prompt rail; project names from `characters.md`/`glossary.md`/headings are auto-harvested and code/YAML/JSON/XML/formulas are skipped automatically.",
+            "Toggle quiet live Grammar (`Alt+Shift+G`, cycle `Light`/`Standard`/`Strict` with `Alt+Shift+M`), Spellcheck (`Alt+Shift+S`), and Safe Auto-Correct on the Prompt rail; hover over any red spelling or amber/blue grammar underline for a persistent interactive card with 1-click fixes, `+ Project Dict`, `+ Global Dict`, `Ignore`, `Lexicon`, and `Mute Rule`. Project names from `characters.md`/`glossary.md`/headings are auto-harvested and code/YAML/JSON/XML/formulas are skipped automatically.",
             "Press `F8` to open focused **Triage Mode** (`1-3` fix, `d` Project Dict `.jinrai/dictionary.txt`, `D` Global Dict, `i` Session Ignore, `r` Mute rule, `l` Lexicon, `a` Ask AI, `n`/`p` step, `e`/`Esc` back to typing)—Project Dict & Session Ignore are also in right-click menus and `Ctrl+Space`.",
             "Run `/preflight` (or click the ShieldCheck button) for an instant 0-tk **Pre-Flight Proofread Checklist** (`typos • grammar • acronyms • clarity • echoes • style-guide • structure`) with clickable line jumps.",
             "Press `Alt+I` to run `/proofread`, `/grammar`, `/radar`, or a rewrite against your Selection, Prompt, or Active Document—reviewed as a Document diff (Normal Mode) or inline Editorial Redlines (Zen Mode) with `Alt+Y`/`Alt+N`.",
@@ -1113,18 +1135,35 @@ pub fn build_app_guide_catalog(shortcuts: &[HarvestedShortcut]) -> (String, Vec<
         });
     }
 
-    // 3. Live Slash Commands (harvested directly from SLASH_COMMANDS)
+    // 3. Live Slash Commands (harvested directly from SLASH_COMMANDS + COMMAND_SCHEMAS)
     for spec in SLASH_COMMANDS {
+        let sig = command_schema_signature(spec.cmd).unwrap_or_else(|| spec.cmd.to_string());
+        let param_details = find_command_schema(spec.cmd)
+            .filter(|s| !s.params.is_empty())
+            .map(|s| {
+                let mut detail = String::from("\nParameters: ");
+                for (idx, p) in s.params.iter().enumerate() {
+                    if idx > 0 {
+                        detail.push_str(" • ");
+                    }
+                    let _ = write!(detail, "`{}` ({})", p.name, p.hint);
+                }
+                detail
+            })
+            .unwrap_or_default();
         entries.push(GuideIndexEntry {
             id: format!("cmd:{}", spec.cmd),
             kind: GuideEntryKind::Command,
-            title: spec.cmd.to_string(),
+            title: sig.clone(),
             ui_location: "Prompt / AI Drawer (Alt+I)".to_string(),
             shortcut: String::new(),
             command: spec.cmd.to_string(),
-            summary: spec.description.to_string(),
-            body: format!("Slash command `{}`: {}", spec.cmd, spec.description),
-            aliases: format!("slash command {}", spec.cmd.trim_start_matches('/')),
+            summary: format!("{} — {}", sig, spec.description),
+            body: format!(
+                "Slash command `{}`: {}{}",
+                sig, spec.description, param_details
+            ),
+            aliases: format!("slash command {} {}", spec.cmd.trim_start_matches('/'), sig),
             open_action: format!(
                 "yank:{}{}",
                 spec.cmd,
@@ -1497,6 +1536,16 @@ mod tests {
         assert_eq!(fp1, fp2);
         assert_eq!(entries1.len(), entries2.len());
         assert!(entries1.len() >= PLAYBOOKS.len() + CONTROL_REGISTRY.len() + SLASH_COMMANDS.len());
+
+        let export_entry = entries1
+            .iter()
+            .find(|e| e.id == "cmd:/export")
+            .expect("export command indexed");
+        assert!(
+            export_entry.title.contains("/export <format>"),
+            "guide catalog should include live typed signature, got: {}",
+            export_entry.title
+        );
 
         let sample = "/chart bar Product Revenue";
         assert_eq!(

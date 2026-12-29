@@ -253,9 +253,20 @@ impl JinraiApp {
         if self.doc.active_deck.is_some() {
             return PickerKind::DeckSlide;
         }
-        if !self.doc.active_md_sections.is_empty() {
-            let chain = self.md_ancestor_chain();
-            return PickerKind::MarkdownLevel(chain.len().saturating_sub(1));
+        if self.is_plain_prose_doc() {
+            if self.doc.active_md_word.is_some() {
+                return PickerKind::MarkdownWord;
+            }
+            if self.doc.active_md_sent.is_some() {
+                return PickerKind::MarkdownSent;
+            }
+            if self.doc.active_md_para.is_some() {
+                return PickerKind::MarkdownPara;
+            }
+            if !self.doc.active_md_sections.is_empty() {
+                let chain = self.md_ancestor_chain();
+                return PickerKind::MarkdownLevel(chain.len().saturating_sub(1));
+            }
         }
         PickerKind::WorkspaceDoc
     }
@@ -339,14 +350,25 @@ impl JinraiApp {
             }
         } else if self.doc.active_deck.is_some() {
             out.push(PickerKind::DeckSlide);
-        } else if !self.doc.active_md_sections.is_empty() {
-            let chain = self.md_ancestor_chain();
-            if chain.is_empty() {
-                out.push(PickerKind::MarkdownLevel(0));
-            } else {
-                for lvl in 0..chain.len() {
-                    out.push(PickerKind::MarkdownLevel(lvl));
+        } else if self.is_plain_prose_doc() {
+            if !self.doc.active_md_sections.is_empty() {
+                let chain = self.md_ancestor_chain();
+                if chain.is_empty() {
+                    out.push(PickerKind::MarkdownLevel(0));
+                } else {
+                    for lvl in 0..chain.len() {
+                        out.push(PickerKind::MarkdownLevel(lvl));
+                    }
                 }
+            }
+            if self.doc.active_md_para.is_some() {
+                out.push(PickerKind::MarkdownPara);
+            }
+            if self.doc.active_md_sent.is_some() {
+                out.push(PickerKind::MarkdownSent);
+            }
+            if self.doc.active_md_word.is_some() {
+                out.push(PickerKind::MarkdownWord);
             }
         }
         out

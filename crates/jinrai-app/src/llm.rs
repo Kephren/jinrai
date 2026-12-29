@@ -3414,6 +3414,7 @@ impl JinraiApp {
                             if let Some(repair) = validator_repair {
                                 app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
                             }
+                            app.apply_validated_llm_actions_from_reply(&content, None, cx);
                             if app.comfy.diffusion_enabled || reply_turn_kind == TurnKind::DrawPrompt
                             {
                                 let cards =

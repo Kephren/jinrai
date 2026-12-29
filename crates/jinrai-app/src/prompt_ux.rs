@@ -150,6 +150,17 @@ impl JinraiApp {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
+            && self.ai_drawer.completion_open
+            && !self.ai_drawer.completion_items.is_empty()
+        {
+            Some(ActivePopover::AiDrawerCompletions)
+        } else if self.ai_drawer.open
+            && self
+                .ai_drawer
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             && !filter_slash_commands(&self.ai_drawer.input.read(cx).value()).is_empty()
         {
             Some(ActivePopover::AiDrawerSlash)
@@ -323,6 +334,21 @@ impl JinraiApp {
                 }
                 true
             }
+            ActivePopover::AiDrawerCompletions => {
+                let len = self.ai_drawer.completion_items.len();
+                if len > 0 {
+                    self.ai_drawer.completion_idx = if down {
+                        (self.ai_drawer.completion_idx + 1) % len
+                    } else {
+                        (self.ai_drawer.completion_idx + len - 1) % len
+                    };
+                    self.ai_drawer
+                        .completion_scroll
+                        .scroll_to_item(self.ai_drawer.completion_idx);
+                    cx.notify();
+                }
+                true
+            }
             ActivePopover::AiDrawerSlash => {
                 let live_val = self.ai_drawer.input.read(cx).value().to_string();
                 let len = filter_slash_commands(&live_val).len();
@@ -394,6 +420,10 @@ impl JinraiApp {
                 self.accept_slash_item(self.prompt.slash_selected_idx, false, window, cx);
                 true
             }
+            ActivePopover::AiDrawerCompletions => {
+                self.accept_ai_drawer_completion(self.ai_drawer.completion_idx, window, cx);
+                true
+            }
             ActivePopover::AiDrawerSlash => {
                 let live_val = self.ai_drawer.input.read(cx).value().to_string();
                 let matches = filter_slash_commands(&live_val);
@@ -403,11 +433,12 @@ impl JinraiApp {
                 {
                     if spec.needs_arg {
                         let fill = format!("{} ", spec.cmd);
-                        self.ai_drawer
-                            .input
-                            .update(cx, |inp, cx| inp.set_value(fill, window, cx));
-                        self.ai_drawer.slash_matches.clear();
-                        cx.notify();
+                        let end_pos = fill.len();
+                        self.ai_drawer.input.update(cx, |inp, cx| {
+                            inp.set_value(fill, window, cx);
+                            inp.set_selections(vec![(end_pos..end_pos, false)], cx);
+                        });
+                        self.on_ai_drawer_changed(cx);
                     } else {
                         self.run_ai_drawer_command(spec.cmd.to_string(), window, cx);
                     }
@@ -448,7 +479,7 @@ impl JinraiApp {
                 true
             }
             ActivePopover::GlobalSearch => {
-                self.accept_selected_global_search(window, cx);
+                self.cycle_global_search_scope(true, window, cx);
                 true
             }
             ActivePopover::SessionRename => true,
@@ -466,6 +497,10 @@ impl JinraiApp {
                 self.accept_slash_item(self.prompt.slash_selected_idx, false, window, cx);
                 true
             }
+            ActivePopover::AiDrawerCompletions => {
+                self.accept_ai_drawer_completion(self.ai_drawer.completion_idx, window, cx);
+                true
+            }
             ActivePopover::AiDrawerSlash => {
                 let live_val = self.ai_drawer.input.read(cx).value().to_string();
                 let matches = filter_slash_commands(&live_val);
@@ -478,11 +513,12 @@ impl JinraiApp {
                     } else {
                         spec.cmd.to_string()
                     };
-                    self.ai_drawer
-                        .input
-                        .update(cx, |inp, cx| inp.set_value(fill, window, cx));
-                    self.ai_drawer.slash_matches.clear();
-                    cx.notify();
+                    let end_pos = fill.len();
+                    self.ai_drawer.input.update(cx, |inp, cx| {
+                        inp.set_value(fill, window, cx);
+                        inp.set_selections(vec![(end_pos..end_pos, false)], cx);
+                    });
+                    self.on_ai_drawer_changed(cx);
                 }
                 true
             }
@@ -507,6 +543,10 @@ impl JinraiApp {
                     });
                     cx.notify();
                 }
+                true
+            }
+            Some(ActivePopover::GlobalSearch) => {
+                self.cycle_global_search_scope(false, window, cx);
                 true
             }
             Some(ActivePopover::Lexicon) => self.kbd_focus_step_control(false, window, cx),
@@ -961,6 +1001,199 @@ impl JinraiApp {
         ));
     }
 
+    /// Phase 1.2: Snapshots live Workspace, Table, Dataspace, and ComfyUI state so
+    /// `jinrai_core::command_schema` can drive typed signature help, argument autocomplete,
+    /// and Rust-validated LLM `jinrai-action` blocks without touching UI state directly.
+    pub(crate) fn with_command_runtime_context<R>(
+        &self,
+        f: impl FnOnce(&CommandRuntimeContext<'_>) -> R,
+    ) -> R {
+        let workspace_files: Vec<String> = self
+            .workspace
+            .files
+            .iter()
+            .map(|f| f.rel.clone())
+            .collect();
+        let mut dataspace_addresses: Vec<String> = self.prompt.cached_doc_structures.clone();
+        for file in &workspace_files {
+            if !dataspace_addresses.iter().any(|a| a == file) {
+                dataspace_addresses.push(file.clone());
+            }
+        }
+        let (table_columns, table_sheets) = if let Some(ref wb) = self.doc.active_table {
+            let cols = wb
+                .active_sheet(self.doc.active_table_sheet)
+                .map(|sh| sh.columns.iter().map(|c| c.key.clone()).collect())
+                .unwrap_or_default();
+            let sheets = wb.sheets.iter().map(|s| s.name.clone()).collect();
+            (cols, sheets)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let comfy_workflows: Vec<String> = self
+            .comfy
+            .workflows
+            .iter()
+            .map(|w| w.stem.clone())
+            .collect();
+        let ctx = CommandRuntimeContext {
+            workspace_files: &workspace_files,
+            dataspace_addresses: &dataspace_addresses,
+            table_columns: &table_columns,
+            table_sheets: &table_sheets,
+            comfy_workflows: &comfy_workflows,
+        };
+        f(&ctx)
+    }
+
+    pub(crate) fn inspect_active_command_signature(
+        &self,
+        prompt: &str,
+        cursor: usize,
+    ) -> Option<ActiveSignatureHelp> {
+        if self.workspace.editing_file.is_some() {
+            return None;
+        }
+        self.with_command_runtime_context(|rt| inspect_command_at_cursor(prompt, cursor, rt))
+    }
+
+    /// Executes a single Rust-validated LLM `jinrai-action` command cleanly.
+    pub(crate) fn execute_validated_llm_action(
+        &mut self,
+        action: &ValidatedLlmAction,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let args = action
+            .command_line
+            .strip_prefix(action.cmd)
+            .unwrap_or("")
+            .trim();
+        match action.cmd {
+            "/go" => {
+                self.navigate_to_dataspace_address(args, false, window, cx);
+                true
+            }
+            "/pin" => {
+                self.handle_pin_slash_command(args, cx);
+                true
+            }
+            "/chart" => {
+                self.run_chart_command(args, window, cx);
+                true
+            }
+            "/filter" => {
+                self.set_table_filter_query(args, window, cx);
+                true
+            }
+            "/export" => {
+                let msg = match self.run_unified_export_command(args, window, cx) {
+                    Ok(m) | Err(m) => m,
+                };
+                self.status_text = SharedString::from(msg);
+                cx.notify();
+                true
+            }
+            "/deck" => {
+                self.handle_deck_slash_command(args, window, cx);
+                true
+            }
+            "/spark" => {
+                let cat = SparkCategory::parse(args);
+                self.run_offline_spark_turn(cat, window, cx);
+                true
+            }
+            "/board" => {
+                self.handle_board_slash_command(args, window, cx);
+                true
+            }
+            "/grammar" => {
+                match parse_grammar_args(args) {
+                    GrammarCommand::SetEnabled(on) => {
+                        if self.prompt.grammar_enabled != on {
+                            self.toggle_grammar(cx);
+                        }
+                    }
+                    GrammarCommand::SetMode(mode) => self.set_grammar_mode(mode, true, cx),
+                    GrammarCommand::SetDialect(dialect) => self.set_grammar_dialect(dialect, cx),
+                    GrammarCommand::IgnoreRule(rule) => self.ignore_grammar_rule(&rule, cx),
+                    GrammarCommand::ResetIgnored => self.reset_ignored_grammar_rules(cx),
+                    GrammarCommand::SetAutocorrect(on) => self.set_autocorrect(on, cx),
+                    GrammarCommand::ResetAnalytics => self.reset_writing_analytics(cx),
+                    _ => {}
+                }
+                true
+            }
+            "/preflight" => {
+                if let Some(w) = window {
+                    let _ = self.run_preflight_check(false, w, cx);
+                } else {
+                    self.prompt.preflight_open = true;
+                    cx.notify();
+                }
+                true
+            }
+            "/radar" => {
+                let banned = self
+                    .workspace
+                    .dir
+                    .as_deref()
+                    .and_then(read_style_guide)
+                    .map(|sg| parse_style_guide_banned_words(&sg))
+                    .unwrap_or_default();
+                let txt = self.doc.content.to_string();
+                let report = analyze_prose(&txt, &banned);
+                self.status_text = SharedString::from(format!(
+                    "Prose Radar: {} words • {} sentences • {} echoes",
+                    report.word_count,
+                    report.sentence_count,
+                    report.echoes.len()
+                ));
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Extracts Rust-validated `jinrai-action` blocks from an assistant reply:
+    /// - Strictly non-destructive view actions (`auto_executable == true`) execute immediately.
+    /// - File-writing actions (`auto_executable == false`, e.g. `/export`, `/board`) are queued
+    ///   in `self.results.pending_llm_actions` for 1-click user confirmation.
+    pub(crate) fn apply_validated_llm_actions_from_reply(
+        &mut self,
+        reply: &str,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = self
+            .with_command_runtime_context(|rt| extract_validated_llm_actions(reply, rt));
+        if actions.is_empty() {
+            return;
+        }
+        let mut auto_ran: Vec<String> = Vec::new();
+        let mut confirm_queue: Vec<ValidatedLlmAction> = Vec::new();
+        for act in actions {
+            if act.auto_executable {
+                if self.execute_validated_llm_action(&act, window.as_deref_mut(), cx) {
+                    auto_ran.push(act.command_line.clone());
+                }
+            } else {
+                confirm_queue.push(act);
+            }
+        }
+        if !confirm_queue.is_empty() {
+            self.results.pending_llm_actions = confirm_queue;
+        }
+        if !auto_ran.is_empty() {
+            self.status_text = SharedString::from(format!(
+                "AI action ran: {}",
+                auto_ran.join(" • ")
+            ));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn on_prompt_changed(&mut self, cx: &mut Context<Self>) {
         self.workspace.edit_commit_error = None;
         let (prompt, cursor) = {
@@ -980,6 +1213,7 @@ impl JinraiApp {
         }
         if self.workspace.editing_file.is_some() {
             self.prompt.slash_matches.clear();
+            self.prompt.active_signature_help = None;
             self.prompt.ghost_suggestion = None;
             if self.workspace.editing_snippet.is_none() {
                 self.doc.content = SharedString::from(prompt);
@@ -991,6 +1225,7 @@ impl JinraiApp {
         self.prompt.slash_matches = filter_slash_commands(&prompt);
         self.prompt.slash_selected_idx = 0;
         self.prompt.slash_scroll.scroll_to_item(0);
+        self.prompt.active_signature_help = self.inspect_active_command_signature(&prompt, cursor);
 
         let spell_suggs = if self.prompt.predictive_popup_open {
             self.spell_suggestions_for_cursor(&prompt, cursor, true)
@@ -1018,13 +1253,40 @@ impl JinraiApp {
             spell_suggestions: &spell_suggs,
             dict_completions: &dict_suggs,
         };
-        self.prompt.ghost_suggestion = if cursor >= prompt.len() {
+        let typed_ghost = if cursor >= prompt.len() {
+            self.prompt
+                .active_signature_help
+                .as_ref()
+                .and_then(|sig| {
+                    sig.completions
+                        .iter()
+                        .find(|c| !c.ghost_suffix.is_empty())
+                        .cloned()
+                })
+        } else {
+            None
+        };
+        self.prompt.ghost_suggestion = if let Some(tg) = typed_ghost {
+            Some(tg)
+        } else if cursor >= prompt.len() {
             compute_ghost_suggestion(&pctx)
         } else {
             None
         };
         if self.prompt.predictive_popup_open {
-            self.prompt.predictive_items = suggest_completions(&pctx, 10);
+            let mut merged = self
+                .prompt
+                .active_signature_help
+                .as_ref()
+                .map(|s| s.completions.clone())
+                .unwrap_or_default();
+            for item in suggest_completions(&pctx, 10) {
+                if !merged.iter().any(|m| m.full_text == item.full_text) {
+                    merged.push(item);
+                }
+            }
+            merged.truncate(12);
+            self.prompt.predictive_items = merged;
             if self.prompt.predictive_items.is_empty() {
                 self.prompt.predictive_popup_open = false;
                 self.prompt.predictive_selected_idx = 0;
@@ -1206,6 +1468,18 @@ impl JinraiApp {
             dict_completions: &dict_suggs,
         };
         let mut items = suggest_completions(&pctx, 10);
+        if let Some(sig) = self.inspect_active_command_signature(&prompt, cursor)
+            && !sig.completions.is_empty()
+        {
+            let mut typed_first = sig.completions;
+            for item in items {
+                if !typed_first.iter().any(|t| t.full_text == item.full_text) {
+                    typed_first.push(item);
+                }
+            }
+            typed_first.truncate(12);
+            items = typed_first;
+        }
         let mut learned_target_word: Option<String> = None;
         if !spell_suggs.is_empty() {
             let (_, _, raw_tok) = token_at_cursor(&prompt, cursor);
@@ -2090,7 +2364,39 @@ impl JinraiApp {
         };
 
         self.prompt.grammar_issues = issues.clone();
-        self.prompt.grammar_hover = None;
+        // Preserve any open hover card across background debounce refreshes so reading/clicking
+        // never gets interrupted mid-hover!
+        if let Some(prev_hover) = self.prompt.grammar_hover.clone() {
+            match prev_hover {
+                EditorHoverIssue::Grammar {
+                    byte_range,
+                    rule_name,
+                    anchor_bounds,
+                    ..
+                } => {
+                    if let Some((new_idx, _)) = self
+                        .prompt
+                        .grammar_issues
+                        .iter()
+                        .enumerate()
+                        .find(|(_, i)| i.rule_name == rule_name && i.byte_range == byte_range)
+                    {
+                        self.prompt.grammar_hover = Some(EditorHoverIssue::Grammar {
+                            issue_idx: new_idx,
+                            byte_range,
+                            rule_name,
+                            anchor_bounds,
+                        });
+                    } else {
+                        self.prompt.grammar_hover = None;
+                        self.prompt.grammar_hover_card_bounds.set(Bounds::default());
+                    }
+                }
+                EditorHoverIssue::Spelling { .. } => {
+                    // Keep active spelling hover card alive until user acts or moves away.
+                }
+            }
+        }
         if self.prompt.grammar_nav_idx >= self.prompt.grammar_issues.len() {
             self.prompt.grammar_nav_idx = 0;
         }
@@ -2116,13 +2422,20 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn dismiss_grammar_hover(&mut self, cx: &mut Context<Self>) {
+        self.prompt.grammar_hover_leave_seq = self.prompt.grammar_hover_leave_seq.wrapping_add(1);
+        self.prompt.grammar_hover_card_bounds.set(Bounds::default());
+        if self.prompt.grammar_hover.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn update_grammar_hover(
         &mut self,
         pos: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let suppress = !self.prompt.grammar_enabled
-            || self.prompt.grammar_issues.is_empty()
+        let suppress = (!self.prompt.grammar_enabled && !self.prompt.spell_enabled)
             || self.has_blocking_modal_overlay()
             || self.overlays.active_picker.is_some()
             || self.doc.active_table_editor.is_some()
@@ -2130,41 +2443,189 @@ impl JinraiApp {
             || self.prompt.history_popup_open
             || !self.prompt.slash_matches.is_empty();
         if suppress {
-            if self.prompt.grammar_hover.take().is_some() {
+            self.dismiss_grammar_hover(cx);
+            return;
+        }
+
+        // 1. Check if pointer is currently inside the open hover card or the bridge corridor
+        //    connecting the underlined word to the card (so moving the cursor up to read or click
+        //    never collapses the popover!).
+        let pointer_in_active_card_or_bridge = if let Some(ref active) = self.prompt.grammar_hover {
+            let word_b = active.anchor_bounds();
+            let card_b = self.prompt.grammar_hover_card_bounds.get();
+            let card_valid = card_b.size.width > px(1.) && card_b.size.height > px(1.);
+            let pad = px(12.);
+            let in_card = card_valid
+                && pos.x >= card_b.origin.x - pad
+                && pos.x <= card_b.right() + pad
+                && pos.y >= card_b.origin.y - pad
+                && pos.y <= card_b.bottom() + pad;
+            let in_bridge = if card_valid {
+                let min_x = word_b.origin.x.min(card_b.origin.x) - px(10.);
+                let max_x = word_b.right().max(card_b.right()) + px(10.);
+                let min_y = word_b.origin.y.min(card_b.origin.y) - px(8.);
+                let max_y = word_b.bottom().max(card_b.bottom()) + px(8.);
+                pos.x >= min_x && pos.x <= max_x && pos.y >= min_y && pos.y <= max_y
+            } else {
+                pos.x >= word_b.origin.x - px(10.)
+                    && pos.x <= word_b.right() + px(10.)
+                    && pos.y >= word_b.origin.y - px(24.)
+                    && pos.y <= word_b.bottom() + px(10.)
+            };
+            in_card || in_bridge
+        } else {
+            false
+        };
+
+        // If cursor is directly inside the painted card itself, freeze the active card and cancel
+        // any pending leave timer so the user can comfortably read and click any button.
+        if let Some(ref active) = self.prompt.grammar_hover {
+            let card_b = self.prompt.grammar_hover_card_bounds.get();
+            let card_valid = card_b.size.width > px(1.) && card_b.size.height > px(1.);
+            let pad = px(10.);
+            if card_valid
+                && pos.x >= card_b.origin.x - pad
+                && pos.x <= card_b.right() + pad
+                && pos.y >= card_b.origin.y - pad
+                && pos.y <= card_b.bottom() + pad
+            {
+                let _ = active;
+                self.prompt.grammar_hover_leave_seq =
+                    self.prompt.grammar_hover_leave_seq.wrapping_add(1);
+                return;
+            }
+        }
+
+        // 2. Hit-test both Grammar/Style issues AND Spelling misspellings at `pos`.
+        let next_hover: Option<EditorHoverIssue> = {
+            let ed = self.prompt.input.read(cx);
+            let text = ed.value().to_string();
+            let (offset, _) = ed.index_for_mouse_position(pos);
+            let tol = px(5.);
+
+            let grammar_hit = if self.prompt.grammar_enabled {
+                self.prompt
+                    .grammar_issues
+                    .iter()
+                    .enumerate()
+                    .find_map(|(idx, issue)| {
+                        if offset < issue.byte_range.start || offset > issue.byte_range.end {
+                            return None;
+                        }
+                        let b = ed.range_to_bounds(&issue.byte_range)?;
+                        let hit = pos.x >= b.origin.x - tol
+                            && pos.x <= b.right() + tol
+                            && pos.y >= b.origin.y - tol
+                            && pos.y <= b.bottom() + tol;
+                        hit.then(|| EditorHoverIssue::Grammar {
+                            issue_idx: idx,
+                            byte_range: issue.byte_range.clone(),
+                            rule_name: issue.rule_name.clone(),
+                            anchor_bounds: b,
+                        })
+                    })
+            } else {
+                None
+            };
+
+            grammar_hit.or_else(|| {
+                if !self.prompt.spell_enabled {
+                    return None;
+                }
+                let checker = self.prompt.spell_checker.lock().ok()?;
+                if !checker.has_dictionary() {
+                    return None;
+                }
+                let file_ctx = self.workspace.editing_file.as_deref();
+                let bad_ranges = checker.check_text_for_file(&text, file_ctx);
+                bad_ranges.into_iter().find_map(|r| {
+                    if offset < r.start || offset > r.end {
+                        return None;
+                    }
+                    let b = ed.range_to_bounds(&r)?;
+                    let hit = pos.x >= b.origin.x - tol
+                        && pos.x <= b.right() + tol
+                        && pos.y >= b.origin.y - tol
+                        && pos.y <= b.bottom() + tol;
+                    if !hit {
+                        return None;
+                    }
+                    let word = text.get(r.clone())?.to_string();
+                    let suggestions = checker.suggest(&word, 4);
+                    Some(EditorHoverIssue::Spelling {
+                        byte_range: r,
+                        word,
+                        suggestions,
+                        anchor_bounds: b,
+                    })
+                })
+            })
+        };
+
+        if let Some(next) = next_hover {
+            // Cancel any pending leave timer since we're directly over an issue
+            self.prompt.grammar_hover_leave_seq =
+                self.prompt.grammar_hover_leave_seq.wrapping_add(1);
+            let same = self
+                .prompt
+                .grammar_hover
+                .as_ref()
+                .is_some_and(|cur| cur.same_target(&next));
+            if !same {
+                self.prompt.grammar_hover_card_bounds.set(Bounds::default());
+                self.prompt.grammar_hover = Some(next);
                 cx.notify();
             }
             return;
         }
 
-        let next_hover: Option<(usize, Bounds<Pixels>)> = {
-            let ed = self.prompt.input.read(cx);
-            let (offset, _) = ed.index_for_mouse_position(pos);
-            let tol = px(3.);
-            self.prompt
-                .grammar_issues
-                .iter()
-                .enumerate()
-                .find_map(|(idx, issue)| {
-                    if offset < issue.byte_range.start || offset > issue.byte_range.end {
-                        return None;
-                    }
-                    let b = ed.range_to_bounds(&issue.byte_range)?;
-                    let hit = pos.x >= b.origin.x - tol
-                        && pos.x <= b.right() + tol
-                        && pos.y >= b.origin.y - tol
-                        && pos.y <= b.bottom() + tol;
-                    hit.then_some((idx, b))
-                })
-        };
+        // 3. Not hovering any underlined word:
+        //    - Keep open indefinitely while crossing the bridge corridor or inside the card.
+        //    - If pointer drifted slightly outside (within ~80px of word or card, e.g. diagonal
+        //      reach or hand jitter), arm a forgiving 420ms grace timer before dismissing.
+        //    - If pointer moved far away (>80px from both word and card), dismiss immediately so
+        //      moving to another pane never leaves a stale card floating behind.
+        if pointer_in_active_card_or_bridge {
+            self.prompt.grammar_hover_leave_seq =
+                self.prompt.grammar_hover_leave_seq.wrapping_add(1);
+            return;
+        }
+        if let Some(ref active) = self.prompt.grammar_hover {
+            let word_b = active.anchor_bounds();
+            let card_b = self.prompt.grammar_hover_card_bounds.get();
+            let card_valid = card_b.size.width > px(1.) && card_b.size.height > px(1.);
+            let near = px(80.);
+            let near_word = pos.x >= word_b.origin.x - near
+                && pos.x <= word_b.right() + near
+                && pos.y >= word_b.origin.y - near
+                && pos.y <= word_b.bottom() + near;
+            let near_card = card_valid
+                && pos.x >= card_b.origin.x - near
+                && pos.x <= card_b.right() + near
+                && pos.y >= card_b.origin.y - near
+                && pos.y <= card_b.bottom() + near;
 
-        let changed = match (self.prompt.grammar_hover, next_hover) {
-            (None, None) => false,
-            (Some((a, _)), Some((b, _))) => a != b,
-            _ => true,
-        };
-        if changed {
-            self.prompt.grammar_hover = next_hover;
-            cx.notify();
+            if !near_word && !near_card {
+                self.dismiss_grammar_hover(cx);
+                return;
+            }
+            self.prompt.grammar_hover_leave_seq =
+                self.prompt.grammar_hover_leave_seq.wrapping_add(1);
+            let seq = self.prompt.grammar_hover_leave_seq;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(420))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.prompt.grammar_hover_leave_seq == seq
+                        && app.prompt.grammar_hover.take().is_some()
+                    {
+                        app.prompt.grammar_hover_card_bounds.set(Bounds::default());
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -3633,8 +4094,8 @@ impl JinraiApp {
                             self.doc.active_table_selected_col.map(|c| {
                                 sh.columns
                                     .get(c)
-                                    .map(|col| format!("col[{}]", col.key))
-                                    .unwrap_or_else(|| format!("col[{}]", excel_col_letter(c)))
+                                    .map(|col| format!("column[{}]", col.key))
+                                    .unwrap_or_else(|| format!("column[{}]", excel_col_letter(c)))
                             })
                         })
                         .unwrap_or_else(|| "Columns & Rows…".to_string())
@@ -3797,6 +4258,30 @@ impl JinraiApp {
                     .and_then(|&i| self.doc.active_md_sections.get(i))
                     .map(|s| s.picker_label())
                     .unwrap_or_default();
+                SharedString::from(lbl)
+            }
+            PickerKind::MarkdownPara => {
+                let lbl = self
+                    .doc
+                    .active_md_para
+                    .map(|p| format!("paragraph[{p}]"))
+                    .unwrap_or_else(|| "Paragraphs".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::MarkdownSent => {
+                let lbl = self
+                    .doc
+                    .active_md_sent
+                    .map(|s| format!("sentence[{s}]"))
+                    .unwrap_or_else(|| "Sentences".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::MarkdownWord => {
+                let lbl = self
+                    .doc
+                    .active_md_word
+                    .map(|w| format!("word[{w}]"))
+                    .unwrap_or_else(|| "Words".to_string());
                 SharedString::from(lbl)
             }
             PickerKind::ExportDoc => SharedString::from("Export"),
@@ -4390,7 +4875,7 @@ impl JinraiApp {
                     let mut items: Vec<SharedString> = Vec::with_capacity(sh.columns.len() + sh.rows.len());
                     for (c, col) in sh.columns.iter().enumerate() {
                         items.push(SharedString::from(format!(
-                            "col[{}] ({} · {})",
+                            "column[{}] ({} · {})",
                             col.key,
                             excel_col_letter(c),
                             col.header
@@ -4744,6 +5229,66 @@ impl JinraiApp {
                 } else {
                     (Vec::new(), 0)
                 }
+            }
+            PickerKind::MarkdownPara => {
+                let paras = self.active_md_paragraphs();
+                let mut items: Vec<SharedString> = Vec::with_capacity(paras.len() + 1);
+                items.push(SharedString::from(format!(
+                    "All paragraphs ({})",
+                    paras.len()
+                )));
+                for p in &paras {
+                    items.push(SharedString::from(format!(
+                        "paragraph[{}] · {}",
+                        p.index, p.preview
+                    )));
+                }
+                let sel_pos = self
+                    .doc
+                    .active_md_para
+                    .unwrap_or(0)
+                    .min(items.len().saturating_sub(1));
+                (items, sel_pos)
+            }
+            PickerKind::MarkdownSent => {
+                let sents = self.active_md_sentences();
+                let mut items: Vec<SharedString> = Vec::with_capacity(sents.len() + 1);
+                items.push(SharedString::from(format!(
+                    "Whole paragraph ({} sentences)",
+                    sents.len()
+                )));
+                for s in &sents {
+                    items.push(SharedString::from(format!(
+                        "sentence[{}] · {}",
+                        s.index, s.preview
+                    )));
+                }
+                let sel_pos = self
+                    .doc
+                    .active_md_sent
+                    .unwrap_or(0)
+                    .min(items.len().saturating_sub(1));
+                (items, sel_pos)
+            }
+            PickerKind::MarkdownWord => {
+                let words = self.active_md_words();
+                let mut items: Vec<SharedString> = Vec::with_capacity(words.len() + 1);
+                items.push(SharedString::from(format!(
+                    "Whole sentence ({} words)",
+                    words.len()
+                )));
+                for w in &words {
+                    items.push(SharedString::from(format!(
+                        "word[{}] · {}",
+                        w.index, w.text
+                    )));
+                }
+                let sel_pos = self
+                    .doc
+                    .active_md_word
+                    .unwrap_or(0)
+                    .min(items.len().saturating_sub(1));
+                (items, sel_pos)
             }
             PickerKind::ExportDoc => {
                 let mut items = Vec::new();
@@ -5367,7 +5912,7 @@ impl JinraiApp {
                 {
                     let sh_ident = format_dataspace_ident(&sh.name);
                     let rel = wb.rel_path.clone();
-                    if let Some(rest) = chosen.as_ref().strip_prefix("col[")
+                    if let Some(rest) = chosen.as_ref().strip_prefix("column[")
                         && let Some(key) = rest.split(']').next()
                         && let Some(c) = sh.columns.iter().position(|col| col.key == key)
                     {
@@ -5394,7 +5939,7 @@ impl JinraiApp {
                             self.scroll_table_row_col_into_view(None, Some(c), false);
                         }
                         self.status_text =
-                            SharedString::from(format!("{rel}::{sh_ident}.col[{col_key}]"));
+                            SharedString::from(format!("{rel}::{sh_ident}.column[{col_key}]"));
                     } else if let Some(rest) = chosen.as_ref().strip_prefix("row[")
                         && let Some(num_str) = rest.split(']').next()
                         && let Ok(row_1based) = num_str.parse::<usize>()
@@ -5671,6 +6216,36 @@ impl JinraiApp {
                     if let Some(idx) = found_idx {
                         self.select_md_section(Some(idx), Some(window), cx);
                     }
+                }
+            }
+            PickerKind::MarkdownPara => {
+                if chosen.as_ref().starts_with("All paragraphs") {
+                    self.select_md_para(None, Some(window), cx);
+                } else if let Some(rest) = chosen.as_ref().strip_prefix("paragraph[")
+                    && let Some((num_str, _)) = rest.split_once(']')
+                    && let Ok(p) = num_str.trim().parse::<usize>()
+                {
+                    self.select_md_para(Some(p), Some(window), cx);
+                }
+            }
+            PickerKind::MarkdownSent => {
+                if chosen.as_ref().starts_with("Whole paragraph") {
+                    self.select_md_sent(None, Some(window), cx);
+                } else if let Some(rest) = chosen.as_ref().strip_prefix("sentence[")
+                    && let Some((num_str, _)) = rest.split_once(']')
+                    && let Ok(s) = num_str.trim().parse::<usize>()
+                {
+                    self.select_md_sent(Some(s), Some(window), cx);
+                }
+            }
+            PickerKind::MarkdownWord => {
+                if chosen.as_ref().starts_with("Whole sentence") {
+                    self.select_md_word(None, Some(window), cx);
+                } else if let Some(rest) = chosen.as_ref().strip_prefix("word[")
+                    && let Some((num_str, _)) = rest.split_once(']')
+                    && let Ok(w) = num_str.trim().parse::<usize>()
+                {
+                    self.select_md_word(Some(w), Some(window), cx);
                 }
             }
             PickerKind::ExportDoc => {
@@ -8080,6 +8655,180 @@ impl JinraiApp {
     }
 
 
+    /// Phase 1.2: Live Typed Command Signature Help & Dataspace (`file::node`) autocomplete
+    /// inside the AI / Prompt Popover (`Alt+I` & Zen Companion).
+    pub(crate) fn compute_ai_drawer_completions(
+        &mut self,
+        val: &str,
+        cursor: usize,
+        explicit_trigger: bool,
+    ) -> (Option<ActiveSignatureHelp>, Vec<CompletionItem>, bool) {
+        self.refresh_predictive_sources();
+        let sig = self.with_command_runtime_context(|rt| inspect_command_at_cursor(val, cursor, rt));
+
+        // Always make workspace docs & active document structures available in the AI Drawer
+        // (even in Zen mode or while editing a file when Column 2 is collapsed!).
+        let active_doc_structs = {
+            let mut structs = self.doc_structures_for_prompt_cursor(val, cursor);
+            if structs.is_empty() && !self.prompt.cached_doc_structures.is_empty() {
+                structs = self.prompt.cached_doc_structures.clone();
+            }
+            structs
+        };
+        let ws_docs: Vec<String> = if !self.prompt.cached_workspace_docs.is_empty() {
+            self.prompt.cached_workspace_docs.clone()
+        } else {
+            self.workspace.files.iter().map(|f| f.rel.clone()).collect()
+        };
+        let (ws, _, raw_tok) = token_at_cursor(val, cursor);
+        let safe_cur = cursor.min(val.len());
+        let typed_tok = if safe_cur >= ws && val.is_char_boundary(ws) && val.is_char_boundary(safe_cur) {
+            &val[ws..safe_cur]
+        } else {
+            raw_tok
+        };
+        let is_dataspace_trigger = typed_tok.contains("::") || typed_tok.starts_with('@');
+
+        let dict_suggs = if explicit_trigger {
+            self.dict_completions_for_cursor(val, cursor, 10)
+        } else {
+            Vec::new()
+        };
+        let pctx = PredictiveContext {
+            prompt: val,
+            cursor: Some(cursor),
+            history: &self.prompt.history,
+            session_vocab: &self.prompt.session_vocab,
+            workspace_docs: &ws_docs,
+            doc_structures: &active_doc_structs,
+            comfy_images: if self.comfy.diffusion_enabled {
+                &self.prompt.cached_comfy_images
+            } else {
+                &[]
+            },
+            spell_suggestions: &[],
+            dict_completions: &dict_suggs,
+        };
+
+        let mut merged: Vec<CompletionItem> = Vec::new();
+        if let Some(ref s) = sig {
+            for item in &s.completions {
+                if !merged.iter().any(|m| m.full_text == item.full_text) {
+                    merged.push(item.clone());
+                }
+            }
+        }
+        let should_collect_predictive =
+            explicit_trigger || is_dataspace_trigger || self.ai_drawer.completion_open;
+        if should_collect_predictive {
+            for item in suggest_completions(&pctx, 12) {
+                if !explicit_trigger
+                    && is_dataspace_trigger
+                    && !matches!(
+                        item.source,
+                        SuggestionSource::DocStructure | SuggestionSource::WorkspaceDoc
+                    )
+                {
+                    continue;
+                }
+                if !merged.iter().any(|m| m.full_text == item.full_text) {
+                    merged.push(item);
+                }
+            }
+        }
+        merged.truncate(12);
+        let auto_open = (explicit_trigger || is_dataspace_trigger) && !merged.is_empty();
+        (sig, merged, auto_open)
+    }
+
+    pub(crate) fn on_ai_drawer_changed(&mut self, cx: &mut Context<Self>) {
+        let (val, cursor) = {
+            let inp = self.ai_drawer.input.read(cx);
+            (inp.value().to_string(), inp.cursor())
+        };
+        self.ai_drawer.slash_matches = filter_slash_commands(&val);
+        self.ai_drawer.slash_idx = 0;
+        self.ai_drawer.slash_scroll.scroll_to_item(0);
+
+        if !self.ai_drawer.slash_matches.is_empty() {
+            self.ai_drawer.active_signature_help = None;
+            self.ai_drawer.completion_items.clear();
+            self.ai_drawer.completion_open = false;
+            self.ai_drawer.completion_idx = 0;
+            cx.notify();
+            return;
+        }
+
+        let was_open = self.ai_drawer.completion_open;
+        let (sig, items, auto_open) = self.compute_ai_drawer_completions(&val, cursor, false);
+        self.ai_drawer.active_signature_help = sig;
+        if auto_open || (was_open && !items.is_empty()) {
+            self.ai_drawer.completion_items = items;
+            self.ai_drawer.completion_open = true;
+            self.ai_drawer.completion_idx = self
+                .ai_drawer
+                .completion_idx
+                .min(self.ai_drawer.completion_items.len().saturating_sub(1));
+        } else {
+            self.ai_drawer.completion_items.clear();
+            self.ai_drawer.completion_open = false;
+            self.ai_drawer.completion_idx = 0;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_ai_drawer_completions(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (val, cursor) = {
+            let inp = self.ai_drawer.input.read(cx);
+            (inp.value().to_string(), inp.cursor())
+        };
+        self.ai_drawer.slash_matches.clear();
+        let (sig, items, _) = self.compute_ai_drawer_completions(&val, cursor, true);
+        self.ai_drawer.active_signature_help = sig;
+        self.ai_drawer.completion_items = items;
+        self.ai_drawer.completion_open = !self.ai_drawer.completion_items.is_empty();
+        self.ai_drawer.completion_idx = 0;
+        self.ai_drawer.completion_scroll.scroll_to_item(0);
+        if !self.ai_drawer.completion_open {
+            self.status_text = SharedString::from("No command or dataspace completions at cursor");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn accept_ai_drawer_completion_text(
+        &mut self,
+        full_text: String,
+        cursor_after: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let safe_cur = cursor_after.min(full_text.len());
+        self.ai_drawer.completion_open = false;
+        self.ai_drawer.completion_items.clear();
+        self.ai_drawer.completion_idx = 0;
+        self.ai_drawer.input.update(cx, |inp, cx| {
+            inp.set_value(full_text, window, cx);
+            inp.set_selections(vec![(safe_cur..safe_cur, false)], cx);
+            inp.focus(window, cx);
+        });
+        self.on_ai_drawer_changed(cx);
+    }
+
+    pub(crate) fn accept_ai_drawer_completion(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = self.ai_drawer.completion_items.get(idx).cloned() {
+            self.accept_ai_drawer_completion_text(item.full_text, item.cursor_after, window, cx);
+        }
+    }
+
     pub(crate) fn run_ai_drawer_command(&mut self, raw_cmd: String, window: &mut Window, cx: &mut Context<Self>) {
         let raw = raw_cmd.trim().to_string();
         if raw.is_empty() {
@@ -8087,6 +8836,10 @@ impl JinraiApp {
         }
         self.ai_drawer.slash_matches.clear();
         self.ai_drawer.slash_idx = 0;
+        self.ai_drawer.active_signature_help = None;
+        self.ai_drawer.completion_items.clear();
+        self.ai_drawer.completion_open = false;
+        self.ai_drawer.completion_idx = 0;
 
         // Commit any in-flight active cell edit before sending live table context to Ollama or a command
         if self.doc.active_table_editor.is_some() {
@@ -8990,7 +9743,13 @@ impl JinraiApp {
                             "AI replied with commentary only — no prompt changes applied",
                         );
                     } else {
+                        let reply_for_actions = final_text.clone();
                         app.commit_ai_drawer_turn(final_text, cx);
+                        app.apply_validated_llm_actions_from_reply(
+                            &reply_for_actions,
+                            Some(window),
+                            cx,
+                        );
                         app.status_text = SharedString::from("AI Assistant ready — Insert, Replace, or Copy");
                     }
                 } else {
@@ -9162,7 +9921,13 @@ impl JinraiApp {
                             "AI replied with commentary only — no file changes applied",
                         );
                     } else {
+                        let reply_for_actions = final_text.clone();
                         app.commit_ai_drawer_turn(final_text, cx);
+                        app.apply_validated_llm_actions_from_reply(
+                            &reply_for_actions,
+                            Some(window),
+                            cx,
+                        );
                         app.status_text = SharedString::from("AI Assistant ready — Insert, Replace, or Copy");
                     }
                 }

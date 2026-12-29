@@ -433,15 +433,15 @@ pub enum SuggestionSource {
 impl SuggestionSource {
     pub fn tag(self) -> &'static str {
         match self {
-            Self::Spelling => "spell",
+            Self::Spelling => "spelling",
             Self::Grammar => "grammar",
-            Self::History => "hist",
-            Self::WorkspaceDoc => "doc",
-            Self::DocStructure => "node",
-            Self::ComfyImage => "img",
+            Self::History => "history",
+            Self::WorkspaceDoc => "document",
+            Self::DocStructure => "field",
+            Self::ComfyImage => "image",
             Self::SessionWord => "word",
-            Self::Dictionary => "dict",
-            Self::SlashCommand => "cmd",
+            Self::Dictionary => "dictionary",
+            Self::SlashCommand => "command",
         }
     }
 }
@@ -456,6 +456,61 @@ pub struct CompletionItem {
     /// The suffix appended to the current prompt (for Fish-style inline ghost display).
     pub ghost_suffix: String,
     pub source: SuggestionSource,
+}
+
+impl CompletionItem {
+    /// Returns a crisp, full-word semantic badge for this completion item (`document`, `section`,
+    /// `paragraph`, `sentence`, `word`, `column`, `row`, `cell`, `range`, `page`, `slide`,
+    /// `sheet`, `line`, `field`, `option`, `command`, `spelling`, `grammar`, `history`, etc.).
+    pub fn badge(&self) -> &'static str {
+        match self.source {
+            SuggestionSource::DocStructure => {
+                let raw = self.label.trim();
+                let body = raw.rsplit_once("::").map_or(raw, |(_, r)| r);
+                let tail = body.rsplit_once('.').map_or(body, |(_, t)| t);
+                let low = tail.to_ascii_lowercase();
+                if low.starts_with("section[") || low.starts_with('#') {
+                    "section"
+                } else if low.starts_with("paragraph[") {
+                    "paragraph"
+                } else if low.starts_with("sentence[") {
+                    "sentence"
+                } else if low.starts_with("word[") {
+                    "word"
+                } else if low.starts_with("column[") {
+                    "column"
+                } else if low.starts_with("row[") {
+                    "row"
+                } else if low.starts_with("cell[") {
+                    "cell"
+                } else if low.starts_with("range[") {
+                    "range"
+                } else if low.starts_with("page[") {
+                    "page"
+                } else if low.starts_with("slide[") {
+                    "slide"
+                } else if low.starts_with("sheet[") {
+                    "sheet"
+                } else if low.starts_with("line[")
+                    || (low.starts_with('l')
+                        && low.len() >= 2
+                        && low.as_bytes()[1].is_ascii_digit())
+                {
+                    "line"
+                } else {
+                    "field"
+                }
+            }
+            SuggestionSource::SlashCommand => {
+                if self.label.trim_start().starts_with('/') {
+                    "command"
+                } else {
+                    "option"
+                }
+            }
+            other => other.tag(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -743,9 +798,11 @@ fn expects_doc_structure_arg(before_tok: &str) -> bool {
                 | "field"
                 | "tag"
                 | "column"
-                | "col"
                 | "sheet"
                 | "section"
+                | "paragraph"
+                | "sentence"
+                | "word"
                 | "slide"
                 | "page"
                 | "row"
@@ -923,7 +980,16 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                 // Never recycle invalid 0-based tabular/document axes from history into autocomplete
                 // unless the active document literally defines that exact structural symbol.
                 let t_low = trimmed.to_ascii_lowercase();
-                let has_zero_axis = ["col[0]", "row[0]", "section[0]", "page[0]", "slide[0]"]
+                let has_zero_axis = [
+                    "column[0]",
+                    "row[0]",
+                    "section[0]",
+                    "paragraph[0]",
+                    "sentence[0]",
+                    "word[0]",
+                    "page[0]",
+                    "slide[0]",
+                ]
                     .iter()
                     .any(|pat| {
                         t_low.contains(pat)

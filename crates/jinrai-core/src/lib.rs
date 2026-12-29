@@ -1,5 +1,6 @@
 pub mod changelog;
 pub mod comfy;
+pub mod command_schema;
 pub mod config;
 pub mod creative;
 pub mod dataspace;
@@ -51,6 +52,11 @@ pub use comfy::{
     resolve_comfy_workflow, sanitize_active_comfy_prompt, sanitize_draw_render_cards,
     sanitize_draw_render_prompt, strip_markdown_to_plain_text,
 };
+pub use command_schema::{
+    ActiveSignatureHelp, COMMAND_SCHEMAS, CommandRuntimeContext, CommandSchema, ParamKind,
+    ParamSpec, ValidatedLlmAction, command_schema_signature, extract_validated_llm_actions,
+    find_command_schema, inspect_command_at_cursor, validate_single_llm_action,
+};
 pub use config::{
     ComfyUiConfig, ComfyWorkflowProfile, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette,
     UiConfig, WorkspaceConfig, default_comfy_output_dir, load_omarchy_palette, parse_hex_rgb,
@@ -64,10 +70,10 @@ pub use creative::{
     parse_board_args, parse_diverge_args, parse_mood_args, roll_spark,
 };
 pub use dataspace::{
-    DataspaceAddress, DataspaceSegment, IntentOverride, PromptIntent, classify_prompt_intent,
-    detect_image_prompt_context_intent, detect_natural_web_search_intent,
+    DataspaceAddress, DataspaceSegment, IntentOverride, MarkdownProseQuery, PromptIntent,
+    classify_prompt_intent, detect_image_prompt_context_intent, detect_natural_web_search_intent,
     extract_dataspace_addresses, format_dataspace_ident, is_bare_dataspace_ident,
-    is_question_prompt, join_dataspace_segment, strip_file_anchor,
+    is_question_prompt, join_dataspace_segment, parse_one_based_range, strip_file_anchor,
 };
 pub use diagrams::{
     ChartCommandSpec, ChartDataset, ChartKind, ChartPoint, DiagramPalette, RenderedSvg,
@@ -219,12 +225,14 @@ pub use stream_guard::{
     detect_tail_repetition, model_family_hint, repeat_penalty_warning,
 };
 pub use structured::{
-    LineIndex, LoadedStructuredDoc, MarkdownSection, NodeKind, ProposedStructuredSplice,
-    StructuralNode, StructuredFormat, StructuredTargetSlice, StructuredValidation,
-    analyze_structured_doc, apply_structured_splice, apply_text_or_markdown_splice, build_structured_context_for_llm,
+    LineIndex, LoadedStructuredDoc, MarkdownParagraph, MarkdownSection, MarkdownSentence,
+    MarkdownWord, NodeKind, ProposedStructuredSplice, StructuralNode, StructuredFormat,
+    StructuredTargetSlice, StructuredValidation, analyze_structured_doc, apply_structured_splice,
+    apply_text_or_markdown_splice, build_structured_context_for_llm, extract_markdown_prose_slice,
     extract_structured_splices, find_markdown_section, format_structured_document,
-    index_markdown_sections, is_structured_path, resolve_structured_targets,
-    splice_markdown_section,
+    index_markdown_paragraphs, index_markdown_sections, index_paragraph_sentences,
+    index_sentence_words, index_span_words, is_structured_path, resolve_structured_targets,
+    splice_markdown_prose_slice, splice_markdown_section,
 };
 pub use tables::{
     CellValue, ColumnProfile, ColumnType, DelimitedConfig, LoadedWorkbook, MAX_TABLE_FILE_BYTES,

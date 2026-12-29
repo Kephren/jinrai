@@ -116,8 +116,61 @@ pub struct DataspaceAddress {
 }
 
 const CANONICAL_AXES: &[&str] = &[
-    "sheet", "row", "col", "cell", "range", "section", "page", "slide", "line",
+    "sheet",
+    "row",
+    "column",
+    "cell",
+    "range",
+    "section",
+    "paragraph",
+    "sentence",
+    "word",
+    "page",
+    "slide",
+    "line",
 ];
+
+/// Parses a 1-based single index (`"2"` -> `(2, 2)`) or inclusive range (`"2..5"`, `"2..=5"` -> `(2, 5)`).
+/// Rejects 0 or non-numeric inputs.
+pub fn parse_one_based_range(arg: &str) -> Option<(usize, usize)> {
+    let trimmed = arg.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((a_raw, b_raw)) = trimmed
+        .split_once("..=")
+        .or_else(|| trimmed.split_once(".."))
+    {
+        let a = a_raw.trim().parse::<usize>().ok()?;
+        let b = b_raw.trim().parse::<usize>().ok()?;
+        if a == 0 || b == 0 {
+            return None;
+        }
+        return Some((a.min(b), a.max(b)));
+    }
+    let n = trimmed.parse::<usize>().ok()?;
+    if n == 0 {
+        return None;
+    }
+    Some((n, n))
+}
+
+/// Decoded Markdown / plain-text prose depth query from a `DataspaceAddress`
+/// (e.g. `chapter1.md::section[intro].paragraph[2].sentence[1].word[3]`, `notes.md::paragraph[1..3]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarkdownProseQuery {
+    pub section: Option<String>,
+    pub para_range: Option<(usize, usize)>,
+    pub sent_range: Option<(usize, usize)>,
+    pub word_range: Option<(usize, usize)>,
+    pub line_range: Option<(usize, usize)>,
+}
+
+impl MarkdownProseQuery {
+    pub fn has_prose_target(&self) -> bool {
+        self.para_range.is_some() || self.sent_range.is_some() || self.word_range.is_some()
+    }
+}
 
 impl DataspaceAddress {
     /// Parses a canonical Phase 15 address (`file.xlsx::Projections.row[2].revenue`,
@@ -342,8 +395,8 @@ impl DataspaceAddress {
                 DataspaceSegment::Axis { name, arg } if name == "row" => {
                     rest_parts.push(format!("row {arg}"));
                 }
-                DataspaceSegment::Axis { name, arg } if name == "col" => {
-                    rest_parts.push(format!("col {arg}"));
+                DataspaceSegment::Axis { name, arg } if name == "column" => {
+                    rest_parts.push(format!("column {arg}"));
                 }
                 DataspaceSegment::Axis { arg, .. } => {
                     rest_parts.push(arg.clone());
@@ -384,6 +437,37 @@ impl DataspaceAddress {
             }
         }
         String::new()
+    }
+
+    /// Translates into a structured Markdown/plain-text prose query supporting
+    /// `section[slug]`, `paragraph[N]`, `paragraph[A..B]`, `sentence[N]`, `sentence[A..B]`,
+    /// `word[N]`, `word[A..B]`, and `L1..L5`.
+    pub fn to_markdown_prose_query(&self) -> MarkdownProseQuery {
+        let mut q = MarkdownProseQuery::default();
+        for seg in &self.segments {
+            match seg {
+                DataspaceSegment::Axis { name, arg } if name == "section" => {
+                    q.section = Some(format!("#{arg}"));
+                }
+                DataspaceSegment::Axis { name, arg } if name == "paragraph" => {
+                    q.para_range = parse_one_based_range(arg);
+                }
+                DataspaceSegment::Axis { name, arg } if name == "sentence" => {
+                    q.sent_range = parse_one_based_range(arg);
+                }
+                DataspaceSegment::Axis { name, arg } if name == "word" => {
+                    q.word_range = parse_one_based_range(arg);
+                }
+                DataspaceSegment::LineRange { start, end } => {
+                    q.line_range = Some((*start, *end));
+                }
+                DataspaceSegment::Ident(s) if q.section.is_none() => {
+                    q.section = Some(s.clone());
+                }
+                _ => {}
+            }
+        }
+        q
     }
 
     /// Translates into a PDF page or Slide Deck slide query.
@@ -872,15 +956,15 @@ mod tests {
 
         // 2. Special characters (slashes, spaces, symbols) bracket-quoted without / ambiguity
         let a2 = DataspaceAddress::parse(
-            r#"q1.xlsx::["Q1 / Q2 Budget"].col["Revenue ($)"]"#,
+            r#"q1.xlsx::["Q1 / Q2 Budget"].column["Revenue ($)"]"#,
         )
         .unwrap();
         assert_eq!(a2.file.as_deref(), Some("q1.xlsx"));
         assert_eq!(
             a2.format_canonical(),
-            r#"q1.xlsx::["Q1 / Q2 Budget"].col["Revenue ($)"]"#
+            r#"q1.xlsx::["Q1 / Q2 Budget"].column["Revenue ($)"]"#
         );
-        assert_eq!(a2.to_table_query(), "Q1 / Q2 Budget!col Revenue ($)");
+        assert_eq!(a2.to_table_query(), "Q1 / Q2 Budget!column Revenue ($)");
 
         // 3. XML attribute addressing without leading `/`
         let a3 = DataspaceAddress::parse(r#"order.xml::order.customer[id="CUST-88"].name"#).unwrap();
@@ -1059,5 +1143,41 @@ mod tests {
         assert!(detect_image_prompt_context_intent("Refine the image prompt for moody rim lighting", false));
         assert!(detect_image_prompt_context_intent("Make the lighting warmer and change the background", true));
         assert!(!detect_image_prompt_context_intent("Make the lighting warmer", false));
+    }
+
+    #[test]
+    fn dataspace_v2_parses_para_sent_and_range_addresses() {
+        assert_eq!(parse_one_based_range("2"), Some((2, 2)));
+        assert_eq!(parse_one_based_range("2..5"), Some((2, 5)));
+        assert_eq!(parse_one_based_range("5..=2"), Some((2, 5)));
+        assert_eq!(parse_one_based_range("0"), None);
+
+        // Strictly full-word canonical axes (`paragraph`, `sentence`, `word`, `column`)
+        let a = DataspaceAddress::parse("chapters/01.md::section[opening].paragraph[2].sentence[1].word[3]").unwrap();
+        assert_eq!(a.file.as_deref(), Some("chapters/01.md"));
+        assert_eq!(
+            a.format_canonical(),
+            "chapters/01.md::section[opening].paragraph[2].sentence[1].word[3]"
+        );
+        let pq = a.to_markdown_prose_query();
+        assert_eq!(pq.section.as_deref(), Some("#opening"));
+        assert_eq!(pq.para_range, Some((2, 2)));
+        assert_eq!(pq.sent_range, Some((1, 1)));
+        assert_eq!(pq.word_range, Some((3, 3)));
+
+        let r = DataspaceAddress::parse("notes.md::paragraph[1..3]").unwrap();
+        assert_eq!(r.format_canonical(), "notes.md::paragraph[1..3]");
+        let pq_r = r.to_markdown_prose_query();
+        assert_eq!(pq_r.section, None);
+        assert_eq!(pq_r.para_range, Some((1, 3)));
+        assert_eq!(pq_r.sent_range, None);
+
+        let tr = DataspaceAddress::parse("budget.csv::row[2..5]").unwrap();
+        assert_eq!(tr.format_canonical(), "budget.csv::row[2..5]");
+        assert_eq!(tr.to_table_query(), "row 2..5");
+
+        let tc = DataspaceAddress::parse("budget.xlsx::Projections.column[1..3]").unwrap();
+        assert_eq!(tc.format_canonical(), "budget.xlsx::Projections.column[1..3]");
+        assert_eq!(tc.to_table_query(), "Projections!column 1..3");
     }
 }

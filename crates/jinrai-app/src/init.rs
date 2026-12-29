@@ -142,6 +142,9 @@ impl JinraiApp {
             PickerKind::WordSection,
             PickerKind::DeckSlide,
             PickerKind::MarkdownSection,
+            PickerKind::MarkdownPara,
+            PickerKind::MarkdownSent,
+            PickerKind::MarkdownWord,
             PickerKind::ExportDoc,
             PickerKind::DeckCompareA,
             PickerKind::DeckCompareB,
@@ -692,11 +695,7 @@ impl JinraiApp {
                     this.submit_ai_drawer(window, cx);
                 }
                 InputEvent::Change => {
-                    let val = this.ai_drawer.input.read(cx).value().to_string();
-                    this.ai_drawer.slash_matches = filter_slash_commands(&val);
-                    this.ai_drawer.slash_idx = 0;
-                    this.ai_drawer.slash_scroll.scroll_to_item(0);
-                    cx.notify();
+                    this.on_ai_drawer_changed(cx);
                 }
                 _ => {}
             },
@@ -1344,6 +1343,8 @@ impl JinraiApp {
                 find_error: None,
                 find_input,
                 global_search_open: false,
+                global_search_scope: GlobalSearchScope::All,
+                global_search_scope_counts: [0; 4],
                 global_search_sort_newest: false,
                 global_search_hits: Vec::new(),
                 global_search_ws_hits: Vec::new(),
@@ -1357,6 +1358,7 @@ impl JinraiApp {
                 render_prompt_expanded: std::collections::HashSet::new(),
                 edit_blocks_expanded: std::collections::HashSet::new(),
                 pending_validator_repairs: HashMap::new(),
+                pending_llm_actions: Vec::new(),
                 turn_actions_popover: None,
                 cached_transcript_raw: String::new(),
             },
@@ -1409,6 +1411,8 @@ impl JinraiApp {
                 grammar_debounce_seq: 0,
                 grammar_nav_idx: 0,
                 grammar_hover: None,
+                grammar_hover_card_bounds: Rc::new(Cell::new(Bounds::default())),
+                grammar_hover_leave_seq: 0,
                 autocorrect_enabled,
                 last_autocorrect: None,
                 pending_autocorrect: None,
@@ -1424,6 +1428,7 @@ impl JinraiApp {
                 preflight_open: false,
                 preflight_report: None,
                 preflight_target_is_prompt: true,
+                active_signature_help: None,
                 vim_enabled,
                 vim: VimEngine::default(),
                 vim_cmd_input,
@@ -1498,6 +1503,11 @@ impl JinraiApp {
                 slash_matches: Vec::new(),
                 slash_idx: 0,
                 slash_scroll: ScrollHandle::new(),
+                active_signature_help: None,
+                completion_items: Vec::new(),
+                completion_idx: 0,
+                completion_scroll: ScrollHandle::new(),
+                completion_open: false,
                 reply_raw: String::new(),
                 history: Vec::new(),
                 pending_prompt: None,
@@ -1692,6 +1702,9 @@ impl JinraiApp {
                 pending_structured_scroll: None,
                 active_md_sections: Vec::new(),
                 active_md_section: None,
+                active_md_para: None,
+                active_md_sent: None,
+                active_md_word: None,
                 active_pdf: None,
                 active_pdf_page: 0,
                 active_pdf_loading: false,

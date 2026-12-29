@@ -40,11 +40,11 @@ use gpui_kit::{
 use gpui_kit::base::input::{TextDecoration, TextDecorationCollection};
 use gpui_kit::gpui::{StrikethroughStyle, UnderlineStyle};
 use jinrai_core::{
-    AutocorrectEdit, BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
+    ActiveSignatureHelp, AutocorrectEdit, BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
     ChangelogRelease, ChartDataset, ChartKind, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
     ComfyClient, ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
-    ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, CreativeSpark,
+    ComfyServerInfo, ComfyWorkflowSummary, CommandRuntimeContext, CompletionItem, CreativeSpark,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
     DeckMetaDiffEntry, DeckScope, DelimitedConfig,
     DiagramPalette, DiffSummary, DiscoveredServer, DiscoveryTargetKind, DivergeCard, DivergePreset,
@@ -59,7 +59,8 @@ use jinrai_core::{
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
     LoadedWordDoc, LoadedWorkbook, LocalSubnetInfo, MAX_AUTO_RENDER_IMAGES, MAX_WORKSPACE_PINS,
     MOODBOARD_FILENAME,
-    ManuscriptStats, MarkdownSection,
+    ManuscriptStats, MarkdownParagraph, MarkdownProseQuery, MarkdownSection, MarkdownSentence,
+    MarkdownWord,
     MatrixAxis, MatrixRunSpec, ModelProbeOutcome, ModelSamplingProfile, MoodFrame,
     OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PIN_BUDGET_WARN_RATIO,
     ParsedPromptCard, PngComfyMeta, PredictiveContext, PreflightReport, ProjectScaffoldKind,
@@ -75,7 +76,8 @@ use jinrai_core::{
     SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
     StructuredTargetSlice, StructuredValidation, StyleGuideRules, SuggestionSource, TableFileKind,
     TableSheet,
-    TableSnippetTarget, TableSortDir, TableSortSpec, TurnKind, TurnRecord, VimEffect, VimEngine,
+    TableSnippetTarget, TableSortDir, TableSortSpec, TurnKind, TurnRecord, ValidatedLlmAction,
+    VimEffect, VimEngine,
     VimExAction, VimMode,
     WEB_FETCH_MAX_CHARS, WordWebConstellation, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
     WorkspacePin, WorkspaceSearchHit, WorkspaceStyleBaseline, analyze_manuscript, analyze_prose,
@@ -116,8 +118,9 @@ use jinrai_core::{
     export_manuscript_markdown, export_workbook_to_path, export_workspace_document,
     extract_best_snippet, extract_dataspace_addresses, extract_diverge_cards,
     extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
-    extract_local_file_paths, extract_markdown_tables_as_csv, extract_mood_frames,
+    extract_local_file_paths, extract_markdown_prose_slice, extract_markdown_tables_as_csv, extract_mood_frames,
     extract_png_comfy_meta, extract_prompt_cards, extract_structured_prompt_cards,
+    extract_validated_llm_actions, inspect_command_at_cursor,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patch_errors, extract_table_patches,
     extract_table_snippet, filter_changelog, filter_slash_commands, find_markdown_section,
@@ -126,7 +129,8 @@ use jinrai_core::{
     format_local_iso_minute, format_local_iso_minute_from_ns, format_local_timeline_stamp,
     format_rendered_images_markdown, format_structured_document, format_table_patch_json,
     format_voice_analytics_markdown, format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
-    index_markdown_sections, install_lexicon_with_options, is_binary_workspace_path, is_deck_path,
+    index_markdown_paragraphs, index_markdown_sections, index_paragraph_sentences,
+    index_sentence_words, install_lexicon_with_options, is_binary_workspace_path, is_deck_path,
     is_html_path,
     is_local_or_lan_url, is_ollama_cloud_model, is_standard_cloud_preset,
     is_manuscript_workspace, is_pdf_path, is_pure_rerender_active_prompt, is_readonly_doc_path,
@@ -166,7 +170,7 @@ use jinrai_core::{
     scaffold_manuscript_workspace,
     scaffold_project_workspace, scan_deck_items, scan_workspace_file_stamps,
     search_manuscript_continuity, search_prompt_history, serialize_sheet_delimited,
-    splice_markdown_section, stream_provider_chat, strip_file_anchor, strip_file_proposal_blocks,
+    splice_markdown_prose_slice, splice_markdown_section, stream_provider_chat, strip_file_anchor, strip_file_proposal_blocks,
     strip_reverse_query_prefix, timeline_needs_date,
     strip_markdown_to_plain_text,
     suggest_completions,
@@ -623,14 +627,9 @@ impl Render for JinraiApp {
                     return;
                 }
                 let Some((kind, start_pos, start_size)) = this.layout.active_resize else {
-                    if ev.dragging()
-                        || this.has_open_dropdown(cx)
-                        || this.has_blocking_modal_overlay()
-                    {
-                        if this.prompt.grammar_hover.take().is_some() {
-                            cx.notify();
-                        }
-                    } else {
+                    if this.has_open_dropdown(cx) || this.has_blocking_modal_overlay() {
+                        this.dismiss_grammar_hover(cx);
+                    } else if !ev.dragging() {
                         this.update_grammar_hover(ev.position, cx);
                     }
                     return;
@@ -1744,8 +1743,8 @@ impl Render for JinraiApp {
                     )
                 },
             )
-            .when_some(self.prompt.grammar_hover, |el, (idx, bounds)| {
-                el.child(self.render_grammar_hover_popover(idx, bounds, cx))
+            .when_some(self.prompt.grammar_hover.clone(), |el, hover| {
+                el.child(self.render_grammar_hover_popover(hover, cx))
             })
             .when_some(self.overlays.modal_drag, |el, drag| {
                 el.child(

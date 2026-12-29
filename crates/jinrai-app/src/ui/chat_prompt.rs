@@ -1038,6 +1038,47 @@ impl JinraiApp {
                             })),
                     ),
             )
+            .child({
+                let [c_guide, c_ws_fts, c_chat, c_meta] = self.results.global_search_scope_counts;
+                let c_ws = c_ws_fts + self.results.global_search_ws_semantic_hits.len();
+                let c_all = c_guide + c_ws + c_chat + c_meta;
+                let has_q = !query_str.is_empty();
+                let mut tabs = div()
+                    .id("gsearch-scope-tabs")
+                    .test_support()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5();
+                for scope in GlobalSearchScope::ALL {
+                    let active = self.results.global_search_scope == scope;
+                    let cnt = match scope {
+                        GlobalSearchScope::All => c_all,
+                        GlobalSearchScope::Guides => c_guide,
+                        GlobalSearchScope::Workspace => c_ws,
+                        GlobalSearchScope::Sessions => c_chat,
+                        GlobalSearchScope::Meta => c_meta,
+                    };
+                    let lbl = if has_q {
+                        format!("{} ({cnt})", scope.label())
+                    } else {
+                        scope.label().to_string()
+                    };
+                    let mut btn = Button::new(SharedString::from(format!(
+                        "gsearch-scope-{}",
+                        scope.id_suffix()
+                    )))
+                    .small()
+                    .label(lbl)
+                    .tooltip("Filter Global Search scope (Tab / Shift+Tab cycles)")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_global_search_scope(scope, window, cx);
+                    }));
+                    btn = if active { btn.primary() } else { btn.outline() };
+                    tabs = tabs.child(btn);
+                }
+                tabs
+            })
             .child(
                 div()
                     .w_full()
@@ -2224,6 +2265,14 @@ impl JinraiApp {
             .when(self.prompt.preflight_open, |el| {
                 el.child(self.render_preflight_strip(cx))
             })
+            .when(
+                self.workspace.editing_file.is_none()
+                    && self.prompt.active_signature_help.is_some(),
+                |el| el.child(self.render_command_signature_strip(cx)),
+            )
+            .when(!self.results.pending_llm_actions.is_empty(), |el| {
+                el.child(self.render_llm_actions_bar(cx))
+            })
             .child(if self.doc.active_table_editor.is_some() {
                 div()
                     .flex_1()
@@ -2264,11 +2313,14 @@ impl JinraiApp {
                                     && (ks.key == "space" || ks.key == " "))
                                     || (cfg!(target_os = "macos")
                                         && !ks.modifiers.control
-                                        && !ks.modifiers.shift
-                                        && ks.modifiers.alt
-                                        && ((!ks.modifiers.platform && ks.key == "escape")
-                                            || (ks.modifiers.platform
-                                                && (ks.key == "space" || ks.key == " "))));
+                                        && ((ks.modifiers.platform
+                                            && ks.modifiers.shift
+                                            && !ks.modifiers.alt
+                                            && (ks.key == "space" || ks.key == " "))
+                                            || (ks.modifiers.alt
+                                                && !ks.modifiers.platform
+                                                && !ks.modifiers.shift
+                                                && ks.key == "escape")));
                                 if is_completion_chord {
                                     this.open_floating_completions(window, cx);
                                     cx.stop_propagation();
@@ -5273,12 +5325,16 @@ impl JinraiApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(move |this, _, window, cx| {
+                                                    let end_pos = fill.len();
                                                     this.ai_drawer.input.update(cx, |inp, cx| {
                                                         inp.set_value(fill.clone(), window, cx);
+                                                        inp.set_selections(
+                                                            vec![(end_pos..end_pos, false)],
+                                                            cx,
+                                                        );
                                                         inp.focus(window, cx);
                                                     });
-                                                    this.ai_drawer.slash_matches.clear();
-                                                    cx.notify();
+                                                    this.on_ai_drawer_changed(cx);
                                                 }),
                                             )
                                             .flex()
@@ -5321,6 +5377,28 @@ impl JinraiApp {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                let ks = &ev.keystroke;
+                                let is_completion_chord = (ks.modifiers.control
+                                    && !ks.modifiers.alt
+                                    && !ks.modifiers.platform
+                                    && !ks.modifiers.shift
+                                    && (ks.key == "space" || ks.key == " "))
+                                    || (cfg!(target_os = "macos")
+                                        && !ks.modifiers.control
+                                        && ((ks.modifiers.platform
+                                            && ks.modifiers.shift
+                                            && !ks.modifiers.alt
+                                            && (ks.key == "space" || ks.key == " "))
+                                            || (ks.modifiers.alt
+                                                && !ks.modifiers.platform
+                                                && !ks.modifiers.shift
+                                                && ks.key == "escape")));
+                                if is_completion_chord {
+                                    this.open_ai_drawer_completions(window, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
                             .child(
                                 Input::new(&self.ai_drawer.input)
                                     .id("zen-comp-input")
@@ -5408,6 +5486,12 @@ impl JinraiApp {
                     .children(pinned_refs_strip)
                     .child(quick_row)
                     .children(slash_list)
+                    .when(
+                        self.ai_drawer.active_signature_help.is_some()
+                            || (self.ai_drawer.completion_open
+                                && !self.ai_drawer.completion_items.is_empty()),
+                        |el| el.child(self.render_ai_drawer_syntax_and_completions("zen-comp", cx)),
+                    )
                     .child(prompt_bar)
                     .into_any_element()
             }
@@ -5909,49 +5993,185 @@ impl JinraiApp {
             .into_any_element()
     }
 
-    /// Truly floating (`deferred(anchored(...))`) hover card for grammar & style issues.
-    /// Mounted at the root overlay layer so it NEVER participates in the Prompt `Editor`'s
-    /// flex container and therefore causes 0.0px layout shift on the wrapped text block.
+    /// Truly floating (`deferred(anchored(...))`) persistent, interactive hover card for both
+    /// Spelling misspellings and Grammar / Style notes.
+    /// Mounted at the root overlay layer so it causes 0.0px layout shift, captures its own
+    /// painted bounds so moving the pointer onto the card keeps it open, and provides 1-click
+    /// fix / dictionary / mute actions directly inside the card.
+    #[inline(never)]
     pub(crate) fn render_grammar_hover_popover(
         &self,
-        issue_idx: usize,
-        anchor_bounds: Bounds<Pixels>,
+        hover: EditorHoverIssue,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let Some(issue) = self.prompt.grammar_issues.get(issue_idx) else {
-            return div().into_any_element();
-        };
+    ) -> AnyElement {
         let theme = cx.theme();
-        let accent = match issue.severity {
-            GrammarSeverity::Grammar => theme.warning,
-            GrammarSeverity::Style => theme.primary,
-        };
-        let badge = match issue.rule_name.as_str() {
-            RULE_PROJECT_TYPO => "Project Typo".to_string(),
-            RULE_STYLE_GUIDE => "Style Guide".to_string(),
-            RULE_ACRONYM_FIRST_USE => "Acronym".to_string(),
-            RULE_CLARITY_BLOAT => "Clarity".to_string(),
-            RULE_MARKDOWN_STRUCTURE => "Structure".to_string(),
-            RULE_WORD_ECHO => "Echo (Lexicon)".to_string(),
-            RULE_STYLE_CONSISTENCY => "Consistency".to_string(),
-            RULE_CONFUSABLE_WORD => "Confusable Word".to_string(),
-            _ => match issue.severity {
-                GrammarSeverity::Grammar => {
-                    format!("Grammar ({})", self.prompt.grammar_mode.label())
+        let card_bounds_cell = self.prompt.grammar_hover_card_bounds.clone();
+        let has_ws = self.workspace.dir.is_some();
+
+        let (accent, badge, tag_right, message, anchor_bounds, action_row) = match hover {
+            EditorHoverIssue::Grammar {
+                issue_idx,
+                anchor_bounds,
+                ..
+            } => {
+                let Some(issue) = self.prompt.grammar_issues.get(issue_idx).cloned() else {
+                    return div().into_any_element();
+                };
+                let accent = match issue.severity {
+                    GrammarSeverity::Grammar => theme.warning,
+                    GrammarSeverity::Style => theme.primary,
+                };
+                let badge = match issue.rule_name.as_str() {
+                    RULE_PROJECT_TYPO => "Project Typo".to_string(),
+                    RULE_STYLE_GUIDE => "Style Guide".to_string(),
+                    RULE_ACRONYM_FIRST_USE => "Acronym".to_string(),
+                    RULE_CLARITY_BLOAT => "Clarity".to_string(),
+                    RULE_MARKDOWN_STRUCTURE => "Structure".to_string(),
+                    RULE_WORD_ECHO => "Echo (Lexicon)".to_string(),
+                    RULE_STYLE_CONSISTENCY => "Consistency".to_string(),
+                    RULE_CONFUSABLE_WORD => "Confusable Word".to_string(),
+                    _ => match issue.severity {
+                        GrammarSeverity::Grammar => {
+                            format!("Grammar ({})", self.prompt.grammar_mode.label())
+                        }
+                        GrammarSeverity::Style => {
+                            format!("Style ({})", self.prompt.grammar_mode.label())
+                        }
+                    },
+                };
+                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+                for (si, sg) in issue.suggestions.iter().take(3).enumerate() {
+                    let start = issue.byte_range.start;
+                    let end = issue.byte_range.end;
+                    let repl = sg.replacement.clone();
+                    let btn = Button::new(SharedString::from(format!("hover-fix-btn-{si}")))
+                        .small()
+                        .label(sg.label.clone())
+                        .tooltip("Apply this suggestion")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dismiss_grammar_hover(cx);
+                            this.apply_grammar_replacement_range(start, end, &repl, window, cx);
+                        }));
+                    row = row.child(if si == 0 { btn.primary() } else { btn.outline() });
                 }
-                GrammarSeverity::Style => format!("Style ({})", self.prompt.grammar_mode.label()),
-            },
+                if issue.rule_name == RULE_WORD_ECHO {
+                    let echo_pos = issue.byte_range.start;
+                    row = row.child(
+                        Button::new("hover-lexicon-btn")
+                            .outline()
+                            .small()
+                            .label("Lexicon")
+                            .tooltip(sc_hint("Open synonyms in Lexicon (Alt+L)"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.dismiss_grammar_hover(cx);
+                                this.prompt.input.update(cx, |ed, cx| {
+                                    ed.set_selections(vec![(echo_pos..echo_pos, false)], cx);
+                                });
+                                this.open_lexicon_at_cursor(window, cx);
+                            })),
+                    );
+                }
+                let mute_rule = issue.rule_name.clone();
+                row = row.child(
+                    Button::new("hover-mute-rule-btn")
+                        .outline()
+                        .small()
+                        .label("Mute Rule")
+                        .tooltip(format!("Mute grammar rule `{}`", issue.rule_name))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dismiss_grammar_hover(cx);
+                            this.ignore_grammar_rule(&mute_rule, cx);
+                        })),
+                );
+                (
+                    accent,
+                    badge,
+                    issue.rule_name.clone(),
+                    issue.message.clone(),
+                    anchor_bounds,
+                    row,
+                )
+            }
+            EditorHoverIssue::Spelling {
+                byte_range,
+                word,
+                suggestions,
+                anchor_bounds,
+            } => {
+                let accent = theme.danger;
+                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+                for (si, sugg) in suggestions.iter().take(3).enumerate() {
+                    let start = byte_range.start;
+                    let end = byte_range.end;
+                    let repl = sugg.clone();
+                    let btn = Button::new(SharedString::from(format!("hover-spell-fix-{si}")))
+                        .small()
+                        .label(sugg.clone())
+                        .tooltip(format!("Replace “{word}” with “{sugg}”"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dismiss_grammar_hover(cx);
+                            this.apply_grammar_replacement_range(start, end, &repl, window, cx);
+                        }));
+                    row = row.child(if si == 0 { btn.primary() } else { btn.outline() });
+                }
+                if has_ws {
+                    let w_proj = word.clone();
+                    row = row.child(
+                        Button::new("hover-spell-project-dict")
+                            .outline()
+                            .small()
+                            .label("+ Project Dict")
+                            .tooltip("Add word to Project Dictionary (.jinrai/dictionary.txt)")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismiss_grammar_hover(cx);
+                                this.learn_workspace_word_string(&w_proj, cx);
+                            })),
+                    );
+                }
+                let w_glob = word.clone();
+                row = row.child(
+                    Button::new("hover-spell-global-dict")
+                        .outline()
+                        .small()
+                        .label("+ Global Dict")
+                        .tooltip("Add word to Global Dictionary")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dismiss_grammar_hover(cx);
+                            this.learn_word_string(&w_glob, cx);
+                        })),
+                );
+                let w_ign = word.clone();
+                row = row.child(
+                    Button::new("hover-spell-ignore-session")
+                        .outline()
+                        .small()
+                        .label("Ignore")
+                        .tooltip("Ignore this word for the current session")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dismiss_grammar_hover(cx);
+                            this.ignore_session_word_string(&w_ign, cx);
+                        })),
+                );
+                let msg = if suggestions.is_empty() {
+                    format!("“{word}” is not in your dictionary.")
+                } else {
+                    format!("Possible misspelling of “{word}”.")
+                };
+                (
+                    accent,
+                    "Spelling".to_string(),
+                    word,
+                    msg,
+                    anchor_bounds,
+                    row,
+                )
+            }
         };
-        let footer_hint = sc_hint(if issue.rule_name == RULE_WORD_ECHO {
-            "Right-click, Ctrl+Space, or Alt+L for Lexicon synonyms"
-        } else {
-            "Right-click or Ctrl+Space to fix"
-        });
-        let suggestion_line = issue
-            .suggestions
-            .first()
-            .map(|s| format!("Suggestion: {}", s.label));
-        let anchor_pos = point(anchor_bounds.origin.x, (anchor_bounds.origin.y - px(6.)).max(px(8.)));
+
+        let anchor_pos = point(
+            anchor_bounds.origin.x,
+            (anchor_bounds.origin.y - px(4.)).max(px(8.)),
+        );
 
         deferred(
             anchored()
@@ -5962,17 +6182,25 @@ impl JinraiApp {
                     div()
                         .id("jinrai-grammar-hover-popover")
                         .test_support()
-                        .max_w(px(380.))
-                        .px_2p5()
-                        .py_1p5()
+                        .occlude()
+                        .on_prepaint(move |bounds, _window, _cx| {
+                            card_bounds_cell.set(bounds);
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .max_w(px(420.))
+                        .px_3()
+                        .py_2()
                         .rounded_md()
                         .bg(theme.popover)
                         .border_1()
-                        .border_color(accent.opacity(0.75))
+                        .border_color(accent.opacity(0.8))
                         .shadow_lg()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap_1p5()
                         .child(
                             div()
                                 .flex()
@@ -5981,39 +6209,41 @@ impl JinraiApp {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(accent)
-                                        .child(badge),
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(accent)
+                                                .child(badge),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child(tag_right),
+                                        ),
                                 )
                                 .child(
-                                    div()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child(issue.rule_name.clone()),
+                                    Button::new("hover-popover-close-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Dismiss (Esc)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.dismiss_grammar_hover(cx);
+                                        })),
                                 ),
                         )
                         .child(
                             div()
                                 .text_base()
                                 .text_color(theme.foreground)
-                                .child(issue.message.clone()),
+                                .child(message),
                         )
-                        .when_some(suggestion_line, |el, sugg| {
-                            el.child(
-                                div()
-                                    .text_base()
-                                    .font_medium()
-                                    .text_color(accent)
-                                    .child(sugg),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_base()
-                                .text_color(theme.muted_foreground)
-                                .child(footer_hint),
-                        ),
+                        .child(action_row),
                 ),
         )
         .with_priority(3)
@@ -6808,6 +7038,410 @@ impl JinraiApp {
             )
             .child(list)
             .into_any_element()
+    }
+
+    /// Phase 1.2: Live IDE-style Prompt Signature Help Strip above the Prompt editor.
+    /// Shows the typed command signature, highlights the active parameter slot, dims already-set
+    /// slots, and offers clickable live-resolved value chips for fast completion.
+    #[inline(never)]
+    pub(crate) fn render_command_signature_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ref sig) = self.prompt.active_signature_help else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let primary = theme.primary;
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let fg = theme.foreground;
+
+        let mut sig_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(primary.opacity(0.16))
+                    .text_base()
+                    .font_semibold()
+                    .text_color(primary)
+                    .child(sig.cmd),
+            );
+
+        for (label, is_active, is_provided) in &sig.param_chips {
+            let chip_text = if *is_provided {
+                format!("✓ {label}")
+            } else {
+                label.clone()
+            };
+            sig_row = sig_row.child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if *is_active {
+                        primary
+                    } else {
+                        border.opacity(0.6)
+                    })
+                    .bg(if *is_active {
+                        primary.opacity(0.14)
+                    } else {
+                        theme.background
+                    })
+                    .text_base()
+                    .text_color(if *is_active {
+                        fg
+                    } else if *is_provided {
+                        muted.opacity(0.75)
+                    } else {
+                        muted
+                    })
+                    .child(chip_text),
+            );
+        }
+
+        let mut quick_chips = div().flex().flex_wrap().items_center().gap_1();
+        for (idx, item) in sig.completions.iter().take(5).enumerate() {
+            let full = item.full_text.clone();
+            let cur_after = item.cursor_after;
+            let lbl = item.label.clone();
+            quick_chips = quick_chips.child(
+                Button::new(SharedString::from(format!("cmd-sig-chip-{idx}")))
+                    .outline()
+                    .small()
+                    .label(lbl)
+                    .tooltip(sc_hint("Click or press Tab/Ctrl+Space to insert"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.accept_completion_text(full.clone(), cur_after, window, cx);
+                    })),
+            );
+        }
+
+        div()
+            .id("jinrai-cmd-sig-bar")
+            .test_support()
+            .flex_shrink_0()
+            .w_full()
+            .px_2p5()
+            .py_1()
+            .rounded_sm()
+            .bg(theme.title_bar)
+            .border_1()
+            .border_color(primary.opacity(0.55))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(sig_row)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_base()
+                            .text_color(muted)
+                            .child(sig.active_hint.clone()),
+                    ),
+            )
+            .when(!sig.completions.is_empty(), |el| el.child(quick_chips))
+            .into_any_element()
+    }
+
+    /// Phase 1.2: Rust-Validated LLM Action Bar for 1-click confirmed assistant commands
+    /// (such as file-writing `/export` or `/board`).
+    #[inline(never)]
+    pub(crate) fn render_llm_actions_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.results.pending_llm_actions.is_empty() {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        let primary = theme.primary;
+        let mut actions_row = div().flex().flex_wrap().items_center().gap_1p5().flex_1().min_w_0();
+        for (idx, act) in self.results.pending_llm_actions.iter().enumerate() {
+            let act_clone = act.clone();
+            actions_row = actions_row.child(
+                Button::new(SharedString::from(format!("llm-action-run-{idx}")))
+                    .primary()
+                    .small()
+                    .icon(Icon::new(IconName::Play))
+                    .label(format!("Run {}", act.command_line))
+                    .tooltip("Execute this validated Jinrai command")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.execute_validated_llm_action(&act_clone, Some(window), cx);
+                        if idx < this.results.pending_llm_actions.len() {
+                            this.results.pending_llm_actions.remove(idx);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        div()
+            .id("jinrai-llm-actions-bar")
+            .test_support()
+            .flex_shrink_0()
+            .w_full()
+            .px_2p5()
+            .py_1()
+            .rounded_sm()
+            .bg(theme.title_bar)
+            .border_1()
+            .border_color(primary.opacity(0.6))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(primary)
+                    .child("AI Action:"),
+            )
+            .child(actions_row)
+            .child(
+                Button::new("llm-actions-dismiss-btn")
+                    .outline()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip("Dismiss suggested AI actions")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.results.pending_llm_actions.clear();
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Phase 1.2: Shared Typed Command Signature Help Strip + Dataspace/Parameter Completions
+    /// for both the floating `Alt+I` AI / Prompt Popover (`ai-drawer`) and Zen AI Companion (`zen-comp`).
+    #[inline(never)]
+    pub(crate) fn render_ai_drawer_syntax_and_completions(
+        &self,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let primary = theme.primary;
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let fg = theme.foreground;
+
+        let mut container = div()
+            .flex_shrink_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        if let Some(ref sig) = self.ai_drawer.active_signature_help {
+            let mut sig_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(primary.opacity(0.16))
+                        .text_base()
+                        .font_semibold()
+                        .text_color(primary)
+                        .child(sig.cmd),
+                );
+            for (label, is_active, is_provided) in &sig.param_chips {
+                let chip_text = if *is_provided {
+                    format!("✓ {label}")
+                } else {
+                    label.clone()
+                };
+                sig_row = sig_row.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(if *is_active {
+                            primary
+                        } else {
+                            border.opacity(0.6)
+                        })
+                        .bg(if *is_active {
+                            primary.opacity(0.14)
+                        } else {
+                            theme.background
+                        })
+                        .text_base()
+                        .text_color(if *is_active {
+                            fg
+                        } else if *is_provided {
+                            muted.opacity(0.75)
+                        } else {
+                            muted
+                        })
+                        .child(chip_text),
+                );
+            }
+
+            let mut quick_chips = div().flex().flex_wrap().items_center().gap_1();
+            for (idx, item) in sig.completions.iter().take(5).enumerate() {
+                let full = item.full_text.clone();
+                let cur_after = item.cursor_after;
+                let lbl = item.label.clone();
+                quick_chips = quick_chips.child(
+                    Button::new(SharedString::from(format!("{id_prefix}-sig-chip-{idx}")))
+                        .outline()
+                        .small()
+                        .label(lbl)
+                        .tooltip(sc_hint("Click or press Ctrl+Space to insert"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.accept_ai_drawer_completion_text(
+                                full.clone(),
+                                cur_after,
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+
+            container = container.child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-cmd-sig-bar")))
+                    .test_support()
+                    .w_full()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(theme.title_bar)
+                    .border_1()
+                    .border_color(primary.opacity(0.55))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(sig_row)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .text_color(muted)
+                                    .child(sig.active_hint.clone()),
+                            ),
+                    )
+                    .when(!sig.completions.is_empty(), |el| el.child(quick_chips)),
+            );
+        }
+
+        if self.ai_drawer.completion_open && !self.ai_drawer.completion_items.is_empty() {
+            let sel_idx = self
+                .ai_drawer
+                .completion_idx
+                .min(self.ai_drawer.completion_items.len().saturating_sub(1));
+            let mut list = div()
+                .id(SharedString::from(format!("{id_prefix}-completions-menu")))
+                .test_support()
+                .w_full()
+                .max_h(px(196.))
+                .overflow_y_scroll()
+                .track_scroll(&self.ai_drawer.completion_scroll)
+                .p_1()
+                .pr_3()
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            for (idx, item) in self.ai_drawer.completion_items.iter().enumerate() {
+                let is_sel = idx == sel_idx;
+                let badge = item.badge();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-comp-item-{idx}")))
+                        .test_support()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(if is_sel {
+                            primary.opacity(0.18)
+                        } else {
+                            theme.secondary
+                        })
+                        .hover(|s| s.bg(primary.opacity(0.12)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.accept_ai_drawer_completion(idx, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_base()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(if is_sel { primary } else { fg })
+                                .child(item.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py(px(0.5))
+                                .rounded_sm()
+                                .bg(theme.background)
+                                .border_1()
+                                .border_color(border)
+                                .text_base()
+                                .text_color(muted)
+                                .child(badge),
+                        ),
+                );
+            }
+            container = container.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .rounded_md()
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(primary.opacity(0.55))
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.ai_drawer.completion_scroll)),
+            );
+        }
+
+        container.into_any_element()
     }
 
 }

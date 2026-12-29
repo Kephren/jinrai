@@ -105,9 +105,10 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 
 ### 2. Project Planning, Workspaces, 2D Dataspace & Safety
 - **Instant Workspaces & Multi-Format Readers:** Running `/new`, `/save`, `/scaffold`, or `/board` automatically initializes `<Documents>/jinrai/<session>/` (or attach any folder via `Alt+W`). Read & write `.md`, `.txt`, `.csv`, `.tsv`, `.xlsx`, `.json`, `.yaml`, `.toml`, and `.xml`, and read/query `.docx`, `.odt`, `.pdf`, `.html`, `.pptx`, and `.odp` offline with budgeted page/slide/section LLM slicing (plus 1-click **Edit as `.md` copy** for Word/ODT).
-- **Unified Interactive `::` Breadcrumb, Universal Double-Click-to-Yank & `Commit & Ask…`:** Step breadth (`Alt+←/→`) and depth (`Alt+↑/↓`) across any format, click inline `file ▾ :: section ▾` crumbs (auto-collapsing deep paths into `… ▾`), cycle files with `Alt+[`/`Alt+]`, or drop canonical paths at cursor with `Alt+.` / `Alt+Shift+.`. **Double-click** inside any editable document (`.xlsx`/`.csv` cells, rows, or column headers; `.json`/`.yaml`/`.toml`/`.xml` nodes; `.md`/`.txt` sections/files) or press `Alt+Shift+E` (`/yank`, `Hand` icon) to yank it straight into Prompt (auto-pretty-formatting minified JSON/XML), then save back cleanly or click **`Commit & Ask…`** to pre-fill the canonical `file::address` ready for follow-up AI instructions.
+- **Unified Interactive `::` Breadcrumb, Dataspace v2 Prose Depth, Range Slicing & Double-Click-to-Yank:** Step breadth (`Alt+←/→`) and depth (`Alt+↑/↓`) across any format—including full-word Markdown & plain-text prose depth (**`section[slug]` → `paragraph[N]` → `sentence[N]` → `word[N]`**) and table **`column[...]`** / `row[N]` / `cell[B2]` axes—open the active crumb dropdown anytime with **`Alt+/`**, return to a prior doc with **`Alt+B`**, or drop canonical paths at cursor with `Alt+.` / `Alt+Shift+.`. **Double-click** inside any editable document or press `Alt+Shift+E` (`/yank`) to yank exact slices or multi-item ranges (**`paragraph[1..3]`**, **`word[1..4]`**, **`row[2..5]`**, **`column[1..3]`**) straight into Prompt, then save back cleanly or click **`Commit & Ask…`**.
+- **IDE-Style Typed Slash Command Help, Semantic Autocomplete & Safe AI Actions:** Typing any slash command in the main Prompt, the floating **`Alt+I` AI / Prompt Popover**, or the **Zen AI Companion** opens a live signature strip highlighting the active parameter slot, checking off already-set options, and resolving live workspace files, Dataspace paths, active CSV/Excel columns & sheets, and ComfyUI workflows with full-word semantic badges (**`[document]`**, **`[section]`**, **`[paragraph]`**, **`[sentence]`**, **`[word]`**, **`[column]`**, **`[row]`**, **`[cell]`**, **`[option]`**). Assistants can also emit Rust-validated ```` ```jinrai-action ```` blocks—strictly non-destructive view commands (`/chart`, `/filter`, `/go`, `/pin`, `/deck`, `/preflight`, `/radar`, `/spark`) run automatically while file-writing commands (`/export`, `/board`) surface in a 1-click confirmation bar.
 - **Collapsible Edit Snippets, Pretty Color-Coded Data & Protected `.xlsx` Patching:** `jinrai-table`, `jinrai-splice`, and `jinrai-file` edit blocks in Results and `Alt+I` start **collapsed** as a compact 1-line summary toggle (`[+ Table Patch · budget.xlsx (Projections) · set B6 = 69502]`) and expand on click into **pretty-formatted, Tree-Sitter color-coded** `json`/`yaml`/`toml`/`xml`/`markdown` blocks, matched by token-level syntax highlighting in the Document structured viewer. Binary `.xlsx` workbooks are hard-protected from plain-text overwrites with strict slice-only LLM context, self-healing chat history, and automatic 1-shot missing-patch Validator Repair (`Alt+Y` approve / `Alt+Shift+Y` approve all / `Alt+N` reject).
-- **Zero-LLM Natural-Language Rollback, Time-Travel Backups (`/history`) & Global Search (`Ctrl+Shift+F`):** Every write keeps up to 30 integrity-verified snapshots in `.jinrai-backups/` (including `.xlsx` workbooks) with colored diffs and undoable `Pre-Restore` snapshots. Type natural rollback commands (`roll back budget.xlsx`, `undo the last edit`, `revert notes.md`) to restore directly in Rust with **0 LLM tokens**, or use 1-click **`Restore Last Backup`**, **`Browse History…`**, and **`Ask AI to Fix`** buttons on broken-file banners. `Ctrl+Shift+F` searches Help & Guides, Workspace chunks, Sessions, and Metadata together (`ws:`, `concept:`, `meaning:`, `chat:`, `meta:`, `guide:`) with local timestamps, **`Relevance` / `Newest`** sort, 1-click **Pin** to the Context Pin Tray (`/pin`), and optional **Workspace (By Meaning)** concept search (opt-in via `Alt+A` → **Semantic Search**—manually indexed on demand with clear `✓ Up to date` / `Reindex suggested` indicators and zero surprise background runs).
+- **Zero-LLM Natural-Language Rollback, Time-Travel Backups (`/history`) & Scoped Global Search (`Ctrl+Shift+F`):** Every write keeps up to 30 integrity-verified snapshots in `.jinrai-backups/` (including `.xlsx` workbooks) with colored diffs and undoable `Pre-Restore` snapshots. Type natural rollback commands (`roll back budget.xlsx`, `undo the last edit`, `revert notes.md`) to restore directly in Rust with **0 LLM tokens**, or use 1-click **`Restore Last Backup`**, **`Browse History…`**, and **`Ask AI to Fix`** buttons on broken-file banners. `Ctrl+Shift+F` features clickable & `Tab`/`Shift+Tab`-navigable **`All` | `Guides` | `Workspace` | `Sessions` | `Meta`** scope filter tabs with live match counts, exact filename/heading/session-name ranking boosts, optional inline prefixes (`ws:`, `concept:`, `meaning:`, `chat:`, `meta:`, `guide:`), **`Relevance` / `Newest`** sort, 1-click **Pin** to the Context Pin Tray (`/pin`), and optional **Workspace (By Meaning)** concept search (opt-in via `Alt+A` → **Semantic Search**—manually indexed on demand with multi-provider index caching and zero surprise background runs).
 
 <p align="center">
   <img src="assets/screenshots/workspace-vim.png" alt="Jinrai Planning Workspace, collapsible thinking, live Intent Pill, and Modal Vim with line numbers" width="100%" />
@@ -130,7 +131,7 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 - **Offline Lexicon + Reverse Dictionary (`Alt+L` / Vim `K`), Scoped/Project Dictionaries, Triage Walk Bar (`F8`) & Pre-Flight Checklist (`/preflight`):**
   - **Offline Lexicon & 3-Tier Reverse Dictionary:** Instant `<1 ms` local WordNet + Moby (+ optional Wiktionary) lookup with 4 register lenses (`Alt+R`: `Prose`, `Ideation`, `Literary`, `Technical`), `Ctrl+E` full definitions, synonym hopping, 2D **Word-Web**, and **Reverse Dictionary Lookup**—type a description like `the sound a frog makes` for `<5 ms` offline FTS5 matches, opt into **Tier 3 Meaning Search** (`Alt+A` → **Semantic Search** with 1-click Ollama pull) for metaphorical/feeling descriptions (*"bittersweet ache of missing home"* → `nostalgia` with a **`Meaning`** badge), or click **`AI Reverse`** (`AI ✓`).
   - **Scoped & Auto-Harvested Project Dictionaries + Format-Aware Smart-Skip:** Keeps **Global** (`<config>/dictionary.txt`), **Project** (`<workspace>/.jinrai/dictionary.txt`), and **Session Ignore** cleanly separated (available in right-click spelling menus, `Ctrl+Space` Quick-Fix, and Triage). Automatically harvests character names, places, and glossary terms from `characters.md`, `glossary.md`, `story-bible/`, `bible/`, and Markdown headings—accepting exact terms everywhere and catching near-miss **Project Typos** (*"Did you mean `Kaelith` from `characters.md`?"*). Strictly skips code fences, inline code, URLs, `@file::node` addresses, YAML/JSON/TOML keys, XML tags, and Excel `=FORMULA`s while checking prose and catching broken internal `#heading` links and unclosed `**bold`.
-  - **Live `style-guide.md` Rules, Acronym & Clarity Checkers, Triage Walk Bar (`F8`) & `/preflight`:** Enforces `style-guide.md` banned/avoid words and Third-Person POV drift (skipping dialogue quotes), flags undefined first-use acronyms and 32 bureaucratic phrases (`utilize` → `use`, `make a decision` → `decide`), and joins quiet Harper grammar (`Alt+Shift+G`), Consistency, Confusables, Inline Echoes, Voice Fingerprint, and Backspace-undoable Safe Auto-Correct. Press **`F8`** to enter focused **Triage Mode** (`1–3` fix, `d` Project Dict, `D` Global, `i` Session Ignore, `r` Mute, `l` Lexicon, `a` Ask AI, `n`/`p` step, `e`/`Esc` back to typing), or run **`/preflight`** (or click the ShieldCheck button) for an instant 0-tk **Pre-Flight Proofread Checklist** with clickable line jumps. Also includes offline **Spark** constraints and `/diverge` & `/mood` ideation.
+  - **Persistent Interactive Hover Cards, Live `style-guide.md` Rules, Acronym & Clarity Checkers, Triage Walk Bar (`F8`) & `/preflight`:** Hovering over any spelling typo (red underline) or grammar/style note (amber/blue underline) opens a persistent, interactive card that stays open as you move your pointer onto it—offering 1-click **Apply Fix**, **`+ Project Dict`**, **`+ Global Dict`**, **`Ignore`**, **`Lexicon`**, and **`Mute Rule`** actions right in place. Enforces `style-guide.md` banned/avoid words and Third-Person POV drift (skipping dialogue quotes), flags undefined first-use acronyms and 32 bureaucratic phrases (`utilize` → `use`, `make a decision` → `decide`), and joins quiet Harper grammar (`Alt+Shift+G`), Consistency, Confusables, Inline Echoes, Voice Fingerprint, and Backspace-undoable Safe Auto-Correct. Press **`F8`** to enter focused **Triage Mode** (`1–3` fix, `d` Project Dict, `D` Global, `i` Session Ignore, `r` Mute, `l` Lexicon, `a` Ask AI, `n`/`p` step, `e`/`Esc` back to typing), or run **`/preflight`** (or click the ShieldCheck button) for an instant 0-tk **Pre-Flight Proofread Checklist** with clickable line jumps. Also includes offline **Spark** constraints and `/diverge` & `/mood` ideation.
 
 <p align="center">
   <img src="assets/screenshots/zen-mode.png" alt="Jinrai Focus Zen Writing Mode with side-by-side Preview, Chapter 1 draft, and live Prose Radar in Writing Companion" width="100%" />
@@ -171,7 +172,7 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 
 ### 6. Progressive In-App Guides & Conflict-Free Shortcuts
 - **5-Tab `F1` Help Hub (`Tab` / `Shift+Tab` cycles, `Esc` closes):** Switch effortlessly between **Shortcuts**, **Prompt Vim**, **Lexicon**, **Guides**, and **What's New** (searchable release changelog).
-- **Journey-Organized Guides (`F1 → Guides` & `/guide`):** Filter 19 interactive playbooks (starting with **First-Time Setup**) across **Core**, **Planning**, **Writing**, **Visual**, and **Data**, ordered cleanly **Beginner → Intermediate → Advanced** with `Next →` hints, platform-native shortcut badges, and 1-click **Yank** / **Open** buttons.
+- **Journey-Organized Guides (`F1 → Guides` & `/guide`):** Filter 21 interactive playbooks (starting with **First-Time Setup**) across **Core**, **Planning**, **Writing**, **Visual**, and **Data**, ordered cleanly **Beginner → Intermediate → Advanced** with live zero-drift typed command signatures synced straight from `COMMAND_SCHEMAS`, `Next →` hints, platform-native shortcut badges, and 1-click **Yank** / **Open** buttons.
 
 <p align="center">
   <img src="assets/screenshots/guides-journeys.png" alt="Jinrai F1 Workflow Guides organized by Journey pills and Beginner Intermediate Advanced maturity badges" width="100%" />
@@ -244,8 +245,8 @@ Type `/` in Prompt (or `Alt+I` AI Drawer) for categorized live autocomplete *(al
 | **Workspace** | `/pin [target\|off\|clear]` | Pin a file/node to the Context Pin Tray, unpin one, or clear all pins |
 | **Workspace** | `/history [undo]` | Browse `.jinrai-backups/` snapshots with colored diffs or revert the latest edit |
 | **Workspace** | `/export <docx\|pdf\|html\|md> [preset] [out]` | Export active doc or entire project (`all`) to Word, PDF, HTML, or Markdown |
-| **Dataspace** | `/go <address>` | Jump Document to any `file::path`, key, sheet/row/cell, section, page, slide, or `L42` |
-| **Dataspace** | `/yank <address>` | Jump to any Dataspace address AND yank it directly into Prompt |
+| **Dataspace** | `/go <address>` | Jump Document to any `file::path`, `section`, `paragraph`, `sentence`, `word`, `column`, `row`, `cell`, `page`, `slide`, or `L42` |
+| **Dataspace** | `/yank <address>` | Jump to any Dataspace address or range (`paragraph[1..3]`, `row[2..5]`, `column[1..3]`) AND yank it into Prompt |
 | **Dataspace** | `/format [check]` | Pretty-format or validate the active JSON, YAML, TOML, or XML file |
 | **Tables** | `/table [subcmd]` | Inspect/configure active CSV/Excel table (`delim`, `header`, `quotes`, `sheet`, `export`) |
 | **Tables** | `/chart [type] [x] [y]` | Render interactive GPU / SVG chart (`bar`, `line`, `area`, `pie`, `scatter`) |
@@ -290,10 +291,11 @@ Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/`
 | `Ctrl+W` / `Ctrl+U` | Delete previous word / delete to start of line (Insert mode) |
 | `Ctrl+R` | Reverse prompt history (Insert • macOS: `⌘R`) / Redo (Vim Normal) |
 | `Ctrl+↑` / `Ctrl+↓` | Recall previous / next prompt in session history (macOS: `⌃⌥↑` / `⌃⌥↓`) |
-| `Ctrl+Space` | Predictive menu & Spelling/Grammar Quick-Fix (macOS: `⌥Esc` / `⌘⌥Space`) |
-| `F8` / `Shift+F8` | Jump to next / previous Spelling or Grammar note |
+| `Ctrl+Space` | Typed command/Dataspace autocomplete & Spelling/Grammar Quick-Fix in Prompt & `Alt+I` (macOS: `⌘⇧Space` / `⌃Space`) |
+| `F8` / `Shift+F8` | Open Triage Walk Bar & step next / previous Spelling or Grammar note |
 | `Ctrl+J` / `Ctrl+K` | Next / previous item in active popup, picker, or search |
-| `Tab` / `→` | Accept Fish ghost, slash, or predictive suggestion |
+| `Tab` / `→` | Accept Fish ghost, slash, or completion (`Tab`/`Shift+Tab` cycles Global Search scope tabs) |
+| `Ctrl+Tab` / `F6` | Jump focus out of Prompt & cycle UI regions (`Tab`/`Space` walks & activates controls) |
 | `Ctrl+Shift+Z` / `F11` | Toggle Focus / Zen Writing Mode |
 | `Ctrl+S` | Save active Workspace file or yanked snippet in place (`:w`) |
 | `Ctrl+=` / `-` / `0` | Zoom UI & editor font in / out / reset |
@@ -336,8 +338,9 @@ Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/`
 | `Alt+[` / `Alt+]` | Cycle Workspace documents |
 | `Alt+Shift+[` / `Alt+Shift+]` | Cycle Deck views (`Gallery` · `Inspect` · `Compare` · `Matrix` · `Web` · `Spark`) |
 | `Alt+W` / `Ctrl+P` / `Alt+Shift+P` | Workspace Manager / File switcher / Zen Reference document picker |
-| `Alt+E` / `Alt+Shift+E` | Edit full file or Table Grid / Yank focused slice (section, row, key) |
-| `Alt+←/→` & `Alt+↑/↓` | 2D Dataspace Breadth (siblings) & Depth (parent ↔ child) |
+| `Alt+E` / `Alt+Shift+E` | Edit full file or Table Grid / Yank focused slice (`section`, `paragraph`, `sentence`, `word`, `column`, `row`, `cell`) |
+| `Alt+←/→` & `Alt+↑/↓` | 2D Dataspace Breadth (siblings) & Depth (`file ↔ section ↔ paragraph ↔ sentence ↔ word` / `sheet ↔ column/row ↔ cell`) |
+| `Alt+/` / `Alt+B` | Open active breadcrumb dropdown / Return to previous Document (backlink) |
 | `Alt+.` / `Alt+Shift+.` | Insert focused node / full `file::node` address at Prompt cursor |
 | `Alt+Y` / `Alt+Shift+Y` / `Alt+N` | Approve Workspace diff / Approve all queued diffs / Reject diff |
 
@@ -378,18 +381,18 @@ Jinrai uses standard OS directories (`directories::ProjectDirs` & `directories::
 ## Building & Installing
 
 ### Prebuilt Binaries & Self-Contained Installers (GitHub Releases)
-Download the latest release (`jinrai-v1.1.<build>-<YYYY-MM-DD>`) from [GitHub Releases](https://github.com/Kephren/jinrai/releases) — every installer bundles built-in skills, `CHANGELOG.md`, icons, and launchers with zero Rust toolchain required:
+Download the latest release (`jinrai-v1.2.<build>-<YYYY-MM-DD>`) from [GitHub Releases](https://github.com/Kephren/jinrai/releases) — every installer bundles built-in skills, sample ComfyUI workflows, `CHANGELOG.md`, icons, and launchers with zero Rust toolchain required:
 
 - **Linux (`x86_64`):**
-  - **1-file self-contained installer (`.run`):** `chmod +x jinrai-v1.1.*-linux-x86_64.run && ./jinrai-v1.1.*-linux-x86_64.run`
-  - **Arch Linux / Omarchy (`.pkg.tar.zst`):** `sudo pacman -U jinrai-v1.1.*-linux-x86_64.pkg.tar.zst`
-  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./jinrai-v1.1.*-linux-x86_64.deb`
+  - **1-file self-contained installer (`.run`):** `chmod +x jinrai-v1.2.*-linux-x86_64.run && ./jinrai-v1.2.*-linux-x86_64.run`
+  - **Arch Linux / Omarchy (`.pkg.tar.zst`):** `sudo pacman -U jinrai-v1.2.*-linux-x86_64.pkg.tar.zst`
+  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./jinrai-v1.2.*-linux-x86_64.deb`
   - **Portable tarball (`.tar.gz`):** extract and run `./jinrai/install.sh` (or `./jinrai/jinrai` directly).
 - **macOS (Apple Silicon `arm64` & Intel `x86_64`, macOS 13+):**
-  - Open `jinrai-v1.1.*-macos-arm64.dmg` (or `-macos-x86_64.dmg`) and drag **Jinr.ai.app** into **Applications**.
+  - Open `jinrai-v1.2.*-macos-arm64.dmg` (or `-macos-x86_64.dmg`) and drag **Jinr.ai.app** into **Applications**.
   - *(Unsigned build: if macOS Gatekeeper prompts on first launch, run `xattr -dr com.apple.quarantine /Applications/Jinr.ai.app` or right-click → Open. Allow the Local Network prompt if connecting to LAN Ollama or ComfyUI.)*
 - **Windows (`x86_64`):**
-  - Run `jinrai-v1.1.*-windows-x86_64.msi` for Start Menu + Desktop install with uninstaller, or extract `jinrai-v1.1.*-windows-x86_64.zip` to run portably.
+  - Run `jinrai-v1.2.*-windows-x86_64.msi` for Start Menu + Desktop install with uninstaller, or extract `jinrai-v1.2.*-windows-x86_64.zip` to run portably.
 - Verify checksums against `*-SHA256SUMS.txt`, and check your version anytime via `jinrai --version`, the `⚡ jinr.ai` hover tooltip, or the `F1` Help modal header (`<build>` increments monotonically from `git rev-list --count HEAD` and never resets).
 
 ### Prerequisites (Building from Source)
