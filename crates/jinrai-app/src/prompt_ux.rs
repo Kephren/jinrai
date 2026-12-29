@@ -393,6 +393,8 @@ impl JinraiApp {
             ActivePopover::Lexicon => {
                 if self.lexicon_search_focused(window, cx) {
                     self.submit_lexicon_search(window, cx);
+                } else if !self.lexicon.reverse_hits.is_empty() {
+                    self.accept_lexicon_reverse_hit(self.lexicon.selected_idx, window, cx);
                 } else if !self.lexicon.suggestions.is_empty() {
                     self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
                 } else if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() {
@@ -6504,7 +6506,58 @@ impl JinraiApp {
     }
 
 
+    /// Live-debounced search while typing in the `Alt+L` Lexicon input so definitions,
+    /// synonyms, and offline CPU Reverse Lookup meaning hits appear automatically without
+    /// needing an extra Enter or mouse click.
+    pub(crate) fn on_lexicon_search_input_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.lexicon.open {
+            return;
+        }
+        let typed = self.lexicon.search_input.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return;
+        }
+        let active = self.active_lexicon_word().unwrap_or_default();
+        if typed.eq_ignore_ascii_case(&active)
+            && (self.lexicon.entry.is_some() || self.lexicon.reverse_query.is_some())
+        {
+            return;
+        }
+        self.lexicon.live_search_seq = self.lexicon.live_search_seq.wrapping_add(1);
+        let seq = self.lexicon.live_search_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.lexicon.open || app.lexicon.live_search_seq != seq {
+                    return;
+                }
+                let live = app.lexicon.search_input.read(cx).value().trim().to_string();
+                if live.is_empty() {
+                    return;
+                }
+                let current = app.active_lexicon_word().unwrap_or_default();
+                if live.eq_ignore_ascii_case(&current)
+                    && (app.lexicon.entry.is_some() || app.lexicon.reverse_query.is_some())
+                {
+                    return;
+                }
+                app.lexicon.replace_span = false;
+                app.lexicon.scratch_word = Some(live);
+                app.lexicon.ai_picks.clear();
+                app.lexicon.ai_note = None;
+                app.lexicon.suggestions.clear();
+                app.lexicon.selected_idx = 0;
+                app.lexicon.scroll.scroll_to_item(0);
+                app.refresh_lexicon_lookup(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn submit_lexicon_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.lexicon.live_search_seq = self.lexicon.live_search_seq.wrapping_add(1);
         let typed = self.lexicon.search_input.read(cx).value().trim().to_string();
         if typed.is_empty() {
             return;
@@ -7359,6 +7412,54 @@ impl JinraiApp {
 
 
     /// Tier 2 Hybrid AI Reverse Lookup: asks the active LLM for 6-8 exact words matching a
+    /// Keyboard shortcut (`Alt+Enter` / macOS `⌥Enter`) inside `Alt+L` Lexicon: commits any
+    /// freshly typed description into Reverse Lookup view if needed and immediately invokes
+    /// **AI Reverse** without requiring a mouse click or leaking `SendDirectComfy`.
+    pub(crate) fn trigger_lexicon_ai_reverse_shortcut(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lexicon.live_search_seq = self.lexicon.live_search_seq.wrapping_add(1);
+        if !self.ensure_lexicon_loaded() {
+            cx.notify();
+            return;
+        }
+        let raw = {
+            let typed = self.lexicon.search_input.read(cx).value().trim().to_string();
+            if !typed.is_empty() {
+                typed
+            } else if let Some(rq) = self.lexicon.reverse_query.clone() {
+                rq
+            } else {
+                self.active_lexicon_word().unwrap_or_default()
+            }
+        };
+        let clean_desc = strip_reverse_query_prefix(&raw).trim().to_string();
+        if clean_desc.is_empty() {
+            self.status_text = SharedString::from("Type a description first for AI Reverse (Alt+Enter)");
+            cx.notify();
+            return;
+        }
+        if self.lexicon.reverse_query.as_deref() != Some(clean_desc.as_str()) {
+            self.lexicon.replace_span = false;
+            self.lexicon.scratch_word = Some(raw.clone());
+            self.lexicon.entry = None;
+            self.lexicon.candidates.clear();
+            self.lexicon.suggestions.clear();
+            self.lexicon.reverse_query = Some(clean_desc.clone());
+            if let Some(st) = self.lexicon.store.as_ref() {
+                self.lexicon.reverse_hits = st.reverse_lookup(&raw, self.lexicon.register, 16);
+            }
+            self.lexicon.selected_idx = 0;
+            self.lexicon.scroll.scroll_to_item(0);
+            let base_fts = self.lexicon.reverse_hits.clone();
+            self.trigger_lexicon_semantic_reverse(clean_desc, base_fts, cx);
+        }
+        self.run_lexicon_ai_reverse(cx);
+        self.refocus_lexicon_popover(window, cx);
+    }
+
     /// tip-of-the-tongue description, cross-verifies every candidate against `lexicon.db`, and
     /// merges them cleanly atop offline FTS5 results.
     pub(crate) fn run_lexicon_ai_reverse(&mut self, cx: &mut Context<Self>) {

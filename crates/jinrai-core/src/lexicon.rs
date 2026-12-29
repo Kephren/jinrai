@@ -832,7 +832,7 @@ impl LexiconStore {
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open lexicon db {}", path.display()))?;
         let _ = conn.execute_batch(
-            "PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 134217728;",
+            "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 134217728;",
         );
         Ok(Self {
             conn,
@@ -1662,19 +1662,41 @@ impl LexiconStore {
     }
 
     /// Returns `(embedded_for_model, available_target_count)` for Tier 3 semantic reverse lookup.
+    /// Caches the static `senses` headword count per `(db_path, sense_count)` so opening `Alt+A`
+    /// never repeats an expensive 180k-row `COUNT(DISTINCT)` full table scan on the UI thread.
     pub fn semantic_index_stats(&self, model_key: &str, cap: usize) -> (usize, usize) {
-        let total_avail: i64 = self
+        static AVAIL_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<(PathBuf, i64), usize>>,
+        > = std::sync::OnceLock::new();
+        let sense_rows: i64 = self
             .conn
-            .query_row(
-                "SELECT COUNT(DISTINCT word_lower) FROM senses
-                 WHERE length(word_lower) BETWEEN 3 AND 24
-                   AND length(gloss) >= 12
-                   AND word_lower NOT LIKE '% % %'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM senses", [], |r| r.get(0))
             .unwrap_or(0);
-        let target = (total_avail.max(0) as usize).min(cap);
+        let cache = AVAIL_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let cache_key = (self.db_path.clone(), sense_rows);
+        let total_avail = if let Ok(g) = cache.lock()
+            && let Some(&cached) = g.get(&cache_key)
+        {
+            cached
+        } else {
+            let computed = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(DISTINCT word_lower) FROM senses
+                     WHERE length(word_lower) BETWEEN 3 AND 24
+                       AND length(gloss) >= 12
+                       AND word_lower NOT LIKE '% % %'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            if let Ok(mut g) = cache.lock() {
+                g.insert(cache_key, computed);
+            }
+            computed
+        };
+        let target = total_avail.min(cap);
         if model_key.trim().is_empty() {
             return (0, target);
         }
@@ -1715,6 +1737,143 @@ impl LexiconStore {
         }
         let n = self.conn.execute("DELETE FROM headword_embeddings", [])?;
         Ok(n)
+    }
+
+    /// Clears cached Tier 3 headword embeddings for a single `model_key` without disturbing
+    /// other cached local models.
+    pub fn clear_semantic_index_for_model(&self, model_key: &str) -> Result<usize> {
+        if model_key.trim().is_empty() {
+            return Ok(0);
+        }
+        let table_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='headword_embeddings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(0);
+        }
+        let n = self.conn.execute(
+            "DELETE FROM headword_embeddings WHERE model_key = ?1",
+            params![model_key],
+        )?;
+        Ok(n)
+    }
+
+    /// Returns the number of cached headword embeddings for `model_key` (cheap O(log N) count
+    /// used to validate the in-memory RAM vector slab).
+    pub fn semantic_embedded_count(&self, model_key: &str) -> usize {
+        if model_key.trim().is_empty() {
+            return 0;
+        }
+        let table_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='headword_embeddings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return 0;
+        }
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM headword_embeddings WHERE model_key = ?1",
+                params![model_key],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
+    /// Loads all cached headword embeddings for `model_key` in one shot to hydrate the hot
+    /// contiguous RAM vector slab (`< 0.5 ms` cosine scan across 12,000 headwords).
+    pub fn load_all_headword_embeddings(
+        &self,
+        model_key: &str,
+    ) -> Result<Vec<(LexiconEmbedCandidate, Vec<u8>)>> {
+        if model_key.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let table_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='headword_embeddings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT word_lower, word, pos, gloss, ipa, register_tags, source, vec_q8
+             FROM headword_embeddings
+             WHERE model_key = ?1",
+        )?;
+        let rows = stmt.query_map(params![model_key], |r| {
+            Ok((
+                LexiconEmbedCandidate {
+                    word_lower: r.get(0)?,
+                    word: r.get(1)?,
+                    pos: r.get(2)?,
+                    gloss: r.get(3)?,
+                    ipa: r.get(4)?,
+                    register_tags: r.get(5)?,
+                    source: r.get(6)?,
+                },
+                r.get::<_, Vec<u8>>(7)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Fetches cached `vec_q8` blobs for a specific set of `words_lower` under `model_key`.
+    /// Used by Hybrid Cascade Stage 2 (`bge-small-en-v1.5`) so previously reranked headwords
+    /// skip CPU transformer encoding completely.
+    pub fn fetch_headword_embeddings_map(
+        &self,
+        model_key: &str,
+        words_lower: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<u8>>> {
+        let mut out = std::collections::HashMap::new();
+        if model_key.trim().is_empty() || words_lower.is_empty() {
+            return Ok(out);
+        }
+        let table_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='headword_embeddings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(out);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT vec_q8 FROM headword_embeddings WHERE word_lower = ?1 AND model_key = ?2",
+        )?;
+        for w in words_lower {
+            if let Ok(vec_q8) = stmt.query_row(params![w, model_key], |r| r.get::<_, Vec<u8>>(0)) {
+                out.insert(w.clone(), vec_q8);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Scores a candidate headword's register preference against the active `LexiconRegister`.
+    pub fn register_boost_for_tags(register_tags: &str, register: LexiconRegister) -> f32 {
+        let tags = parse_tags(register_tags);
+        (score_register(&tags, register) as f32) * 0.004
     }
 
     /// Tier 3 Reverse Dictionary: scans `headword_embeddings` for `model_key` via integer cosine

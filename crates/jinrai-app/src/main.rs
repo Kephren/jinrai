@@ -52,12 +52,14 @@ use jinrai_core::{
     FileBackupEntry, FileStatStamp, GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode,
     GrammarSeverity, GuardStatus, GuardTripReason, GuideEntryKind, GuideJourney, GuideSearchHit,
     GuideStage, HarvestedShortcut, JinraiGrammarChecker, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
-    IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEmbedCandidate,
+    IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LOCAL_MODEL_KEY_FAST,
+    LOCAL_MODEL_KEY_PRECISION, LexiconEmbedCandidate,
     LexiconEntry,
     LexiconInstallOptions, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
-    LoadedWordDoc, LoadedWorkbook, LocalSubnetInfo, MAX_AUTO_RENDER_IMAGES, MAX_WORKSPACE_PINS,
+    LoadedWordDoc, LoadedWorkbook, LocalModelKind, LocalSemanticCache, LocalSubnetInfo,
+    MAX_AUTO_RENDER_IMAGES, MAX_WORKSPACE_PINS,
     MOODBOARD_FILENAME,
     ManuscriptStats, MarkdownParagraph, MarkdownProseQuery, MarkdownSection, MarkdownSentence,
     MarkdownWord,
@@ -71,7 +73,7 @@ use jinrai_core::{
     RULE_MARKDOWN_STRUCTURE, RULE_PROJECT_TYPO, RULE_STYLE_CONSISTENCY, RULE_STYLE_GUIDE,
     RULE_WORD_ECHO,
     RedlineDecision, RedlineSegment, RenderOverrides, RenderedImage, ResolvedPin, ReverseLookupHit,
-    SearchHit, SecretsStore, SensoryTexture,
+    SearchHit, SecretsStore, SemanticEngineMode, SensoryTexture,
     SessionRecord,
     SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
     StructuredTargetSlice, StructuredValidation, StyleGuideRules, SuggestionSource, TableFileKind,
@@ -104,13 +106,14 @@ use jinrai_core::{
     create_empty_workspace_files, create_session_starter_workspace_in, decode_guide_uri_component,
     default_chart_columns, default_session_workspace_dir, default_workspaces_root,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
-    default_thumbs_cache_dir, detect_api_key_provider_mismatch, install_sample_comfy_workflows,
+    default_local_models_dir, default_thumbs_cache_dir, detect_api_key_provider_mismatch,
+    install_sample_comfy_workflows,
     detect_image_prompt_context_intent, detect_local_ipv4_subnet,
     detect_natural_rollback_intent, detect_natural_web_search_intent, detect_style_guide_register,
     detect_workspace_write_intent,
     diagnose_error, diff_deck_items, diff_file_against_backup, diff_workspace_stamps,
     discover_lan_servers, discover_local_servers, discover_user_skills,
-    embed_texts, embedding_model_key, embedding_presets_for_protocol,
+    download_local_model,
     empty_deck_trash_for_session,
     enforce_global_online_gate,
     ensure_cached_diagram_png, ensure_fresh_oauth_credential, ensure_moodboard,
@@ -132,7 +135,7 @@ use jinrai_core::{
     index_markdown_paragraphs, index_markdown_sections, index_paragraph_sentences,
     index_sentence_words, install_lexicon_with_options, is_binary_workspace_path, is_deck_path,
     is_html_path,
-    is_local_or_lan_url, is_ollama_cloud_model, is_standard_cloud_preset,
+    is_local_model_installed, is_local_or_lan_url, is_ollama_cloud_model, is_standard_cloud_preset,
     is_manuscript_workspace, is_pdf_path, is_pure_rerender_active_prompt, is_readonly_doc_path,
     is_reverse_lookup_query,
     is_structured_path, is_table_path,
@@ -142,7 +145,7 @@ use jinrai_core::{
     list_comfy_session_images,
     list_comfy_workflows, list_file_backups, list_provider_models, list_workspace_files,
     load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_word_doc_file,
-    load_workbook_file,
+    load_workbook_file, local_model_disk_bytes,
     lookup_cached_thumbnail, match_replacement_case, match_word_case, materialize_markdown_diagrams,
     merge_reverse_hits_hybrid, model_family_hint,
     extract_inline_think_blocks, normalize_assistant_output, normalize_draw_prompt_reply,
@@ -158,10 +161,11 @@ use jinrai_core::{
     path_to_file_uri,
     probe_provider_model_thinking, probe_provider_models_batch, provider_browser_auth_kind,
     provider_capabilities_with_probe, provider_console_key_url, provider_setup_guide,
-    pull_ollama_model, quantize_l2_normalized, rasterize_svg_to_png_bytes, read_style_guide,
+    quantize_l2_normalized, rasterize_svg_to_png_bytes, read_style_guide,
     read_workspace_file,
-    relative_luminance, rename_session_image_folder, render_chart_to_svg, render_pdf_page_image,
-    repeat_penalty_warning, resolve_embedding_target,
+    relative_luminance, rename_session_image_folder, render_chart_to_svg,
+    render_pdf_page_image,
+    repeat_penalty_warning,
     replace_url_host_preserving_port_path, resolve_comfy_workflow, resolve_structured_targets,
     resolve_workspace_path,
     resolve_workspace_pin, restore_file_from_backup, restore_trashed_deck_image, roll_spark,
@@ -781,6 +785,12 @@ impl Render for JinraiApp {
                 if this.route_popover_accept(window, cx)
                     || this.has_non_picker_blocking_dropdown()
                 {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &SendDirectComfy, window, cx| {
+                if this.active_keyboard_popover(window, cx) == Some(ActivePopover::Lexicon) {
+                    this.trigger_lexicon_ai_reverse_shortcut(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -1996,6 +2006,28 @@ fn main() {
         println!("{}", env!("JINRAI_BUILD_VERSION"));
         return;
     }
+
+    // Cap background CPU ML thread pools (Candle + Rayon) BEFORE any pool initializes so
+    // background semantic indexing NEVER saturates all cores or starves the GPUI UI thread
+    // / desktop compositor on multi-core laptops (leaves >= 2/3 of cores free for the UI & OS).
+    let avail_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let bg_cpu_budget = (avail_cores / 3).clamp(2, 4).to_string();
+    // SAFETY: called once at the very start of `main()` before any worker threads are spawned.
+    unsafe {
+        if std::env::var_os("CANDLE_NUM_THREADS").is_none() {
+            std::env::set_var("CANDLE_NUM_THREADS", &bg_cpu_budget);
+        }
+        if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+            std::env::set_var("RAYON_NUM_THREADS", &bg_cpu_budget);
+        }
+        if std::env::var_os("CANDLE_BARRIER_POOL_SPIN_LIMIT").is_none() {
+            // Park worker threads promptly instead of busy-spinning 25,000 iterations on barriers.
+            std::env::set_var("CANDLE_BARRIER_POOL_SPIN_LIMIT", "200");
+        }
+    }
+
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()

@@ -449,6 +449,7 @@ impl JinraiStore {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open SQLite DB at {}", path.display()))?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -2619,6 +2620,127 @@ impl JinraiStore {
             params![ws_key],
         )?;
         Ok(n)
+    }
+
+    /// Clears cached semantic embeddings for a single `(root, model_key)` without disturbing
+    /// other cached local models.
+    pub fn clear_workspace_embeddings_for_model(
+        &self,
+        root: &Path,
+        model_key: &str,
+    ) -> Result<usize> {
+        if model_key.trim().is_empty() {
+            return Ok(0);
+        }
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let n = self.conn.execute(
+            "DELETE FROM workspace_chunk_embeddings WHERE workspace_root = ?1 AND model_key = ?2",
+            params![ws_key, model_key],
+        )?;
+        Ok(n)
+    }
+
+    /// Loads all cached workspace chunk embeddings for `(root, model_key)` in one shot to hydrate
+    /// the hot contiguous RAM vector slab (`< 0.5 ms` cosine scan).
+    /// Returns `(chunk_id, WorkspaceSearchHit, embed_text, vec_q8)`.
+    pub fn load_all_workspace_embeddings(
+        &self,
+        root: &Path,
+        model_key: &str,
+    ) -> Result<Vec<(i64, WorkspaceSearchHit, String, Vec<u8>)>> {
+        if model_key.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.rel_path, c.node_addr, c.title, c.body, c.est_tokens,
+                    COALESCE(m.mtime_ns, 0), e.vec_q8
+             FROM workspace_chunk_embeddings e
+             JOIN workspace_chunks c ON c.id = e.chunk_id
+             LEFT JOIN workspace_files_meta m
+               ON m.workspace_root = c.workspace_root AND m.rel_path = c.rel_path
+             WHERE e.workspace_root = ?1 AND e.model_key = ?2",
+        )?;
+        let rows = stmt.query_map(params![ws_key, model_key], |r| {
+            let chunk_id: i64 = r.get(0)?;
+            let rel_path: String = r.get(1)?;
+            let node_addr: String = r.get(2)?;
+            let title: String = r.get(3)?;
+            let body: String = r.get(4)?;
+            let est_tokens: usize = r.get::<_, i64>(5)?.max(0) as usize;
+            let mtime_ns: u64 = r.get::<_, i64>(6)?.max(0) as u64;
+            let vec_q8: Vec<u8> = r.get(7)?;
+            let embed_text = if title.trim().is_empty() {
+                format!("{rel_path}\n{}", body.chars().take(1200).collect::<String>())
+            } else {
+                format!(
+                    "{rel_path} — {title}\n{}",
+                    body.chars().take(1200).collect::<String>()
+                )
+            };
+            let compact_body: String = body
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(160)
+                .collect();
+            let snippet = if compact_body.is_empty() {
+                title.clone()
+            } else if compact_body.len() >= 158 {
+                format!("{compact_body}…")
+            } else {
+                compact_body
+            };
+            Ok((
+                chunk_id,
+                WorkspaceSearchHit {
+                    rel_path,
+                    node_addr,
+                    title,
+                    snippet,
+                    est_tokens,
+                    mtime_ns,
+                },
+                embed_text,
+                vec_q8,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Fetches cached `vec_q8` blobs for a specific set of `chunk_ids` under `(root, model_key)`.
+    /// Used by Hybrid Cascade Stage 2 (`bge-small-en-v1.5`) to reuse previously reranked chunks.
+    pub fn fetch_workspace_embeddings_map(
+        &self,
+        root: &Path,
+        model_key: &str,
+        chunk_ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, Vec<u8>>> {
+        let mut out = std::collections::HashMap::new();
+        if model_key.trim().is_empty() || chunk_ids.is_empty() {
+            return Ok(out);
+        }
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT vec_q8 FROM workspace_chunk_embeddings
+             WHERE chunk_id = ?1 AND workspace_root = ?2 AND model_key = ?3",
+        )?;
+        for &cid in chunk_ids {
+            if let Ok(vec_q8) = stmt.query_row(params![cid, &ws_key, model_key], |r| {
+                r.get::<_, Vec<u8>>(0)
+            }) {
+                out.insert(cid, vec_q8);
+            }
+        }
+        Ok(out)
     }
 
     /// Runs a fast integer-cosine semantic search over cached `workspace_chunk_embeddings`

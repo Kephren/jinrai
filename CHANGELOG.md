@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.2.265] — 2026-12-29
+
+### Highlights
+- **Semantic Search Overhaul — 100% Offline, 0-VRAM Pure-Rust CPU Engine (`Model2Vec` + `Candle CPU` + Hybrid Cascade):** Completely ripped out Ollama, OpenAI, and Gemini semantic embedding backends and rebuilt Semantic Search from the ground up as a strictly offline, zero-VRAM, pure-Rust CPU engine with zero C++ native libraries, zero API keys, and zero mid-session Ollama VRAM eviction.
+- **Dedicated `Semantic Search` Tab (`Alt+A`) & Independent Dual-Model Caches:** Moved Semantic Search into its own dedicated **`Semantic Search`** tab alongside **LLM Providers** and **ComfyUI / Diffusion** inside `Alt+A`, with a clean `820px` non-wrapping layout, right-pinned action buttons, live per-model cache counters, 1-click offline pack downloads, and honest mode-aware index badges.
+- **Zero-Freeze Background Indexing & Keyboard-First Lexicon (`Alt+L` / `Alt+Enter`):** Capped background Candle/Rayon CPU thread pools (leaving 2/3+ of cores free for the UI and OS), eliminated repeated 180k-row SQLite full-table scans, added `Alt+Enter` (`⌥Enter` on macOS) for instant keyboard **AI Reverse** inside Lexicon, fixed `Enter` acceptance on reverse/meaning hits, and added live debounced reverse lookup as you type.
+
+### Added
+- **Three Local CPU Semantic Search Modes (`Alt+A → Semantic Search`):**
+  - **Fast (`Model2Vec` · `minishlab/potion-retrieval-32M`):** Pure-Rust 512-dim static embeddings (`0 MB VRAM`) that index 12,000 Lexicon headwords in `< 0.5 s` and answer queries in `< 0.1 ms`.
+  - **Hybrid Cascade (`Fast + Precision Rerank`):** Combines instant Stage 1 `Model2Vec` recall (`< 1 ms`) with deep Stage 2 `Candle CPU` (`BAAI/bge-small-en-v1.5`) reranking on top candidates, indexes **both** engines seamlessly in sequence (Fast first, then resumable Precision), and automatically self-warms the Precision SQLite + RAM cache on every search.
+  - **Precision (`Candle CPU` · `BAAI/bge-small-en-v1.5`):** Pure-Rust `candle` BERT transformer pinned strictly to `Device::Cpu` (`384-dim`, `0 MB VRAM`, zero C++/ONNX runtime dependencies) for maximum offline sentence-level accuracy.
+- **Two-Layer Dual-Model Cache & Offline Pack Manager:**
+  - Independent persistent SQLite caches per model (`local:potion-retrieval-32m` and `local:bge-small-en-v1.5`), hot contiguous RAM `q8` slabs (`< 0.5 ms` cosine scan across 12k words), and a 128-entry query embedding LRU cache so switching modes never wipes or rebuilds earlier indexes.
+  - Dedicated `Alt+A → Semantic Search` tab with active role pills (`Active`, `Standby`, `Stage 1 · Recall`, `Stage 2 · Rerank`), 1-click Hugging Face offline pack downloads with live MB/% progress + TLS fallback, and independent per-model **Clear Cache** controls.
+- **`Alt+Enter` (`⌥Enter`) Keyboard Shortcut for Lexicon AI Reverse:** Pressing `Alt+Enter` inside `Alt+L` Lexicon immediately commits any typed description and runs **AI Reverse** without touching the mouse (strictly isolated from `SendDirectComfy`).
+
+### Changed
+- **Removed Ollama, OpenAI, and Gemini Semantic Search Backends:** Semantic Search is now 100% offline-first and CPU-only (`0 MB VRAM`), never evicting your running Ollama chat model from VRAM and never requiring an external LLM or cloud API.
+- **Wider, Cleaner Providers Modal (`820px`):** Widened `Alt+A` from `660px` to `820px`, replaced wrapping button rows with crisp 2-column non-wrapping rows across Local Discovery and Semantic Search, and added a fixed-height status footer to prevent modal layout jumps on click.
+
+### Fixed
+- **Prevented UI Lockups During Heavy CPU Indexing:** Capped `CANDLE_NUM_THREADS` / `RAYON_NUM_THREADS` to `(cores / 3).clamp(2, 4)` and `CANDLE_BARRIER_POOL_SPIN_LIMIT` to `200`, added `PRAGMA busy_timeout = 5000` to SQLite connections, cached the static 180k-row Lexicon candidate count in memory (`< 0.1 ms`), switched indexing to single-shot candidate prefetch with polite batch breathers, and routed live interactive Hybrid queries to instant Stage 1 (`Model2Vec`) while Precision indexing runs in the background.
+- **Honest Hybrid Index Badges & Lazy Lexicon Stats:** Fixed `Alt+A` showing `0/0` for Lexicon before `Alt+L` was opened, and fixed Hybrid mode showing green `✓ Indexed` while Precision still had unembedded chunks (now displays amber `Fast ✓ · Precision X/Y` with an enabled **`Index Precision`** / **`Resume Precision`** button until both engines are 100%).
+- **Lexicon (`Alt+L`) Keyboard Acceptance & Live Reverse Search:** Fixed `Enter` failing to insert reverse/meaning lookup hits when focus left the search box (`route_popover_enter`), and added 180ms live-debounced reverse lookup as you type so matches stream in automatically without requiring mouse clicks.
+
 ## [1.2.264] — 2026-12-28
 
 ### Highlights

@@ -421,6 +421,7 @@ pub(crate) enum StashedDraft {
 pub(crate) enum ProvidersModalTab {
     Llm,
     ComfyUi,
+    Semantic,
 }
 
 
@@ -1141,6 +1142,8 @@ pub(crate) struct LexiconState {
     pub(crate) install_progress: Option<LexiconProgress>,
     pub(crate) install_error: Option<String>,
     pub(crate) last_install_pack: LexiconPack,
+    /// Monotonic counter for debounced live typing inside `lexicon.search_input`.
+    pub(crate) live_search_seq: u64,
 }
 
 pub(crate) struct AiDrawerState {
@@ -1670,7 +1673,7 @@ impl ModalKind {
     pub(crate) fn default_rect(self) -> ModalRect {
         match self {
             Self::Workspace => ModalRect { dx: 0.0, dy: 0.0, width: 560.0, height: None },
-            Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 660.0, height: None },
+            Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 820.0, height: None },
             Self::Skills => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
             Self::Fonts => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
             Self::Help => ModalRect { dx: 0.0, dy: 0.0, width: 1240.0, height: Some(840.0) },
@@ -1798,9 +1801,14 @@ pub(crate) struct OverlaysState {
 }
 
 pub(crate) struct SemanticState {
-    pub(crate) model_input: Entity<InputState>,
-    pub(crate) pull_busy: bool,
-    pub(crate) pull_status: SharedString,
+    pub(crate) models_dir: PathBuf,
+    pub(crate) cache: Arc<LocalSemanticCache>,
+    pub(crate) dl_fast_busy: bool,
+    pub(crate) dl_fast_status: SharedString,
+    pub(crate) dl_fast_error: Option<String>,
+    pub(crate) dl_prec_busy: bool,
+    pub(crate) dl_prec_status: SharedString,
+    pub(crate) dl_prec_error: Option<String>,
     pub(crate) ws_busy: bool,
     pub(crate) ws_status: SharedString,
     pub(crate) ws_cancel: Arc<AtomicBool>,
@@ -1812,6 +1820,10 @@ pub(crate) struct SemanticState {
     pub(crate) ws_query_error: Option<SharedString>,
     pub(crate) lex_query_seq: u64,
     pub(crate) lex_query_busy: bool,
+    pub(crate) last_ws_fast_stats: (usize, usize),
+    pub(crate) last_ws_prec_stats: (usize, usize),
+    pub(crate) last_lex_fast_stats: (usize, usize),
+    pub(crate) last_lex_prec_stats: (usize, usize),
     pub(crate) last_ws_stats: (usize, usize),
     pub(crate) last_lex_stats: (usize, usize),
 }

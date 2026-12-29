@@ -1,7 +1,11 @@
-//! Phase 1.1B: Shared Semantic Embeddings orchestration for:
+//! Offline-First, Zero-VRAM Local Semantic Embeddings orchestration for:
 //! - Lexicon Reverse Dictionary Tier 3 (`headword_embeddings` in `lexicon.db`)
 //! - Opt-In Workspace Concept Search (`workspace_chunk_embeddings` in `jinrai.db`)
-//! - Compact "Semantic Search (Opt-In)" settings card inside the Providers modal (`Alt+A`).
+//! - Dedicated **Semantic Search** tab inside the Providers modal (`Alt+A` → Semantic Search)
+//!   offering Fast (`Model2Vec`), Hybrid Cascade (`Fast + Precision`), and Precision (`Candle CPU`).
+//!
+//! Strictly 0 MB VRAM, 100% pure Rust (`Model2Vec` + `Candle` CPU), and zero reliance on Ollama
+//! or any external LLM/cloud API.
 
 use crate::*;
 
@@ -9,45 +13,83 @@ use crate::*;
 pub(crate) const LEXICON_SEMANTIC_HEADWORD_CAP: usize = 12_000;
 
 impl JinraiApp {
-    /// Resolves `(provider, model, api_key, model_key)` for the configured Semantic Search engine.
-    pub(crate) fn resolve_active_embedding_target(
-        &self,
-    ) -> Option<(LlmProviderConfig, String, Option<String>, String)> {
-        let installed_names: Vec<String> = self.llm.models.iter().map(|m| m.name.clone()).collect();
-        let (provider, model) = resolve_embedding_target(
-            &self.config.embeddings,
-            &self.config.providers.llm,
-            &self.llm.active_provider_id,
-            &installed_names,
-        )?;
-        let api_key = self.llm.secrets.resolve_llm_api_key(&provider);
-        let model_key = embedding_model_key(provider.protocol, &model);
-        Some((provider, model, api_key, model_key))
-    }
-
-    /// Refreshes cached `(embedded, total)` counters for Workspace and Lexicon without hitting
-    /// SQLite inside `render()`. Syncs lightweight file timestamps first so edited/added workspace
-    /// files immediately surface as needing an incremental reindex—never auto-embedding on its own.
+    /// Refreshes cached `(embedded, total)` counters for BOTH local CPU models (`Fast` Model2Vec
+    /// and `Precision` Candle CPU) without touching SQLite inside `render()`.
+    /// Lazily loads `lexicon.db` if installed on disk so Lexicon stats are always accurate even
+    /// before the user opens `Alt+L`.
     pub(crate) fn refresh_semantic_index_stats(&mut self, cx: &mut Context<Self>) {
-        let model_key = self
-            .resolve_active_embedding_target()
-            .map(|(_, _, _, mk)| mk)
-            .unwrap_or_default();
-
-        self.semantic.last_ws_stats = if let Some(root) = self.workspace.dir.as_deref() {
-            let _ = self.store.sync_workspace_index(root);
-            self.store
-                .workspace_embedding_stats(root, &model_key)
-                .unwrap_or((0, 0))
+        if let Some(root) = self.workspace.dir.as_deref() {
+            // Never contend on a SQLite write lock with active background workspace indexing
+            if !self.semantic.ws_busy {
+                let _ = self.store.sync_workspace_index(root);
+            }
+            self.semantic.last_ws_fast_stats = self
+                .store
+                .workspace_embedding_stats(root, LOCAL_MODEL_KEY_FAST)
+                .unwrap_or((0, 0));
+            self.semantic.last_ws_prec_stats = self
+                .store
+                .workspace_embedding_stats(root, LOCAL_MODEL_KEY_PRECISION)
+                .unwrap_or((0, 0));
         } else {
-            (0, 0)
-        };
+            self.semantic.last_ws_fast_stats = (0, 0);
+            self.semantic.last_ws_prec_stats = (0, 0);
+        }
 
-        self.semantic.last_lex_stats = if let Some(st) = self.lexicon.store.as_ref() {
-            st.semantic_index_stats(&model_key, LEXICON_SEMANTIC_HEADWORD_CAP)
+        let _ = self.ensure_lexicon_loaded();
+        if let Some(st) = self.lexicon.store.as_ref() {
+            self.semantic.last_lex_fast_stats =
+                st.semantic_index_stats(LOCAL_MODEL_KEY_FAST, LEXICON_SEMANTIC_HEADWORD_CAP);
+            self.semantic.last_lex_prec_stats =
+                st.semantic_index_stats(LOCAL_MODEL_KEY_PRECISION, LEXICON_SEMANTIC_HEADWORD_CAP);
         } else {
-            (0, 0)
-        };
+            self.semantic.last_lex_fast_stats = (0, 0);
+            self.semantic.last_lex_prec_stats = (0, 0);
+        }
+
+        match self.config.embeddings.mode {
+            SemanticEngineMode::Fast => {
+                self.semantic.last_ws_stats = self.semantic.last_ws_fast_stats;
+                self.semantic.last_lex_stats = self.semantic.last_lex_fast_stats;
+            }
+            SemanticEngineMode::Precision => {
+                self.semantic.last_ws_stats = self.semantic.last_ws_prec_stats;
+                self.semantic.last_lex_stats = self.semantic.last_lex_prec_stats;
+            }
+            SemanticEngineMode::Hybrid => {
+                // In Hybrid mode, surface the lower of the two installed engines so the top-level
+                // summary never claims 100% until BOTH Fast and Precision are indexed.
+                let prec_installed = is_local_model_installed(
+                    &self.semantic.models_dir,
+                    LocalModelKind::PrecisionCandleBge,
+                );
+                if prec_installed {
+                    self.semantic.last_ws_stats = (
+                        self.semantic
+                            .last_ws_fast_stats
+                            .0
+                            .min(self.semantic.last_ws_prec_stats.0),
+                        self.semantic
+                            .last_ws_fast_stats
+                            .1
+                            .max(self.semantic.last_ws_prec_stats.1),
+                    );
+                    self.semantic.last_lex_stats = (
+                        self.semantic
+                            .last_lex_fast_stats
+                            .0
+                            .min(self.semantic.last_lex_prec_stats.0),
+                        self.semantic
+                            .last_lex_fast_stats
+                            .1
+                            .max(self.semantic.last_lex_prec_stats.1),
+                    );
+                } else {
+                    self.semantic.last_ws_stats = self.semantic.last_ws_fast_stats;
+                    self.semantic.last_lex_stats = self.semantic.last_lex_fast_stats;
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -57,7 +99,7 @@ impl JinraiApp {
         self.refresh_semantic_index_stats(cx);
         if enabled {
             self.status_text = SharedString::from(
-                "Semantic Search enabled — click Index Workspace or Build Lexicon Index when ready",
+                "Offline Semantic Search enabled (CPU-only, 0 MB VRAM) — download a local pack & build index when ready",
             );
         } else {
             self.stop_workspace_semantic_indexing(cx);
@@ -69,38 +111,21 @@ impl JinraiApp {
         cx.notify();
     }
 
-    pub(crate) fn set_embeddings_provider(
+    pub(crate) fn set_semantic_engine_mode(
         &mut self,
-        provider_id: String,
-        window: &mut Window,
+        mode: SemanticEngineMode,
         cx: &mut Context<Self>,
     ) {
-        self.config.embeddings.provider_id = provider_id;
-        // Clear stale model override when switching protocols unless user explicitly types one
-        self.config.embeddings.model.clear();
-        self.semantic.model_input.update(cx, |inp, cx| {
-            inp.set_value("", window, cx);
-        });
-        self.persist_config();
-        self.refresh_semantic_index_stats(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn set_embeddings_model(
-        &mut self,
-        model: String,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
-        let clean = model.trim().to_string();
-        self.config.embeddings.model = clean.clone();
-        if let Some(w) = window {
-            self.semantic.model_input.update(cx, |inp, cx| {
-                inp.set_value(clean, w, cx);
-            });
+        if self.config.embeddings.mode == mode {
+            return;
         }
+        self.config.embeddings.mode = mode;
         self.persist_config();
         self.refresh_semantic_index_stats(cx);
+        self.status_text = SharedString::from(format!(
+            "Semantic Search engine switched to {} (0 MB VRAM · cached indexes preserved)",
+            mode.label()
+        ));
         cx.notify();
     }
 
@@ -108,67 +133,205 @@ impl JinraiApp {
         self.semantic.ws_cancel.store(true, Ordering::SeqCst);
         self.semantic.ws_busy = false;
         self.semantic.ws_status = SharedString::from("Workspace semantic indexing stopped");
-        cx.notify();
+        self.refresh_semantic_index_stats(cx);
     }
 
     pub(crate) fn stop_lexicon_semantic_indexing(&mut self, cx: &mut Context<Self>) {
         self.semantic.lex_cancel.store(true, Ordering::SeqCst);
         self.semantic.lex_busy = false;
         self.semantic.lex_status = SharedString::from("Lexicon meaning indexing stopped");
-        cx.notify();
+        self.refresh_semantic_index_stats(cx);
     }
 
-    /// Pulls the selected Ollama embedding model via `POST /api/pull` in 1 click without
-    /// requiring the user to open a terminal.
-    pub(crate) fn pull_selected_ollama_embedding_model(&mut self, cx: &mut Context<Self>) {
-        if self.semantic.pull_busy {
-            return;
+    /// Returns the ordered list of installed local CPU models that should be indexed for the
+    /// active `SemanticEngineMode`:
+    /// - `Fast` → `[FastModel2Vec]`
+    /// - `Precision` → `[PrecisionCandleBge]`
+    /// - `Hybrid` → `[FastModel2Vec, PrecisionCandleBge]` (Fast first in `< 0.5 s`, then Precision!)
+    fn target_index_kinds_for_active_mode(&self) -> Vec<LocalModelKind> {
+        let fast_ready =
+            is_local_model_installed(&self.semantic.models_dir, LocalModelKind::FastModel2Vec);
+        let prec_ready = is_local_model_installed(
+            &self.semantic.models_dir,
+            LocalModelKind::PrecisionCandleBge,
+        );
+        let mut out = Vec::new();
+        match self.config.embeddings.mode {
+            SemanticEngineMode::Fast => {
+                if fast_ready {
+                    out.push(LocalModelKind::FastModel2Vec);
+                }
+            }
+            SemanticEngineMode::Precision => {
+                if prec_ready {
+                    out.push(LocalModelKind::PrecisionCandleBge);
+                }
+            }
+            SemanticEngineMode::Hybrid => {
+                if fast_ready {
+                    out.push(LocalModelKind::FastModel2Vec);
+                }
+                if prec_ready {
+                    out.push(LocalModelKind::PrecisionCandleBge);
+                }
+            }
         }
-        let Some((provider, model, api_key, _)) = self.resolve_active_embedding_target() else {
-            return;
+        out
+    }
+
+    /// Downloads one of the offline CPU model packs (`potion-retrieval-32M` or `bge-small-en-v1.5`)
+    /// into `self.semantic.models_dir` with live progress streaming and optional TLS cert fallback.
+    pub(crate) fn start_local_model_download(
+        &mut self,
+        kind: LocalModelKind,
+        insecure_tls: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let already_busy = match kind {
+            LocalModelKind::FastModel2Vec => self.semantic.dl_fast_busy,
+            LocalModelKind::PrecisionCandleBge => self.semantic.dl_prec_busy,
         };
-        if provider.protocol != LlmProtocol::Ollama {
+        if already_busy {
             return;
         }
-        let global_online = self.config.providers.global_online;
-        self.semantic.pull_busy = true;
-        self.semantic.pull_status = SharedString::from(format!(
-            "Pulling `{model}` into Ollama (usually ~270 MB, a few seconds)…"
-        ));
+        match kind {
+            LocalModelKind::FastModel2Vec => {
+                self.semantic.dl_fast_busy = true;
+                self.semantic.dl_fast_error = None;
+                self.semantic.dl_fast_status = SharedString::from(format!(
+                    "Downloading {} ({})…",
+                    kind.short_name(),
+                    kind.approx_size_label()
+                ));
+            }
+            LocalModelKind::PrecisionCandleBge => {
+                self.semantic.dl_prec_busy = true;
+                self.semantic.dl_prec_error = None;
+                self.semantic.dl_prec_status = SharedString::from(format!(
+                    "Downloading {} ({})…",
+                    kind.short_name(),
+                    kind.approx_size_label()
+                ));
+            }
+        }
         cx.notify();
 
+        let models_dir = self.semantic.models_dir.clone();
+        let cache = self.semantic.cache.clone();
         let rt = self.rt.clone();
-        let base_url = provider.base_url.clone();
-        let mdl = model.clone();
-        cx.spawn(async move |this, cx| {
-            let res: anyhow::Result<()> = rt
-                .spawn(async move {
-                    pull_ollama_model(&base_url, api_key.as_deref(), &mdl, global_online).await
-                })
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("pull task error: {e}")));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
-            let _ = this.update(cx, |app, cx| {
-                app.semantic.pull_busy = false;
-                match res {
-                    Ok(()) => {
-                        app.semantic.pull_status = SharedString::from(format!(
-                            "Installed `{model}` in Ollama — click Index Workspace or Build Lexicon Index when ready"
-                        ));
-                        app.refresh_models(cx);
-                        app.refresh_semantic_index_stats(cx);
+        let dl_handle = rt.spawn(async move {
+            download_local_model(&models_dir, kind, insecure_tls, |prog| {
+                let msg = if let Some(tot) = prog.bytes_total
+                    && tot > 0
+                {
+                    let pct = ((prog.bytes_done as f64 / tot as f64) * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u32;
+                    let mb_done = prog.bytes_done as f64 / (1024.0 * 1024.0);
+                    let mb_tot = tot as f64 / (1024.0 * 1024.0);
+                    format!(
+                        "Downloading {} ({}/{}) · {pct}% ({mb_done:.1}/{mb_tot:.1} MB)…",
+                        prog.file_name, prog.file_idx, prog.file_count
+                    )
+                } else {
+                    let mb_done = prog.bytes_done as f64 / (1024.0 * 1024.0);
+                    format!(
+                        "Downloading {} ({}/{}) · {mb_done:.1} MB…",
+                        prog.file_name, prog.file_idx, prog.file_count
+                    )
+                };
+                let _ = tx.send(msg);
+            })
+            .await
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(status_line) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    match kind {
+                        LocalModelKind::FastModel2Vec => {
+                            app.semantic.dl_fast_status = SharedString::from(status_line);
+                        }
+                        LocalModelKind::PrecisionCandleBge => {
+                            app.semantic.dl_prec_status = SharedString::from(status_line);
+                        }
                     }
-                    Err(err) => {
-                        app.semantic.pull_status = SharedString::from(err.to_string());
+                    cx.notify();
+                });
+            }
+            let res = dl_handle
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("model download join error: {e}")));
+            let _ = this.update(cx, |app, cx| {
+                cache.unload_model(kind);
+                match (kind, res) {
+                    (LocalModelKind::FastModel2Vec, Ok(_)) => {
+                        app.semantic.dl_fast_busy = false;
+                        app.semantic.dl_fast_error = None;
+                        app.semantic.dl_fast_status =
+                            SharedString::from("Ready offline (0 MB VRAM)");
+                    }
+                    (LocalModelKind::FastModel2Vec, Err(err)) => {
+                        app.semantic.dl_fast_busy = false;
+                        app.semantic.dl_fast_error = Some(err.to_string());
+                        app.semantic.dl_fast_status = SharedString::from(err.to_string());
+                    }
+                    (LocalModelKind::PrecisionCandleBge, Ok(_)) => {
+                        app.semantic.dl_prec_busy = false;
+                        app.semantic.dl_prec_error = None;
+                        app.semantic.dl_prec_status =
+                            SharedString::from("Ready offline (0 MB VRAM)");
+                    }
+                    (LocalModelKind::PrecisionCandleBge, Err(err)) => {
+                        app.semantic.dl_prec_busy = false;
+                        app.semantic.dl_prec_error = Some(err.to_string());
+                        app.semantic.dl_prec_status = SharedString::from(err.to_string());
                     }
                 }
+                app.refresh_semantic_index_stats(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Incrementally embeds any unembedded workspace chunks in background batches of 24.
+    /// Clears cached Workspace & Lexicon vectors for a single local CPU engine (without touching
+    /// the other local model's cache or deleting model weights).
+    pub(crate) fn clear_semantic_cache_for_kind(
+        &mut self,
+        kind: LocalModelKind,
+        cx: &mut Context<Self>,
+    ) {
+        let mk = kind.model_key();
+        let mut removed_ws = 0usize;
+        if let Some(root) = self.workspace.dir.as_deref() {
+            removed_ws = self
+                .store
+                .clear_workspace_embeddings_for_model(root, mk)
+                .unwrap_or(0);
+        }
+        let mut removed_lex = 0usize;
+        if let Ok(rw) = LexiconStore::open_readwrite(&self.lexicon.db_path) {
+            removed_lex = rw.clear_semantic_index_for_model(mk).unwrap_or(0);
+        }
+        self.semantic.cache.invalidate_workspace();
+        self.semantic.cache.invalidate_lexicon();
+        self.results.global_search_ws_semantic_hits.clear();
+        self.semantic.ws_status = SharedString::default();
+        self.semantic.lex_status = SharedString::default();
+        self.refresh_semantic_index_stats(cx);
+        self.status_text = SharedString::from(format!(
+            "Cleared {} cache ({removed_ws} workspace chunks, {removed_lex} lexicon words)",
+            kind.short_name()
+        ));
+        cx.notify();
+    }
+
+    /// Incrementally embeds unembedded workspace chunks strictly on local CPU (0 MB VRAM).
+    /// In `Hybrid` mode, indexes **both** `Fast` (`potion-retrieval-32M`, `< 0.5 s`) and
+    /// `Precision` (`bge-small-en-v1.5`) seamlessly in sequence so both caches reach 100%!
     pub(crate) fn start_workspace_semantic_indexing(&mut self, cx: &mut Context<Self>) {
         if self.semantic.ws_busy {
             return;
@@ -178,111 +341,144 @@ impl JinraiApp {
             cx.notify();
             return;
         };
-        let Some((provider, model, api_key, model_key)) = self.resolve_active_embedding_target()
-        else {
-            self.semantic.ws_status = SharedString::from(
-                "No embedding-capable provider configured (use Ollama, OpenAI, or Gemini)",
-            );
-            cx.notify();
-            return;
-        };
-        let global_online = self.config.providers.global_online;
-        if let Err(err) = enforce_global_online_gate(&provider.base_url, global_online, &provider.name)
-        {
-            self.semantic.ws_status = SharedString::from(err.to_string());
+        let kinds = self.target_index_kinds_for_active_mode();
+        if kinds.is_empty() {
+            let need = self.config.embeddings.mode.primary_model_kind();
+            self.semantic.ws_status = SharedString::from(format!(
+                "Download {} above first (one-time offline pack, 0 MB VRAM)",
+                need.short_name()
+            ));
             cx.notify();
             return;
         }
 
-        // Ensure FTS5 chunks exist first so new files have rows in `workspace_chunks`
         let _ = self.store.sync_workspace_index(&ws_root);
         let db_path = self.store.db_path().to_path_buf();
+        let models_dir = self.semantic.models_dir.clone();
+        let cache = self.semantic.cache.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.semantic.ws_cancel = cancel.clone();
         self.semantic.ws_busy = true;
-        self.semantic.ws_status = SharedString::from(format!("Indexing workspace via {model}…"));
+        self.semantic.ws_status = SharedString::from(if kinds.len() > 1 {
+            "Indexing workspace on CPU (Fast + Precision, 0 MB VRAM)…".to_string()
+        } else {
+            format!(
+                "Indexing workspace on CPU via {} (0 MB VRAM)…",
+                kinds[0].short_name()
+            )
+        });
         cx.notify();
 
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(LocalModelKind, usize, usize)>();
         let rt = self.rt.clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                if cancel.load(Ordering::SeqCst) {
-                    let _ = this.update(cx, |app, cx| {
-                        app.semantic.ws_busy = false;
-                        app.refresh_semantic_index_stats(cx);
-                    });
+        let cancel_bg = cancel.clone();
+        let cache_bg = cache.clone();
+        let kinds_bg = kinds.clone();
+
+        let job = rt.spawn_blocking(move || -> anyhow::Result<Vec<(LocalModelKind, usize, usize)>> {
+            let store = JinraiStore::open(&db_path)?;
+            let mut summary = Vec::new();
+            for kind in kinds_bg {
+                if cancel_bg.load(Ordering::SeqCst) {
                     break;
                 }
-                let db_p = db_path.clone();
-                let ws_r = ws_root.clone();
-                let mk = model_key.clone();
-                let prov = provider.clone();
-                let mdl = model.clone();
-                let key = api_key.clone();
-
-                let batch_res: anyhow::Result<(usize, usize, usize)> = rt
-                    .spawn(async move {
-                        let store = JinraiStore::open(&db_p)?;
-                        let pending = store.list_unembedded_workspace_chunks(&ws_r, &mk, 24)?;
-                        if pending.is_empty() {
-                            let (emb, tot) = store.workspace_embedding_stats(&ws_r, &mk)?;
-                            return Ok((0, emb, tot));
-                        }
-                        let texts: Vec<String> = pending.iter().map(|p| p.3.clone()).collect();
-                        let vecs = embed_texts(&prov, key.as_deref(), &mdl, &texts, global_online)
-                            .await?;
-                        let mut dim = 0usize;
-                        let mut encoded: Vec<(i64, Vec<u8>)> = Vec::with_capacity(vecs.len());
-                        for ((chunk_id, _, _, _), v) in pending.into_iter().zip(vecs.into_iter()) {
-                            if let Some(q8) = quantize_l2_normalized(&v) {
-                                dim = q8.len();
-                                encoded.push((chunk_id, q8));
-                            }
-                        }
-                        let written = store.upsert_workspace_chunk_embeddings(&ws_r, &mk, dim, &encoded)?;
-                        let (emb, tot) = store.workspace_embedding_stats(&ws_r, &mk)?;
-                        Ok((written, emb, tot))
-                    })
-                    .await
-                    .unwrap_or_else(|e| Err(anyhow::anyhow!("embedding task join error: {e}")));
-
-                match batch_res {
-                    Ok((written, emb, tot)) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.semantic.last_ws_stats = (emb, tot);
-                            if written == 0 || emb >= tot {
-                                app.semantic.ws_busy = false;
-                                app.semantic.ws_status = SharedString::from(format!(
-                                    "Workspace ready: {emb} / {tot} chunks indexed ({model})"
-                                ));
-                            } else {
-                                app.semantic.ws_status = SharedString::from(format!(
-                                    "Indexing workspace: {emb} / {tot} chunks…"
-                                ));
-                            }
-                            cx.notify();
-                        });
-                        if written == 0 || emb >= tot {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        let _ = this.update(cx, |app, cx| {
-                            app.semantic.ws_busy = false;
-                            app.semantic.ws_status = SharedString::from(msg);
-                            cx.notify();
-                        });
+                let batch_size: usize = match kind {
+                    LocalModelKind::FastModel2Vec => 512,
+                    LocalModelKind::PrecisionCandleBge => 8,
+                };
+                let mk = kind.model_key();
+                let (mut emb, tot) = store.workspace_embedding_stats(&ws_root, mk)?;
+                // Pre-fetch all pending chunks ONCE instead of repeating LEFT JOIN every batch
+                let pending = store.list_unembedded_workspace_chunks(&ws_root, mk, 200_000)?;
+                let mut last_emit = std::time::Instant::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .unwrap_or_else(std::time::Instant::now);
+                for chunk in pending.chunks(batch_size) {
+                    if cancel_bg.load(Ordering::SeqCst) {
                         break;
                     }
+                    let texts: Vec<String> = chunk.iter().map(|p| p.3.clone()).collect();
+                    let vecs = cache_bg.embed_texts_local(&models_dir, kind, &texts)?;
+                    let mut dim = 0usize;
+                    let mut encoded: Vec<(i64, Vec<u8>)> = Vec::with_capacity(vecs.len());
+                    for ((chunk_id, _, _, _), v) in chunk.iter().zip(vecs.into_iter()) {
+                        if let Some(q8) = quantize_l2_normalized(&v) {
+                            dim = q8.len();
+                            encoded.push((*chunk_id, q8));
+                        }
+                    }
+                    let written =
+                        store.upsert_workspace_chunk_embeddings(&ws_root, mk, dim, &encoded)?;
+                    emb = (emb + written).min(tot);
+                    if last_emit.elapsed() >= Duration::from_millis(150) || emb >= tot {
+                        last_emit = std::time::Instant::now();
+                        let _ = tx.send((kind, emb, tot));
+                    }
+                    // Polite breather between CPU transformer batches so UI & desktop stay 60fps
+                    if kind == LocalModelKind::PrecisionCandleBge && !cfg!(test) {
+                        std::thread::sleep(Duration::from_millis(12));
+                    }
                 }
+                cache_bg.invalidate_workspace();
+                let (final_emb, final_tot) = store.workspace_embedding_stats(&ws_root, mk)?;
+                let _ = tx.send((kind, final_emb, final_tot));
+                summary.push((kind, final_emb, final_tot));
             }
+            Ok(summary)
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some((kind, emb, tot)) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    match kind {
+                        LocalModelKind::FastModel2Vec => app.semantic.last_ws_fast_stats = (emb, tot),
+                        LocalModelKind::PrecisionCandleBge => {
+                            app.semantic.last_ws_prec_stats = (emb, tot)
+                        }
+                    }
+                    app.semantic.ws_status = SharedString::from(format!(
+                        "Indexing workspace ({}): {emb} / {tot} chunks…",
+                        kind.short_name()
+                    ));
+                    cx.notify();
+                });
+            }
+            let res = job
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("workspace embedding task error: {e}")));
+            let _ = this.update(cx, |app, cx| {
+                let was_cancelled = cancel.load(Ordering::SeqCst);
+                app.semantic.ws_busy = false;
+                app.semantic.cache.invalidate_workspace();
+                match res {
+                    Ok(summary) if !was_cancelled => {
+                        let parts: Vec<String> = summary
+                            .iter()
+                            .map(|(k, e, t)| format!("{}: {e}/{t}", k.short_name()))
+                            .collect();
+                        app.semantic.ws_status = SharedString::from(format!(
+                            "Workspace indexed ({})",
+                            parts.join(" · ")
+                        ));
+                    }
+                    Ok(_) => {
+                        app.semantic.ws_status =
+                            SharedString::from("Workspace indexing paused (progress saved)");
+                    }
+                    Err(err) => {
+                        app.semantic.ws_status = SharedString::from(err.to_string());
+                    }
+                }
+                app.refresh_semantic_index_stats(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    /// Incrementally builds Tier 3 meaning embeddings in `lexicon.db` in batches of 48 curated
-    /// headwords (up to `LEXICON_SEMANTIC_HEADWORD_CAP`). Safe to pause/resume anytime.
+    /// Incrementally builds Tier 3 meaning embeddings in `lexicon.db` strictly on local CPU
+    /// (0 MB VRAM). In `Hybrid` mode, indexes **both** `Fast` (`12,000` words in `< 0.5 s`) and
+    /// `Precision` (`bge-small-en-v1.5`, resumable anytime via Stop) in sequence!
     pub(crate) fn start_lexicon_semantic_indexing(&mut self, cx: &mut Context<Self>) {
         if self.semantic.lex_busy {
             return;
@@ -293,113 +489,150 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let Some((provider, model, api_key, model_key)) = self.resolve_active_embedding_target()
-        else {
-            self.semantic.lex_status = SharedString::from(
-                "No embedding-capable provider configured (use Ollama, OpenAI, or Gemini)",
-            );
-            cx.notify();
-            return;
-        };
-        let global_online = self.config.providers.global_online;
-        if let Err(err) = enforce_global_online_gate(&provider.base_url, global_online, &provider.name)
-        {
-            self.semantic.lex_status = SharedString::from(err.to_string());
+        let kinds = self.target_index_kinds_for_active_mode();
+        if kinds.is_empty() {
+            let need = self.config.embeddings.mode.primary_model_kind();
+            self.semantic.lex_status = SharedString::from(format!(
+                "Download {} above first (one-time offline pack, 0 MB VRAM)",
+                need.short_name()
+            ));
             cx.notify();
             return;
         }
 
         let lex_db_path = self.lexicon.db_path.clone();
+        let models_dir = self.semantic.models_dir.clone();
+        let cache = self.semantic.cache.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.semantic.lex_cancel = cancel.clone();
         self.semantic.lex_busy = true;
-        self.semantic.lex_status =
-            SharedString::from(format!("Building Lexicon meaning index via {model}…"));
+        self.semantic.lex_status = SharedString::from(if kinds.len() > 1 {
+            "Building Lexicon index on CPU (Fast + Precision, 0 MB VRAM)…".to_string()
+        } else {
+            format!(
+                "Building Lexicon index on CPU via {} (0 MB VRAM)…",
+                kinds[0].short_name()
+            )
+        });
         cx.notify();
 
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(LocalModelKind, usize, usize)>();
         let rt = self.rt.clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                if cancel.load(Ordering::SeqCst) {
-                    let _ = this.update(cx, |app, cx| {
-                        app.semantic.lex_busy = false;
-                        app.refresh_semantic_index_stats(cx);
-                    });
+        let cancel_bg = cancel.clone();
+        let cache_bg = cache.clone();
+        let kinds_bg = kinds.clone();
+
+        let job = rt.spawn_blocking(move || -> anyhow::Result<Vec<(LocalModelKind, usize, usize)>> {
+            let store = LexiconStore::open_readwrite(&lex_db_path)?;
+            let mut summary = Vec::new();
+            for kind in kinds_bg {
+                if cancel_bg.load(Ordering::SeqCst) {
                     break;
                 }
-                let lp = lex_db_path.clone();
-                let mk = model_key.clone();
-                let prov = provider.clone();
-                let mdl = model.clone();
-                let key = api_key.clone();
-
-                let batch_res: anyhow::Result<(usize, usize, usize)> = rt
-                    .spawn(async move {
-                        let store = LexiconStore::open_readwrite(&lp)?;
-                        let pending =
-                            store.list_unembedded_headwords(&mk, LEXICON_SEMANTIC_HEADWORD_CAP, 48)?;
-                        if pending.is_empty() {
-                            let (emb, tot) =
-                                store.semantic_index_stats(&mk, LEXICON_SEMANTIC_HEADWORD_CAP);
-                            return Ok((0, emb, tot));
-                        }
-                        let texts: Vec<String> = pending.iter().map(|c| c.embed_text()).collect();
-                        let vecs = embed_texts(&prov, key.as_deref(), &mdl, &texts, global_online)
-                            .await?;
-                        let mut dim = 0usize;
-                        let mut encoded: Vec<(LexiconEmbedCandidate, Vec<u8>)> =
-                            Vec::with_capacity(vecs.len());
-                        for (cand, v) in pending.into_iter().zip(vecs.into_iter()) {
-                            if let Some(q8) = quantize_l2_normalized(&v) {
-                                dim = q8.len();
-                                encoded.push((cand, q8));
-                            }
-                        }
-                        let written = store.upsert_headword_embeddings(&mk, dim, &encoded)?;
-                        let (emb, tot) =
-                            store.semantic_index_stats(&mk, LEXICON_SEMANTIC_HEADWORD_CAP);
-                        Ok((written, emb, tot))
-                    })
-                    .await
-                    .unwrap_or_else(|e| Err(anyhow::anyhow!("lexicon embedding task error: {e}")));
-
-                match batch_res {
-                    Ok((written, emb, tot)) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.semantic.last_lex_stats = (emb, tot);
-                            if written == 0 || emb >= tot {
-                                app.semantic.lex_busy = false;
-                                app.semantic.lex_status = SharedString::from(format!(
-                                    "Lexicon meaning index ready: {emb} / {tot} words ({model})"
-                                ));
-                            } else {
-                                app.semantic.lex_status = SharedString::from(format!(
-                                    "Building Lexicon meaning index: {emb} / {tot} words…"
-                                ));
-                            }
-                            cx.notify();
-                        });
-                        if written == 0 || emb >= tot {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        let _ = this.update(cx, |app, cx| {
-                            app.semantic.lex_busy = false;
-                            app.semantic.lex_status = SharedString::from(msg);
-                            cx.notify();
-                        });
+                let batch_size: usize = match kind {
+                    LocalModelKind::FastModel2Vec => 2048,
+                    LocalModelKind::PrecisionCandleBge => 16,
+                };
+                let mk = kind.model_key();
+                let (mut emb, tot) = store.semantic_index_stats(mk, LEXICON_SEMANTIC_HEADWORD_CAP);
+                // Fetch ALL remaining headwords ONCE instead of 375x 180k-row LEFT JOIN scans!
+                let pending = store.list_unembedded_headwords(
+                    mk,
+                    LEXICON_SEMANTIC_HEADWORD_CAP,
+                    LEXICON_SEMANTIC_HEADWORD_CAP,
+                )?;
+                let mut last_emit = std::time::Instant::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .unwrap_or_else(std::time::Instant::now);
+                for chunk in pending.chunks(batch_size) {
+                    if cancel_bg.load(Ordering::SeqCst) {
                         break;
                     }
+                    let texts: Vec<String> = chunk.iter().map(|c| c.embed_text()).collect();
+                    let vecs = cache_bg.embed_texts_local(&models_dir, kind, &texts)?;
+                    let mut dim = 0usize;
+                    let mut encoded: Vec<(LexiconEmbedCandidate, Vec<u8>)> =
+                        Vec::with_capacity(vecs.len());
+                    for (cand, v) in chunk.iter().zip(vecs.into_iter()) {
+                        if let Some(q8) = quantize_l2_normalized(&v) {
+                            dim = q8.len();
+                            encoded.push((cand.clone(), q8));
+                        }
+                    }
+                    let written = store.upsert_headword_embeddings(mk, dim, &encoded)?;
+                    emb = (emb + written).min(tot);
+                    if last_emit.elapsed() >= Duration::from_millis(150) || emb >= tot {
+                        last_emit = std::time::Instant::now();
+                        let _ = tx.send((kind, emb, tot));
+                    }
+                    // Polite breather between CPU transformer batches so UI & desktop stay 60fps
+                    if kind == LocalModelKind::PrecisionCandleBge && !cfg!(test) {
+                        std::thread::sleep(Duration::from_millis(12));
+                    }
                 }
+                cache_bg.invalidate_lexicon();
+                let (final_emb, final_tot) =
+                    store.semantic_index_stats(mk, LEXICON_SEMANTIC_HEADWORD_CAP);
+                let _ = tx.send((kind, final_emb, final_tot));
+                summary.push((kind, final_emb, final_tot));
             }
+            Ok(summary)
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some((kind, emb, tot)) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    match kind {
+                        LocalModelKind::FastModel2Vec => {
+                            app.semantic.last_lex_fast_stats = (emb, tot)
+                        }
+                        LocalModelKind::PrecisionCandleBge => {
+                            app.semantic.last_lex_prec_stats = (emb, tot)
+                        }
+                    }
+                    app.semantic.lex_status = SharedString::from(format!(
+                        "Building Lexicon ({}): {emb} / {tot} words…",
+                        kind.short_name()
+                    ));
+                    cx.notify();
+                });
+            }
+            let res = job
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("lexicon embedding task error: {e}")));
+            let _ = this.update(cx, |app, cx| {
+                let was_cancelled = cancel.load(Ordering::SeqCst);
+                app.semantic.lex_busy = false;
+                app.semantic.cache.invalidate_lexicon();
+                match res {
+                    Ok(summary) if !was_cancelled => {
+                        let parts: Vec<String> = summary
+                            .iter()
+                            .map(|(k, e, t)| format!("{}: {e}/{t}", k.short_name()))
+                            .collect();
+                        app.semantic.lex_status = SharedString::from(format!(
+                            "Lexicon indexed ({})",
+                            parts.join(" · ")
+                        ));
+                    }
+                    Ok(_) => {
+                        app.semantic.lex_status =
+                            SharedString::from("Lexicon indexing paused (progress saved)");
+                    }
+                    Err(err) => {
+                        app.semantic.lex_status = SharedString::from(err.to_string());
+                    }
+                }
+                app.refresh_semantic_index_stats(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    /// Triggers async Tier 3 Semantic Reverse Lookup in `Alt+L` Lexicon and smoothly blends
-    /// meaning-based hits with instant Tier 1 FTS5 results via Reciprocal Rank Fusion.
+    /// Triggers async Tier 3 Offline Local CPU Semantic Reverse Lookup in `Alt+L` Lexicon
+    /// (`Fast`, `Hybrid Cascade`, or `Precision` — 0 MB VRAM) and blends hits with instant Tier 1
+    /// FTS5 results via Reciprocal Rank Fusion.
     pub(crate) fn trigger_lexicon_semantic_reverse(
         &mut self,
         clean_desc: String,
@@ -412,46 +645,49 @@ impl JinraiApp {
             self.semantic.lex_query_busy = false;
             return;
         }
-        let Some((provider, model, api_key, model_key)) = self.resolve_active_embedding_target()
-        else {
-            return;
+        let mode = self.config.embeddings.mode;
+        let models_dir = self.semantic.models_dir.clone();
+        let has_fast = is_local_model_installed(&models_dir, LocalModelKind::FastModel2Vec);
+        let has_prec = is_local_model_installed(&models_dir, LocalModelKind::PrecisionCandleBge);
+        // While heavy background indexing is running, serve instant Stage 1 (Fast) matches in
+        // Hybrid mode instead of piling another Candle CPU batch onto the background worker.
+        let effective_mode = if (self.semantic.lex_busy || self.semantic.ws_busy)
+            && mode == SemanticEngineMode::Hybrid
+            && has_fast
+        {
+            SemanticEngineMode::Fast
+        } else {
+            mode
         };
-        let (embedded_cnt, _) = self
-            .lexicon
-            .store
-            .as_ref()
-            .map(|st| st.semantic_index_stats(&model_key, LEXICON_SEMANTIC_HEADWORD_CAP))
-            .unwrap_or((0, 0));
-        if embedded_cnt == 0 {
-            return;
-        }
-        let global_online = self.config.providers.global_online;
-        if enforce_global_online_gate(&provider.base_url, global_online, &provider.name).is_err() {
+        let can_run = match effective_mode {
+            SemanticEngineMode::Fast => has_fast,
+            SemanticEngineMode::Precision => has_prec,
+            SemanticEngineMode::Hybrid => has_fast || has_prec,
+        };
+        if !can_run {
+            self.semantic.lex_query_busy = false;
             return;
         }
 
-        self.semantic.lex_query_busy = true;
         let lex_db_path = self.lexicon.db_path.clone();
         let register = self.lexicon.register;
+        let cache = self.semantic.cache.clone();
         let rt = self.rt.clone();
         let q_for_embed = clean_desc.clone();
+        self.semantic.lex_query_busy = true;
 
         cx.spawn(async move |this, cx| {
             let res: anyhow::Result<Vec<ReverseLookupHit>> = rt
-                .spawn(async move {
-                    let vecs = embed_texts(
-                        &provider,
-                        api_key.as_deref(),
-                        &model,
-                        &[q_for_embed],
-                        global_online,
+                .spawn_blocking(move || {
+                    cache.lexicon_semantic_search(
+                        &models_dir,
+                        &lex_db_path,
+                        effective_mode,
+                        &q_for_embed,
+                        register,
+                        0.25,
+                        16,
                     )
-                    .await?;
-                    let Some(q8) = vecs.first().and_then(|v| quantize_l2_normalized(v)) else {
-                        return Ok(Vec::new());
-                    };
-                    let store = LexiconStore::open_readonly(&lex_db_path)?;
-                    Ok(store.reverse_lookup_semantic(&q8, &model_key, register, 0.25, 16))
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("semantic reverse join error: {e}")));
@@ -473,8 +709,9 @@ impl JinraiApp {
                         .selected_idx
                         .min(total.saturating_sub(1));
                     app.status_text = SharedString::from(format!(
-                        "Reverse Lookup: {total} match{} (FTS + Meaning) for “{clean_desc}”",
-                        if total == 1 { "" } else { "es" }
+                        "Reverse Lookup: {total} match{} (FTS + {} · 0 VRAM) for “{clean_desc}”",
+                        if total == 1 { "" } else { "es" },
+                        mode.label()
                     ));
                 }
                 cx.notify();
@@ -483,8 +720,8 @@ impl JinraiApp {
         .detach();
     }
 
-    /// Triggers debounced opt-in Workspace Concept Search (`Ctrl+Shift+F`) over cached
-    /// `workspace_chunk_embeddings`, deduplicating against exact FTS5 workspace matches.
+    /// Triggers debounced opt-in Offline Local CPU Workspace Concept Search (`Ctrl+Shift+F`) over
+    /// hot RAM + SQLite `workspace_chunk_embeddings`, deduplicating against exact FTS5 matches.
     pub(crate) fn trigger_workspace_concept_search(
         &mut self,
         query: String,
@@ -507,40 +744,39 @@ impl JinraiApp {
             self.results.global_search_ws_semantic_hits.clear();
             return;
         };
-        let Some((provider, model, api_key, model_key)) = self.resolve_active_embedding_target()
-        else {
-            self.semantic.ws_query_busy = false;
-            self.results.global_search_ws_semantic_hits.clear();
-            return;
-        };
-        let (embedded_cnt, _) = self
-            .store
-            .workspace_embedding_stats(&ws_root, &model_key)
-            .unwrap_or((0, 0));
-        if embedded_cnt == 0 {
-            self.semantic.ws_query_busy = false;
-            self.results.global_search_ws_semantic_hits.clear();
-            return;
-        }
-        let global_online = self.config.providers.global_online;
-        if let Err(err) =
-            enforce_global_online_gate(&provider.base_url, global_online, &provider.name)
+        let mode = self.config.embeddings.mode;
+        let models_dir = self.semantic.models_dir.clone();
+        let has_fast = is_local_model_installed(&models_dir, LocalModelKind::FastModel2Vec);
+        let has_prec = is_local_model_installed(&models_dir, LocalModelKind::PrecisionCandleBge);
+        let effective_mode = if (self.semantic.lex_busy || self.semantic.ws_busy)
+            && mode == SemanticEngineMode::Hybrid
+            && has_fast
         {
+            SemanticEngineMode::Fast
+        } else {
+            mode
+        };
+        let can_run = match effective_mode {
+            SemanticEngineMode::Fast => has_fast,
+            SemanticEngineMode::Precision => has_prec,
+            SemanticEngineMode::Hybrid => has_fast || has_prec,
+        };
+        if !can_run {
             self.semantic.ws_query_busy = false;
             self.results.global_search_ws_semantic_hits.clear();
-            self.semantic.ws_query_error = Some(SharedString::from(err.to_string()));
             return;
         }
 
-        self.semantic.ws_query_busy = true;
         let db_path = self.store.db_path().to_path_buf();
+        let cache = self.semantic.cache.clone();
         let rt = self.rt.clone();
         let q_trimmed = query.trim().to_string();
+        self.semantic.ws_query_busy = true;
 
         cx.spawn(async move |this, cx| {
             if !cfg!(test) {
                 cx.background_executor()
-                    .timer(Duration::from_millis(220))
+                    .timer(Duration::from_millis(120))
                     .await;
             }
             let still_current = this
@@ -552,20 +788,16 @@ impl JinraiApp {
                 return;
             }
             let res: anyhow::Result<Vec<(WorkspaceSearchHit, f32)>> = rt
-                .spawn(async move {
-                    let vecs = embed_texts(
-                        &provider,
-                        api_key.as_deref(),
-                        &model,
-                        &[q_trimmed],
-                        global_online,
+                .spawn_blocking(move || {
+                    cache.workspace_semantic_search(
+                        &models_dir,
+                        &db_path,
+                        &ws_root,
+                        effective_mode,
+                        &q_trimmed,
+                        0.25,
+                        10,
                     )
-                    .await?;
-                    let Some(q8) = vecs.first().and_then(|v| quantize_l2_normalized(v)) else {
-                        return Ok(Vec::new());
-                    };
-                    let store = JinraiStore::open(&db_path)?;
-                    store.search_workspace_semantic(&ws_root, &model_key, &q8, 0.25, 10)
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("concept search join error: {e}")));
@@ -621,151 +853,497 @@ impl JinraiApp {
         cx.notify();
     }
 
-    /// Compact "Semantic Search (Opt-In)" settings card inside the Providers modal (`Alt+A` → LLM tab).
+    /// Computes exact mode-aware `(badge_text, badge_bg, badge_fg, button_label, button_disabled, tooltip)`
+    /// for Workspace or Lexicon indexing so the UI NEVER contradicts the pack cache counts!
+    #[allow(clippy::too_many_arguments)]
+    fn compute_index_row_ui(
+        &self,
+        theme: &Theme,
+        mode: SemanticEngineMode,
+        noun: &'static str,
+        build_verb: &'static str,
+        has_source: bool,
+        busy: bool,
+        fast_ready: bool,
+        prec_ready: bool,
+        fast_stats: (usize, usize),
+        prec_stats: (usize, usize),
+    ) -> (String, Hsla, Hsla, String, bool, String) {
+        let tot = fast_stats.1.max(prec_stats.1);
+        let fast_emb = fast_stats.0;
+        let prec_emb = prec_stats.0;
+        let fast_pending = tot.saturating_sub(fast_emb);
+        let prec_pending = tot.saturating_sub(prec_emb);
+
+        if !has_source {
+            return (
+                format!("No {noun}"),
+                theme.muted,
+                theme.muted_foreground,
+                build_verb.to_string(),
+                true,
+                format!("Attach or install {noun} first"),
+            );
+        }
+        if busy {
+            return (
+                "Indexing…".to_string(),
+                theme.primary.opacity(0.18),
+                theme.primary,
+                "Stop".to_string(),
+                false,
+                "Stop active CPU indexing (completed batches stay cached)".to_string(),
+            );
+        }
+        if tot == 0 {
+            return (
+                "Empty".to_string(),
+                theme.muted,
+                theme.muted_foreground,
+                build_verb.to_string(),
+                true,
+                format!("No {noun} items available to index"),
+            );
+        }
+
+        match mode {
+            SemanticEngineMode::Fast => {
+                if !fast_ready {
+                    return (
+                        "Download Fast pack".to_string(),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        build_verb.to_string(),
+                        true,
+                        "Download potion-retrieval-32M above first".to_string(),
+                    );
+                }
+                if fast_pending == 0 {
+                    (
+                        format!("✓ Indexed ({fast_emb}/{tot})"),
+                        theme.success.opacity(0.18),
+                        theme.success,
+                        "Indexed".to_string(),
+                        true,
+                        "Fast Model2Vec cache is 100% up to date".to_string(),
+                    )
+                } else if fast_emb > 0 {
+                    (
+                        format!("{fast_emb}/{tot} · +{fast_pending} left"),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        format!("Update (+{fast_pending})"),
+                        false,
+                        "Index remaining items with Fast Model2Vec on CPU".to_string(),
+                    )
+                } else {
+                    (
+                        format!("0/{tot} · Not indexed"),
+                        theme.muted,
+                        theme.muted_foreground,
+                        build_verb.to_string(),
+                        false,
+                        "Build Fast Model2Vec index on CPU (< 1 s)".to_string(),
+                    )
+                }
+            }
+            SemanticEngineMode::Precision => {
+                if !prec_ready {
+                    return (
+                        "Download Precision pack".to_string(),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        build_verb.to_string(),
+                        true,
+                        "Download bge-small-en-v1.5 above first".to_string(),
+                    );
+                }
+                if prec_pending == 0 {
+                    (
+                        format!("✓ Indexed ({prec_emb}/{tot})"),
+                        theme.success.opacity(0.18),
+                        theme.success,
+                        "Indexed".to_string(),
+                        true,
+                        "Precision Candle CPU cache is 100% up to date".to_string(),
+                    )
+                } else if prec_emb > 0 {
+                    (
+                        format!("{prec_emb}/{tot} · {prec_pending} left"),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        "Resume Precision".to_string(),
+                        false,
+                        "Resume Precision Candle CPU indexing from saved progress".to_string(),
+                    )
+                } else {
+                    (
+                        format!("0/{tot} · Not indexed"),
+                        theme.muted,
+                        theme.muted_foreground,
+                        "Index Precision".to_string(),
+                        false,
+                        "Build Precision Candle CPU index (0 MB VRAM)".to_string(),
+                    )
+                }
+            }
+            SemanticEngineMode::Hybrid => {
+                if !fast_ready && !prec_ready {
+                    return (
+                        "Download both packs".to_string(),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        "Index Both".to_string(),
+                        true,
+                        "Download Fast and Precision packs above first".to_string(),
+                    );
+                }
+                if !fast_ready {
+                    return (
+                        "Download Fast pack".to_string(),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        "Index Precision".to_string(),
+                        prec_pending == 0,
+                        "Download Fast (potion-retrieval-32M) above for Stage 1 recall".to_string(),
+                    );
+                }
+                if !prec_ready {
+                    if fast_pending == 0 {
+                        return (
+                            format!("Fast ✓ · Download Precision"),
+                            theme.warning.opacity(0.20),
+                            theme.warning,
+                            "Download Precision".to_string(),
+                            true,
+                            "Fast Stage 1 is indexed — download bge-small-en-v1.5 above for Stage 2 reranking"
+                                .to_string(),
+                        );
+                    }
+                    return (
+                        format!("Fast {fast_emb}/{tot} · Precision missing"),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        "Index Fast".to_string(),
+                        false,
+                        "Index Fast Stage 1 now; download Precision above for full Hybrid"
+                            .to_string(),
+                    );
+                }
+
+                // Both packs are installed! Only show green when BOTH Fast AND Precision are 100%!
+                if fast_pending == 0 && prec_pending == 0 {
+                    (
+                        format!("✓ Both Indexed ({tot}/{tot})"),
+                        theme.success.opacity(0.18),
+                        theme.success,
+                        "Indexed".to_string(),
+                        true,
+                        "Both Fast (Stage 1) and Precision (Stage 2) caches are 100% up to date"
+                            .to_string(),
+                    )
+                } else if fast_pending == 0 && prec_pending > 0 {
+                    let lbl = if prec_emb > 0 {
+                        "Resume Precision".to_string()
+                    } else {
+                        format!("Index Precision (+{prec_pending})")
+                    };
+                    (
+                        format!("Fast ✓ · Precision {prec_emb}/{tot}"),
+                        theme.warning.opacity(0.20),
+                        theme.warning,
+                        lbl,
+                        false,
+                        "Fast recall works now; click to finish caching Precision vectors on CPU (resumable anytime)"
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        format!("Fast {fast_emb}/{tot} · Precision {prec_emb}/{tot}"),
+                        theme.muted,
+                        theme.muted_foreground,
+                        "Index Both".to_string(),
+                        false,
+                        "Indexes Fast (< 1 s) followed by Precision on CPU (0 MB VRAM)"
+                            .to_string(),
+                    )
+                }
+            }
+        }
+    }
+
+    /// Dedicated Offline-First, 0-VRAM **Semantic Search** tab content inside the Providers modal
+    /// (`Alt+A` → Semantic Search). Zero scroll needed, zero word-wrap clutter, 100% honest counts.
     #[inline(never)]
     pub(crate) fn render_semantic_settings_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let enabled = self.config.embeddings.enabled;
-        let resolved = self.resolve_active_embedding_target();
-        let active_proto = resolved
-            .as_ref()
-            .map(|(p, _, _, _)| p.protocol)
-            .unwrap_or(LlmProtocol::Ollama);
-        let active_model_label = resolved
-            .as_ref()
-            .map(|(_, m, _, _)| m.clone())
-            .unwrap_or_else(|| "nomic-embed-text".to_string());
-        let ollama_model_installed = active_proto == LlmProtocol::Ollama
-            && self.llm.models.iter().any(|m| {
-                let n = m.name.to_ascii_lowercase();
-                let target = active_model_label.to_ascii_lowercase();
-                n == target || n.starts_with(&format!("{target}:"))
-            });
-        let show_ollama_pull = active_proto == LlmProtocol::Ollama && !ollama_model_installed;
-        let (ws_emb, ws_tot) = self.semantic.last_ws_stats;
-        let (lex_emb, lex_tot) = self.semantic.last_lex_stats;
-        let ws_pending = ws_tot.saturating_sub(ws_emb);
-        let lex_pending = lex_tot.saturating_sub(lex_emb);
+        let mode = self.config.embeddings.mode;
+        let fast_ready =
+            is_local_model_installed(&self.semantic.models_dir, LocalModelKind::FastModel2Vec);
+        let prec_ready = is_local_model_installed(
+            &self.semantic.models_dir,
+            LocalModelKind::PrecisionCandleBge,
+        );
 
-        let (ws_badge_txt, ws_badge_bg, ws_badge_fg) = if self.workspace.dir.is_none() {
-            (
-                "No workspace".to_string(),
-                theme.muted,
-                theme.muted_foreground,
-            )
-        } else if self.semantic.ws_busy {
-            (
-                "Indexing…".to_string(),
-                theme.primary.opacity(0.18),
-                theme.primary,
-            )
-        } else if ws_tot == 0 {
-            ("Empty".to_string(), theme.muted, theme.muted_foreground)
-        } else if ws_pending == 0 {
-            (
-                "✓ Up to date".to_string(),
-                theme.success.opacity(0.18),
-                theme.success,
-            )
-        } else if ws_emb > 0 {
-            (
-                format!("Reindex suggested · {ws_pending} new/edited"),
-                theme.warning.opacity(0.20),
-                theme.warning,
-            )
-        } else {
-            (
-                "Not indexed".to_string(),
-                theme.muted,
-                theme.muted_foreground,
-            )
-        };
+        let (ws_badge_txt, ws_badge_bg, ws_badge_fg, ws_btn_lbl, ws_btn_disabled, ws_btn_tip) =
+            self.compute_index_row_ui(
+                theme,
+                mode,
+                "workspace",
+                "Index Workspace",
+                self.workspace.dir.is_some(),
+                self.semantic.ws_busy,
+                fast_ready,
+                prec_ready,
+                self.semantic.last_ws_fast_stats,
+                self.semantic.last_ws_prec_stats,
+            );
 
-        let (lex_badge_txt, lex_badge_bg, lex_badge_fg) = if self.semantic.lex_busy {
-            (
-                "Building…".to_string(),
-                theme.primary.opacity(0.18),
-                theme.primary,
-            )
-        } else if lex_tot == 0 {
-            (
-                "Lexicon not installed".to_string(),
-                theme.muted,
-                theme.muted_foreground,
-            )
-        } else if lex_pending == 0 {
-            (
-                "✓ Indexed".to_string(),
-                theme.success.opacity(0.18),
-                theme.success,
-            )
-        } else if lex_emb > 0 {
-            (
-                format!("Partial · {lex_pending} left"),
-                theme.warning.opacity(0.20),
-                theme.warning,
-            )
-        } else {
-            (
-                "Not indexed".to_string(),
-                theme.muted,
-                theme.muted_foreground,
-            )
-        };
+        let (lex_badge_txt, lex_badge_bg, lex_badge_fg, lex_btn_lbl, lex_btn_disabled, lex_btn_tip) =
+            self.compute_index_row_ui(
+                theme,
+                mode,
+                "lexicon",
+                "Build Lexicon Index",
+                self.lexicon.store.is_some()
+                    || self.semantic.last_lex_fast_stats.1 > 0
+                    || self.semantic.last_lex_prec_stats.1 > 0,
+                self.semantic.lex_busy,
+                fast_ready,
+                prec_ready,
+                self.semantic.last_lex_fast_stats,
+                self.semantic.last_lex_prec_stats,
+            );
 
-        let mut provider_row = div().flex().flex_wrap().items_center().gap_1p5();
-        let is_auto = self.config.embeddings.provider_id.trim().is_empty();
-        let mut auto_btn = Button::new("semantic-prov-auto")
-            .small()
-            .label("Auto")
-            .tooltip("Auto-select local Ollama or your active embedding-capable provider")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.set_embeddings_provider(String::new(), window, cx);
-            }));
-        auto_btn = if is_auto {
-            auto_btn.primary()
-        } else {
-            auto_btn.outline()
-        };
-        provider_row = provider_row.child(auto_btn);
-
-        for prov in self
-            .config
-            .providers
-            .llm
-            .iter()
-            .filter(|p| p.enabled && p.protocol != LlmProtocol::Anthropic)
-        {
-            let pid = prov.id.clone();
-            let selected = self.config.embeddings.provider_id == pid;
-            let mut btn = Button::new(SharedString::from(format!("semantic-prov-{}", prov.id)))
-                .small()
-                .label(prov.name.clone())
-                .tooltip(format!(
-                    "Use {} ({}) for Semantic Search",
-                    prov.name,
-                    prov.protocol.label()
-                ))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_embeddings_provider(pid.clone(), window, cx);
-                }));
-            btn = if selected { btn.primary() } else { btn.outline() };
-            provider_row = provider_row.child(btn);
-        }
-
-        let mut preset_row = div().flex().flex_wrap().items_center().gap_1();
-        for preset in embedding_presets_for_protocol(active_proto) {
-            let p_str = (*preset).to_string();
-            let active = active_model_label.eq_ignore_ascii_case(preset);
-            let mut btn = Button::new(SharedString::from(format!("semantic-preset-{preset}")))
-                .small()
-                .label(*preset)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_embeddings_model(p_str.clone(), Some(window), cx);
+        // Engine mode toggle row: Fast (Model2Vec) | Hybrid Cascade | Precision (Candle CPU)
+        let mut mode_row = div().flex().items_center().gap_2();
+        for (id_suffix, m) in [
+            ("fast", SemanticEngineMode::Fast),
+            ("hybrid", SemanticEngineMode::Hybrid),
+            ("precision", SemanticEngineMode::Precision),
+        ] {
+            let active = mode == m;
+            let mut btn = Button::new(SharedString::from(format!("semantic-mode-{id_suffix}")))
+                .large()
+                .h(px(28.))
+                .px_3()
+                .label(m.label())
+                .tooltip(m.summary())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_semantic_engine_mode(m, cx);
                 }));
             btn = if active { btn.primary() } else { btn.outline() };
-            preset_row = preset_row.child(btn);
+            mode_row = mode_row.child(btn);
         }
+
+        // Compact non-wrapping 2-column pack row (role + cache left, Download/Clear pinned right)
+        let render_pack_row = |kind: LocalModelKind,
+                               id_key: &'static str,
+                               short_title: &'static str,
+                               role_label: &'static str,
+                               is_active_role: bool,
+                               installed: bool,
+                               busy: bool,
+                               status: &SharedString,
+                               err_opt: &Option<String>,
+                               ws_stats: (usize, usize),
+                               lex_stats: (usize, usize)| {
+            let disk_mb = if installed {
+                let b = local_model_disk_bytes(&self.semantic.models_dir, kind);
+                format!("{:.0} MB", b as f64 / (1024.0 * 1024.0))
+            } else {
+                kind.approx_size_label().to_string()
+            };
+            let (badge_txt, badge_bg, badge_fg) = if busy {
+                (
+                    "Downloading…".to_string(),
+                    theme.primary.opacity(0.18),
+                    theme.primary,
+                )
+            } else if installed {
+                (
+                    format!("✓ Ready · {disk_mb}"),
+                    theme.success.opacity(0.18),
+                    theme.success,
+                )
+            } else {
+                (disk_mb, theme.muted, theme.muted_foreground)
+            };
+            let has_cached = ws_stats.0 > 0 || lex_stats.0 > 0;
+            let cache_note = format!(
+                "Cached · Workspace {}/{} · Lexicon {}/{}",
+                ws_stats.0, ws_stats.1, lex_stats.0, lex_stats.1
+            );
+            let show_tls_retry = err_opt.as_deref().is_some_and(is_tls_cert_error);
+
+            div()
+                .id(SharedString::from(format!("semantic-pack-row-{id_key}")))
+                .test_support()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(theme.background.opacity(0.72))
+                .border_1()
+                .border_color(if is_active_role {
+                    theme.primary.opacity(0.55)
+                } else {
+                    theme.border.opacity(0.7)
+                })
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .whitespace_nowrap()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .child(short_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(if is_active_role {
+                                                    theme.primary.opacity(0.16)
+                                                } else {
+                                                    theme.muted
+                                                })
+                                                .whitespace_nowrap()
+                                                .text_base()
+                                                .font_medium()
+                                                .text_color(if is_active_role {
+                                                    theme.primary
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
+                                                .child(role_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(badge_bg)
+                                                .whitespace_nowrap()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(badge_fg)
+                                                .child(badge_txt),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child(cache_note),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .when(!installed, |row| {
+                                    row.child(
+                                        Button::new(SharedString::from(format!(
+                                            "semantic-dl-{id_key}-btn"
+                                        )))
+                                        .primary()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2p5()
+                                        .disabled(busy)
+                                        .label(if busy { "Downloading…" } else { "Download" })
+                                        .tooltip(format!(
+                                            "One-time offline download of {} ({}) — CPU-only, 0 MB VRAM",
+                                            kind.short_name(),
+                                            kind.approx_size_label()
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_local_model_download(kind, false, cx);
+                                        })),
+                                    )
+                                    .when(show_tls_retry, |row| {
+                                        row.child(
+                                            Button::new(SharedString::from(format!(
+                                                "semantic-dl-{id_key}-insecure-btn"
+                                            )))
+                                            .danger()
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .disabled(busy)
+                                            .label("Retry (Ignore TLS)")
+                                            .tooltip("Retry download ignoring TLS certificate errors (corporate proxy / custom CA)")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.start_local_model_download(kind, true, cx);
+                                            })),
+                                        )
+                                    })
+                                })
+                                .when(installed && has_cached, |row| {
+                                    row.child(
+                                        Button::new(SharedString::from(format!(
+                                            "semantic-clear-cache-{id_key}-btn"
+                                        )))
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Clear Cache")
+                                        .tooltip(format!(
+                                            "Clear cached {} vectors without removing the other engine's cache",
+                                            kind.short_name()
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.clear_semantic_cache_for_kind(kind, cx);
+                                        })),
+                                    )
+                                }),
+                        ),
+                )
+                .when(!status.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .text_base()
+                            .text_color(if err_opt.is_some() {
+                                theme.danger
+                            } else {
+                                theme.primary
+                            })
+                            .child(status.clone()),
+                    )
+                })
+        };
+
+        let (fast_role, fast_active, prec_role, prec_active) = match mode {
+            SemanticEngineMode::Fast => ("Active", true, "Standby", false),
+            SemanticEngineMode::Hybrid => ("Stage 1 · Recall", true, "Stage 2 · Rerank", true),
+            SemanticEngineMode::Precision => ("Standby", false, "Active", true),
+        };
 
         div()
             .id("jinrai-semantic-settings-card")
@@ -782,7 +1360,7 @@ impl JinraiApp {
             })
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_2p5()
             .child(
                 div()
                     .flex()
@@ -791,16 +1369,32 @@ impl JinraiApp {
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(Icon::new(IconName::Search).small().text_color(theme.primary))
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_base()
                                     .font_semibold()
                                     .text_color(theme.foreground)
-                                    .child("Semantic Search (Opt-In)"),
+                                    .child("Offline Semantic Search"),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .whitespace_nowrap()
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Pure-Rust CPU · 0 MB VRAM"),
                             ),
                     )
                     .child(
@@ -816,7 +1410,7 @@ impl JinraiApp {
                     .text_base()
                     .text_color(theme.muted_foreground)
                     .child(
-                        "Search your Workspace by concept (Ctrl+Shift+F) and find tip-of-the-tongue words by meaning in Lexicon (Alt+L). Works locally via Ollama or with OpenAI/Gemini when Global Online is ON.",
+                        "100% offline local CPU search for Workspace concepts (Ctrl+Shift+F) and Lexicon meaning lookup (Alt+L).",
                     ),
             )
             .when(enabled, |card| {
@@ -825,99 +1419,60 @@ impl JinraiApp {
                         .flex()
                         .flex_col()
                         .gap_1()
+                        .child(mode_row)
                         .child(
                             div()
                                 .text_base()
-                                .font_medium()
                                 .text_color(theme.muted_foreground)
-                                .child("Embedding Provider"),
-                        )
-                        .child(provider_row),
+                                .child(mode.summary()),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(100.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Model"),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.semantic.model_input)
-                                            .id("semantic-model-input")
-                                            .aria_label("Embedding model override")
-                                            .text_base(),
-                                    ),
-                                )
-                                .child(
-                                    Button::new("semantic-model-apply-btn")
-                                        .outline()
-                                        .small()
-                                        .label("Apply")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let val = this
-                                                .semantic
-                                                .model_input
-                                                .read(cx)
-                                                .value()
-                                                .to_string();
-                                            this.set_embeddings_model(val, None, cx);
-                                        })),
-                                )
-                                .when(show_ollama_pull, |row| {
-                                    row.child(
-                                        Button::new("semantic-ollama-pull-btn")
-                                            .primary()
-                                            .small()
-                                            .disabled(self.semantic.pull_busy)
-                                            .label(if self.semantic.pull_busy {
-                                                "Pulling…".to_string()
-                                            } else {
-                                                format!("Pull {active_model_label}")
-                                            })
-                                            .tooltip(format!(
-                                                "Download `{active_model_label}` into local Ollama now (no terminal needed)"
-                                            ))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.pull_selected_ollama_embedding_model(cx);
-                                            })),
-                                    )
-                                }),
-                        )
-                        .child(preset_row)
-                        .when(!self.semantic.pull_status.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_base()
-                                    .text_color(theme.primary)
-                                    .child(self.semantic.pull_status.clone()),
-                            )
-                        }),
+                        .gap_2()
+                        .child(render_pack_row(
+                            LocalModelKind::FastModel2Vec,
+                            "fast",
+                            "potion-retrieval-32M",
+                            fast_role,
+                            fast_active,
+                            fast_ready,
+                            self.semantic.dl_fast_busy,
+                            &self.semantic.dl_fast_status,
+                            &self.semantic.dl_fast_error,
+                            self.semantic.last_ws_fast_stats,
+                            self.semantic.last_lex_fast_stats,
+                        ))
+                        .child(render_pack_row(
+                            LocalModelKind::PrecisionCandleBge,
+                            "precision",
+                            "bge-small-en-v1.5",
+                            prec_role,
+                            prec_active,
+                            prec_ready,
+                            self.semantic.dl_prec_busy,
+                            &self.semantic.dl_prec_status,
+                            &self.semantic.dl_prec_error,
+                            self.semantic.last_ws_prec_stats,
+                            self.semantic.last_lex_prec_stats,
+                        )),
                 )
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap_2()
-                        .pt_1()
+                        .gap_3()
+                        .pt_2()
                         .border_t_1()
                         .border_color(theme.border.opacity(0.6))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(
@@ -935,9 +1490,11 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_base()
+                                        .font_semibold()
                                         .text_color(theme.foreground)
-                                        .child(format!("Workspace ({ws_emb} / {ws_tot} chunks)")),
+                                        .child("Workspace"),
                                 )
                                 .child(
                                     div()
@@ -947,73 +1504,59 @@ impl JinraiApp {
                                         .py(px(1.))
                                         .rounded_sm()
                                         .bg(ws_badge_bg)
+                                        .whitespace_nowrap()
                                         .text_base()
                                         .font_semibold()
                                         .text_color(ws_badge_fg)
                                         .child(ws_badge_txt),
                                 ),
                         )
-                        .child(if self.semantic.ws_busy {
-                            Button::new("semantic-ws-stop-btn")
-                                .danger()
-                                .small()
-                                .label("Stop")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stop_workspace_semantic_indexing(cx);
-                                }))
-                        } else {
-                            let ws_done = self.workspace.dir.is_some()
-                                && ws_tot > 0
-                                && ws_pending == 0;
-                            let ws_lbl = if ws_done {
-                                "Indexed".to_string()
-                            } else if ws_emb > 0 && ws_pending > 0 {
-                                format!("Update Index (+{ws_pending})")
+                        .child(
+                            div().flex_shrink_0().child(if self.semantic.ws_busy {
+                                Button::new("semantic-ws-stop-btn")
+                                    .danger()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_3()
+                                    .label("Stop")
+                                    .tooltip(ws_btn_tip)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stop_workspace_semantic_indexing(cx);
+                                    }))
                             } else {
-                                "Index Workspace".to_string()
-                            };
-                            let mut btn = Button::new("semantic-ws-index-btn")
-                                .small()
-                                .label(ws_lbl)
-                                .disabled(self.workspace.dir.is_none() || ws_tot == 0 || ws_done)
-                                .tooltip(if ws_done {
-                                    "All workspace files are indexed and up to date"
+                                let mut btn = Button::new("semantic-ws-index-btn")
+                                    .large()
+                                    .h(px(28.))
+                                    .px_3()
+                                    .label(ws_btn_lbl)
+                                    .disabled(ws_btn_disabled)
+                                    .tooltip(ws_btn_tip)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_workspace_semantic_indexing(cx);
+                                    }));
+                                btn = if !ws_btn_disabled {
+                                    btn.primary()
                                 } else {
-                                    "Manually index new or edited chunks in the active Workspace"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_workspace_semantic_indexing(cx);
-                                }));
-                            btn = if !ws_done && self.workspace.dir.is_some() && ws_tot > 0 {
-                                btn.primary()
-                            } else {
-                                btn.outline()
-                            };
-                            btn
-                        }),
+                                    btn.outline()
+                                };
+                                btn
+                            }),
+                        ),
                 )
-                .when(!self.semantic.ws_status.is_empty(), |c| {
-                    c.child(
-                        div()
-                            .text_base()
-                            .text_color(theme.muted_foreground)
-                            .child(self.semantic.ws_status.clone()),
-                    )
-                })
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap_2()
-                        .pt_1()
+                        .gap_3()
+                        .pt_2()
                         .border_t_1()
                         .border_color(theme.border.opacity(0.6))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(
@@ -1028,9 +1571,11 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_base()
+                                        .font_semibold()
                                         .text_color(theme.foreground)
-                                        .child(format!("Lexicon ({lex_emb} / {lex_tot} words)")),
+                                        .child("Lexicon"),
                                 )
                                 .child(
                                     div()
@@ -1040,64 +1585,69 @@ impl JinraiApp {
                                         .py(px(1.))
                                         .rounded_sm()
                                         .bg(lex_badge_bg)
+                                        .whitespace_nowrap()
                                         .text_base()
                                         .font_semibold()
                                         .text_color(lex_badge_fg)
                                         .child(lex_badge_txt),
                                 ),
                         )
-                        .child(if self.semantic.lex_busy {
-                            Button::new("semantic-lex-stop-btn")
-                                .danger()
-                                .small()
-                                .label("Stop")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stop_lexicon_semantic_indexing(cx);
-                                }))
-                        } else {
-                            let lex_done = lex_tot > 0 && lex_pending == 0;
-                            let lex_lbl = if lex_done {
-                                "Indexed"
-                            } else if lex_emb > 0 {
-                                "Resume Index"
+                        .child(
+                            div().flex_shrink_0().child(if self.semantic.lex_busy {
+                                Button::new("semantic-lex-stop-btn")
+                                    .danger()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_3()
+                                    .label("Stop")
+                                    .tooltip(lex_btn_tip)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stop_lexicon_semantic_indexing(cx);
+                                    }))
                             } else {
-                                "Build Lexicon Index"
-                            };
-                            let mut btn = Button::new("semantic-lex-index-btn")
-                                .small()
-                                .label(lex_lbl)
-                                .disabled(lex_tot == 0 || lex_done)
-                                .tooltip(if lex_done {
-                                    "Lexicon meaning index is complete and saved permanently on disk"
+                                let mut btn = Button::new("semantic-lex-index-btn")
+                                    .large()
+                                    .h(px(28.))
+                                    .px_3()
+                                    .label(lex_btn_lbl)
+                                    .disabled(lex_btn_disabled)
+                                    .tooltip(lex_btn_tip)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_lexicon_semantic_indexing(cx);
+                                    }));
+                                btn = if !lex_btn_disabled {
+                                    btn.primary()
                                 } else {
-                                    "Build or resume Tier 3 meaning index for Reverse Lookup"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_lexicon_semantic_indexing(cx);
-                                }));
-                            btn = if !lex_done && lex_tot > 0 {
-                                btn.primary()
-                            } else {
-                                btn.outline()
-                            };
-                            btn
-                        }),
+                                    btn.outline()
+                                };
+                                btn
+                            }),
+                        ),
                 )
-                .when(!self.semantic.lex_status.is_empty(), |c| {
-                    c.child(
-                        div()
-                            .text_base()
-                            .text_color(theme.muted_foreground)
-                            .child(self.semantic.lex_status.clone()),
-                    )
-                })
-                .child(
+                .child({
+                    let status_line = if !self.semantic.ws_status.is_empty()
+                        && !self.semantic.lex_status.is_empty()
+                    {
+                        format!(
+                            "{}  ·  {}",
+                            self.semantic.ws_status, self.semantic.lex_status
+                        )
+                    } else if !self.semantic.ws_status.is_empty() {
+                        self.semantic.ws_status.to_string()
+                    } else if !self.semantic.lex_status.is_empty() {
+                        self.semantic.lex_status.to_string()
+                    } else {
+                        "Idle · Both model caches persist independently on disk (switching modes never rebuilds)."
+                            .to_string()
+                    };
                     div()
                         .pt_1()
+                        .min_h(px(22.))
+                        .truncate()
                         .text_base()
                         .text_color(theme.muted_foreground)
-                        .child("Each provider/model caches its own index permanently on disk (switching providers never erases earlier indexes, and changing your Chat provider never invalidates your local index)."),
-                )
+                        .child(status_line)
+                })
             })
             .into_any_element()
     }

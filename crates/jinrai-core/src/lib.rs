@@ -96,10 +96,12 @@ pub use editorial::{
     scan_crutch_words_and_cadence,
 };
 pub use embeddings::{
-    EmbeddingsConfig, GEMINI_EMBED_PRESETS, OLLAMA_EMBED_PRESETS, OPENAI_EMBED_PRESETS,
-    cosine_similarity_f32, cosine_similarity_q8, default_embedding_model_for_protocol, embed_texts,
-    embedding_model_key, embedding_presets_for_protocol, is_known_embedding_model,
-    pull_ollama_model, quantize_l2_normalized, resolve_embedding_target,
+    BGE_QUERY_INSTRUCTION, CandleBertEngine, DEFAULT_CANDLE_MAX_SEQ_LEN, EmbeddingsConfig,
+    LOCAL_MODEL_KEY_FAST, LOCAL_MODEL_KEY_PRECISION, LocalModelKind, LocalModelProgress,
+    LocalSemanticCache, Model2VecEngine, SemanticEngineMode, cosine_similarity_f32,
+    cosine_similarity_q8, default_local_models_dir, download_local_model, is_local_model_installed,
+    local_model_dir, local_model_disk_bytes, quantize_l2_normalized, remove_local_model,
+    write_synthetic_candle_bert_fixture, write_synthetic_model2vec_fixture,
 };
 pub use error_ux::{
     ErrorCategory, ErrorDomain, FriendlyError, diagnose_error, extract_retry_after_secs,

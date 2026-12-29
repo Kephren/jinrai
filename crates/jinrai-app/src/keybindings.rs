@@ -324,7 +324,7 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
         &[
             ("Alt + L", "Open / close Dictionary, Synonyms & Reverse Lookup on word under cursor"),
             ("Type / ?:", "Search a word directly, or type a description ('sound a frog makes') for <5 ms offline Reverse Lookup"),
-            ("AI Reverse", "Ask active model for fuzzy reverse matches cross-verified against lexicon.db (AI ✓)"),
+            ("Alt + Enter", "Trigger AI Reverse: ask active model for fuzzy reverse matches cross-verified against lexicon.db (AI ✓)"),
             ("Enter", "Look up typed word, or insert selected synonym"),
             ("↑ / ↓", "Move selection through synonyms"),
             ("Ctrl + J / K", "Next / previous synonym (home-row navigation)"),

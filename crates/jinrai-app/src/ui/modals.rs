@@ -1980,6 +1980,8 @@ impl JinraiApp {
         let global_on = self.config.providers.global_online;
         let online_amber: Hsla = rgb(0xf59e0b).into();
         let is_llm_tab = self.llm.providers_modal_tab == ProvidersModalTab::Llm;
+        let is_comfy_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUi;
+        let is_semantic_tab = self.llm.providers_modal_tab == ProvidersModalTab::Semantic;
 
         let wf_dir_label = self
             .comfy.workflows_dir
@@ -2141,7 +2143,21 @@ impl JinraiApp {
                                         this.reload_comfy_workflows(cx);
                                         this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
                                     }));
-                                if !is_llm_tab { b.primary() } else { b.outline() }
+                                if is_comfy_tab { b.primary() } else { b.outline() }
+                            })
+                            .child({
+                                let b = Button::new("providers-tab-semantic")
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(IconName::Search))
+                                    .label("Semantic Search")
+                                    .tooltip("Configure 100% offline CPU Semantic Search (0 MB VRAM) & local caches")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_current_provider_edit(cx);
+                                        this.llm.providers_modal_tab = ProvidersModalTab::Semantic;
+                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                        this.refresh_semantic_index_stats(cx);
+                                    }));
+                                if is_semantic_tab { b.primary() } else { b.outline() }
                             }),
                     )
                     .child(
@@ -2162,6 +2178,7 @@ impl JinraiApp {
                                     .overflow_y_scroll()
                                     .track_scroll(&self.llm.providers_scroll)
                                     .pr_3()
+                                    .pb_3()
                                     .flex()
                                     .flex_col()
                                     .gap_2p5()
@@ -2910,9 +2927,8 @@ impl JinraiApp {
                             },
                         )
                         .child(self.render_provider_discovery_card(DiscoveryTargetKind::Llm, cx))
-                        .child(self.render_semantic_settings_card(cx))
                     })
-                    .when(!is_llm_tab, |el| {
+                    .when(is_comfy_tab, |el| {
                         let comfy_idx = self
                             .config
                             .providers
@@ -3484,6 +3500,9 @@ impl JinraiApp {
                                         })),
                                 ),
                         )
+                    })
+                    .when(is_semantic_tab, |el| {
+                        el.child(self.render_semantic_settings_card(cx))
                     }),
                             )
                             .child(Scrollbar::vertical(&self.llm.providers_scroll)),
@@ -3555,8 +3574,12 @@ impl JinraiApp {
                                         .primary()
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
-                                        .label("Save")
-                                        .tooltip("Save ComfyUI settings and close modal (Esc)")
+                                        .label(if is_semantic_tab { "Done" } else { "Save" })
+                                        .tooltip(if is_semantic_tab {
+                                            "Close modal (Semantic Search settings save automatically, Esc)"
+                                        } else {
+                                            "Save ComfyUI settings and close modal (Esc)"
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_comfy_settings(true, cx);
                                             this.focus_after_overlay(window, cx);
@@ -3631,14 +3654,14 @@ impl JinraiApp {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .flex_wrap()
                             .items_center()
                             .gap_1p5()
                             .child(
@@ -3648,6 +3671,7 @@ impl JinraiApp {
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_base()
                                     .font_semibold()
                                     .text_color(theme.foreground)
@@ -3663,6 +3687,7 @@ impl JinraiApp {
                                     .bg(theme.background)
                                     .border_1()
                                     .border_color(theme.border)
+                                    .whitespace_nowrap()
                                     .text_base()
                                     .text_color(theme.muted_foreground)
                                     .child(subnet_label),
@@ -3670,6 +3695,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_1()
@@ -6358,7 +6384,7 @@ impl JinraiApp {
                 format!("Delete Provider \"{name}\"?"),
                 "Permanently deletes this provider profile and removes any saved API key or sign-in tokens from this device. This cannot be undone.",
             ),
-            ProvidersModalTab::ComfyUi => (
+            ProvidersModalTab::ComfyUi | ProvidersModalTab::Semantic => (
                 format!("Delete ComfyUI Server \"{name}\"?"),
                 "Permanently deletes this ComfyUI server profile and removes its saved auth token from this device. Saved workflows and rendered images are NOT deleted. This cannot be undone.",
             ),

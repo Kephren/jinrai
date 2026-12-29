@@ -310,7 +310,9 @@ impl JinraiApp {
                             } else {
                                 "AI Reverse"
                             })
-                            .tooltip("Ask the active LLM for tip-of-the-tongue matches and verify them against your local dictionary")
+                            .tooltip(sc_hint(
+                                "Ask the active LLM for tip-of-the-tongue matches and verify them against your local dictionary (Alt+Enter)",
+                            ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.run_lexicon_ai_reverse(cx);
                                 this.refocus_lexicon_popover(window, cx);

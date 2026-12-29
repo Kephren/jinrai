@@ -2641,6 +2641,7 @@ impl JinraiApp {
         match action.trim() {
             "providers" => self.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx),
             "comfy" => self.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx),
+            "semantic" => self.open_providers_modal(ProvidersModalTab::Semantic, Some(window), cx),
             "workspace" => self.toggle_workspace_panel(cx),
             "skills" => self.toggle_skills_modal_in_window(Some(window), cx),
             "font" => self.toggle_font_modal(cx),

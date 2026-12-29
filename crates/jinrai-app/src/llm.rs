@@ -457,11 +457,15 @@ impl JinraiApp {
             self.load_provider_into_editor(&edit_id, win, cx);
         }
         self.refresh_semantic_index_stats(cx);
-        let disc_kind = match tab {
-            ProvidersModalTab::Llm => DiscoveryTargetKind::Llm,
-            ProvidersModalTab::ComfyUi => DiscoveryTargetKind::ComfyUi,
-        };
-        self.start_provider_discovery(disc_kind, false, cx);
+        match tab {
+            ProvidersModalTab::Llm => {
+                self.start_provider_discovery(DiscoveryTargetKind::Llm, false, cx);
+            }
+            ProvidersModalTab::ComfyUi => {
+                self.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
+            }
+            ProvidersModalTab::Semantic => {}
+        }
         cx.notify();
     }
 
@@ -639,6 +643,7 @@ impl JinraiApp {
                 self.comfy.edit_id = id;
                 self.delete_edited_comfy_profile(window, cx);
             }
+            ProvidersModalTab::Semantic => {}
         }
     }
 

@@ -2794,6 +2794,29 @@ fn lexicon_reverse_lookup_fts5_drill_in_back_and_insert(cx: &mut TestAppContext)
             "The pond echoed with a "
         );
 
+        // 1b. Pressing real Alt+Enter inside Lexicon triggers AI Reverse (never ComfyUI render!)
+        //     and leaves underlying Prompt text untouched.
+        window.press("alt-enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).lexicon.ai_busy
+                || app_entity
+                    .read(cx)
+                    .status_text
+                    .to_ascii_lowercase()
+                    .contains("ai reverse"),
+            "Alt+Enter inside Lexicon must invoke AI Reverse, status={}",
+            app_entity.read(cx).status_text
+        );
+        assert!(
+            !app_entity.read(cx).comfy.busy,
+            "Alt+Enter inside Lexicon must NOT trigger ComfyUI SendDirectComfy"
+        );
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "The pond echoed with a "
+        );
+
         // 2. Real Down/Up navigation moves selection across reverse hits without leaking to Prompt
         assert_eq!(app_entity.read(cx).lexicon.selected_idx, 0);
         window.press("down", cx);
@@ -3911,83 +3934,44 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
         lstore.set_meta("pack", "core").unwrap();
     }
 
-    // Local mock Ollama `/api/embed` server returning deterministic concept vectors
+    // Seed pure-Rust offline Model2Vec (Fast) + Candle CPU BERT (Precision) fixtures (0 HTTP, 0 VRAM!)
+    let models_dir = tmp_dir.join("models");
+    let synth_vocab: &[(&str, [f32; 4])] = &[
+        ("pricing", [0.98, 0.05, 0.02, 0.0]),
+        ("risk", [0.96, 0.06, 0.02, 0.0]),
+        ("margin", [0.97, 0.05, 0.02, 0.0]),
+        ("margins", [0.97, 0.05, 0.02, 0.0]),
+        ("supplier", [0.95, 0.06, 0.02, 0.0]),
+        ("tariffs", [0.94, 0.06, 0.02, 0.0]),
+        ("nostalgia", [0.04, 0.98, 0.03, 0.0]),
+        ("longing", [0.04, 0.97, 0.04, 0.0]),
+        ("sentimental", [0.05, 0.96, 0.04, 0.0]),
+        ("bittersweet", [0.04, 0.98, 0.03, 0.0]),
+        ("missing", [0.05, 0.96, 0.04, 0.0]),
+        ("home", [0.05, 0.95, 0.04, 0.0]),
+        ("backyard", [0.02, 0.03, 0.98, 0.0]),
+        ("basil", [0.02, 0.03, 0.97, 0.0]),
+        ("shovel", [0.02, 0.03, 0.96, 0.0]),
+        ("soil", [0.02, 0.03, 0.96, 0.0]),
+    ];
+    jinrai_core::write_synthetic_model2vec_fixture(&models_dir, synth_vocab).unwrap();
+    jinrai_core::write_synthetic_candle_bert_fixture(&models_dir, synth_vocab).unwrap();
+
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap(),
     );
-    let port: u16 = rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let p = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut buf = vec![0u8; 32_768];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    continue;
-                }
-                let raw = String::from_utf8_lossy(&buf[..n]);
-                let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
-                let inputs: Vec<String> = serde_json::from_str::<serde_json::Value>(body_str)
-                    .ok()
-                    .and_then(|v| v.get("input").cloned())
-                    .and_then(|v| v.as_array().cloned())
-                    .map(|arr| {
-                        arr.into_iter()
-                            .filter_map(|x| x.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let vecs: Vec<[f32; 3]> = inputs
-                    .iter()
-                    .map(|t| {
-                        let low = t.to_ascii_lowercase();
-                        if low.contains("margin")
-                            || low.contains("supplier")
-                            || low.contains("pricing")
-                            || low.contains("risk")
-                        {
-                            [0.96, 0.08, 0.04]
-                        } else if low.contains("nostalgia")
-                            || low.contains("longing")
-                            || low.contains("bittersweet")
-                            || low.contains("missing home")
-                        {
-                            [0.05, 0.96, 0.05]
-                        } else {
-                            [0.03, 0.04, 0.99]
-                        }
-                    })
-                    .collect();
-                let resp_body = serde_json::json!({ "embeddings": vecs }).to_string();
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp_body.len(),
-                    resp_body
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-        p
-    });
 
-    let mock_ollama_url = format!("http://127.0.0.1:{port}");
     let db_path = tmp_dir.join("jinrai.db");
     let cfg_path = tmp_dir.join("config.toml");
-    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
-    cfg.providers.llm[0].base_url = mock_ollama_url.clone();
-    cfg.ollama.default_url = mock_ollama_url.clone();
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
     cfg.save(&cfg_path).unwrap();
 
     let store = JinraiStore::open(&db_path).unwrap();
     store
-        .create_session("Phase11B", &mock_ollama_url, "gemma4:26b")
+        .create_session("Phase11B", "http://127.0.0.1:11434", "gemma4:26b")
         .unwrap();
 
     let mut app_entity: Option<Entity<JinraiApp>> = None;
@@ -4002,6 +3986,7 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
 
     cx.update_window(window_handle.into(), |_, window, cx| {
         app_entity.update(cx, |app, cx| {
+            app.semantic.models_dir = models_dir.clone();
             app.lexicon.db_path = lex_path.clone();
             app.lexicon.store = None;
             app.ensure_lexicon_loaded();
@@ -4015,51 +4000,58 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
         });
         window.render_frame(cx);
 
-        // 1. Semantic Search card is visible inside Providers modal (default OFF -> opt-in!)
-        // Scroll the Providers modal body to reveal the Semantic Search card cleanly
-        let scroll_center = window.find("jinrai-providers-body-scroll").bounds().center();
-        window.dispatch_event(
-            gpui_kit::PlatformInput::Scroll(ScrollEvent {
-                position: scroll_center,
-                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-600.))),
-                modifiers: gpui_kit::Modifiers::default(),
-                touch_phase: gpui_kit::TouchPhase::Moved,
-                ..ScrollEvent::default()
-            }),
-            cx,
-        );
+        // 1. Click dedicated Semantic Search tab inside Providers modal (ZERO scrolling needed!)
+        assert!(window.find("providers-tab-semantic").visible());
+        window.click("providers-tab-semantic", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-semantic-settings-card").visible());
         assert!(!app_entity.read(cx).config.embeddings.enabled);
         window.click("semantic-enable-switch", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).config.embeddings.enabled);
-        // Scroll further down to bring the expanded Workspace & Lexicon index controls into view
-        window.dispatch_event(
-            gpui_kit::PlatformInput::Scroll(ScrollEvent {
-                position: scroll_center,
-                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-600.))),
-                modifiers: gpui_kit::Modifiers::default(),
-                touch_phase: gpui_kit::TouchPhase::Moved,
-                ..ScrollEvent::default()
-            }),
-            cx,
-        );
-        window.render_frame(cx);
         // Enabling Semantic Search must NEVER auto-index in the background — user triggers manually!
         assert!(!app_entity.read(cx).semantic.ws_busy);
+        assert!(window.find("semantic-mode-fast").visible());
+        assert!(window.find("semantic-mode-hybrid").visible());
+        assert!(window.find("semantic-mode-precision").visible());
+        // Switch into Hybrid Cascade mode -> Hybrid indexes BOTH Fast (Stage 1) AND Precision (Stage 2)!
+        window.click("semantic-mode-hybrid", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).config.embeddings.mode,
+            SemanticEngineMode::Hybrid
+        );
         assert!(window.find("semantic-ws-status-badge").visible());
         assert!(window.find("semantic-lex-status-badge").visible());
-        // Click both manual index buttons explicitly
+        // Verify non-wrapping horizontal alignment of badges and pinned-right action buttons
+        let ws_badge_b = window.find("semantic-ws-status-badge").bounds();
+        let ws_btn_b = window.find("semantic-ws-index-btn").bounds();
+        let lex_badge_b = window.find("semantic-lex-status-badge").bounds();
+        let lex_btn_b = window.find("semantic-lex-index-btn").bounds();
+        assert!(
+            (f32::from(ws_btn_b.center().y) - f32::from(ws_badge_b.center().y)).abs() < 8.0,
+            "Index Workspace button must stay on the same row as its badge (no wrap): btn={ws_btn_b:?} badge={ws_badge_b:?}"
+        );
+        assert!(
+            (f32::from(lex_btn_b.center().y) - f32::from(lex_badge_b.center().y)).abs() < 8.0,
+            "Build Lexicon Index button must stay on the same row as its badge (no wrap): btn={lex_btn_b:?} badge={lex_badge_b:?}"
+        );
+        // Click Workspace index -> must NOT shift Build Lexicon Index vertically!
         window.click("semantic-ws-index-btn", cx);
+        window.render_frame(cx);
+        let lex_btn_after = window.find("semantic-lex-index-btn").bounds();
+        assert_eq!(
+            lex_btn_after.origin.y, lex_btn_b.origin.y,
+            "Clicking Index Workspace must not shift Build Lexicon Index down"
+        );
         window.click("semantic-lex-index-btn", cx);
         window.render_frame(cx);
     })
     .unwrap();
 
-    // Let async mock-HTTP indexing tasks complete cleanly
+    // Let async local CPU Hybrid indexing (BOTH Fast + Precision!) complete cleanly
     cx.run_until_parked();
-    std::thread::sleep(Duration::from_millis(120));
+    std::thread::sleep(Duration::from_millis(220));
     cx.run_until_parked();
 
     cx.update_window(window_handle.into(), |_, window, cx| {
@@ -4067,17 +4059,29 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
             app.refresh_semantic_index_stats(cx);
         });
         window.render_frame(cx);
-        let ws_stats = app_entity.read(cx).semantic.last_ws_stats;
-        let lex_stats = app_entity.read(cx).semantic.last_lex_stats;
-        assert!(ws_stats.0 >= 2, "expected >=2 workspace chunks embedded, got {ws_stats:?}");
-        assert_eq!(lex_stats.0, 2, "expected 2 lexicon headwords embedded, got {lex_stats:?}");
+        let ws_fast = app_entity.read(cx).semantic.last_ws_fast_stats;
+        let ws_prec = app_entity.read(cx).semantic.last_ws_prec_stats;
+        let lex_fast = app_entity.read(cx).semantic.last_lex_fast_stats;
+        let lex_prec = app_entity.read(cx).semantic.last_lex_prec_stats;
+        assert!(ws_fast.0 >= 2 && ws_fast.0 == ws_fast.1, "Hybrid must index Fast workspace: {ws_fast:?}");
+        assert!(ws_prec.0 >= 2 && ws_prec.0 == ws_prec.1, "Hybrid must ALSO index Precision workspace: {ws_prec:?}");
+        assert_eq!(lex_fast, (2, 2), "Hybrid must index Fast lexicon: {lex_fast:?}");
+        assert_eq!(lex_prec, (2, 2), "Hybrid must ALSO index Precision lexicon: {lex_prec:?}");
+
+        // Clear ONLY Precision cache -> Fast stays intact AND Hybrid self-warms Precision on search!
+        window.click("semantic-clear-cache-precision-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).semantic.last_ws_prec_stats.0, 0);
+        assert_eq!(app_entity.read(cx).semantic.last_lex_prec_stats.0, 0);
+        assert!(app_entity.read(cx).semantic.last_ws_fast_stats.0 >= 2);
+        assert_eq!(app_entity.read(cx).semantic.last_lex_fast_stats.0, 2);
 
         // Close Providers modal
         window.press("escape", cx);
         window.render_frame(cx);
 
         // 2. Workspace Concept Search (`Ctrl+Shift+F`): query "pricing risk" has 0 literal hits
-        //    in `notes.md`, yet surfaces `notes.md` via meaning!
+        //    in `notes.md`, yet surfaces `notes.md` via Hybrid Cascade (Model2Vec + Candle CPU)!
         let k_gsearch = if cfg!(target_os = "macos") {
             "cmd-shift-f"
         } else {
@@ -4096,10 +4100,11 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
     .unwrap();
 
     cx.run_until_parked();
-    std::thread::sleep(Duration::from_millis(120));
+    std::thread::sleep(Duration::from_millis(180));
     cx.run_until_parked();
 
     cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| app.refresh_semantic_index_stats(cx));
         window.render_frame(cx);
         assert!(
             window.find("gsearch-ws-sem-hit-0").visible(),
@@ -4114,6 +4119,11 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
                 .rel_path,
             "notes.md"
         );
+        // Verify Hybrid Cascade Stage 2 self-warmed the Precision Candle CPU cache!
+        assert!(
+            app_entity.read(cx).semantic.last_ws_prec_stats.0 >= 1,
+            "Expected Hybrid Cascade to self-warm Precision workspace cache"
+        );
         // Clicking semantic hit jumps Document panel straight to notes.md
         window.click("gsearch-ws-sem-hit-0", cx);
         window.render_frame(cx);
@@ -4124,7 +4134,7 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
 
         // 3. Lexicon Tier 3 Meaning Reverse Lookup (`Alt+L`):
         //    Query "bittersweet ache of missing home" has 0 literal FTS overlaps with "nostalgia",
-        //    yet surfaces "nostalgia" via Tier 3 semantic embeddings!
+        //    yet surfaces "nostalgia" via offline Hybrid Cascade and accepts on pure Enter!
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at("A quiet wave of ".to_string(), 16, true, window, cx);
         });
@@ -4142,10 +4152,11 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
     .unwrap();
 
     cx.run_until_parked();
-    std::thread::sleep(Duration::from_millis(120));
+    std::thread::sleep(Duration::from_millis(180));
     cx.run_until_parked();
 
     cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| app.refresh_semantic_index_stats(cx));
         window.render_frame(cx);
         let hits = app_entity.read(cx).lexicon.reverse_hits.clone();
         assert!(
@@ -4153,7 +4164,11 @@ fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
                 .any(|h| h.word == "nostalgia" && h.source == "semantic"),
             "Expected Tier 3 semantic hit 'nostalgia', got {hits:?}"
         );
-        // Pressing real Enter inserts 'nostalgia' straight into the Prompt!
+        assert!(
+            app_entity.read(cx).semantic.last_lex_prec_stats.0 >= 1,
+            "Expected Hybrid Cascade to self-warm Precision lexicon cache"
+        );
+        // Pressing real Enter inserts 'nostalgia' straight into the Prompt without any mouse click!
         window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(

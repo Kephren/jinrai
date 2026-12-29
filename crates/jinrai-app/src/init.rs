@@ -85,7 +85,7 @@ impl JinraiApp {
         });
         let lexicon_search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Word or description (e.g. sound a frog makes)… (Enter)")
+                .placeholder("Word or description (e.g. sound a frog makes)…")
         });
         let help_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter shortcuts, keys, or commands…")
@@ -624,6 +624,14 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.recompute_global_search(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &lexicon_search_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.on_lexicon_search_input_changed(cx);
                 }
             },
         ));
@@ -1278,7 +1286,8 @@ impl JinraiApp {
         let lexicon_width = config.ui.lexicon_width.clamp(480.0, 1120.0);
         let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
 
-        let init_embed_model = config.embeddings.model.clone();
+        let local_models_dir = default_local_models_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("jinrai-models"));
         let mut app = Self {
             rt,
             config,
@@ -1493,6 +1502,7 @@ impl JinraiApp {
                 install_progress: None,
                 install_error: None,
                 last_install_pack: LexiconPack::Full,
+                live_search_seq: 0,
             },
             ai_drawer: AiDrawerState {
                 open: false,
@@ -1766,16 +1776,14 @@ impl JinraiApp {
                 view_scroll: ScrollHandle::new(),
             },
             semantic: SemanticState {
-                model_input: cx.new(|cx| {
-                    let mut st = InputState::new(window, cx)
-                        .placeholder("Auto (e.g. nomic-embed-text)");
-                    if !init_embed_model.trim().is_empty() {
-                        st.set_value(init_embed_model.clone(), window, cx);
-                    }
-                    st
-                }),
-                pull_busy: false,
-                pull_status: SharedString::default(),
+                models_dir: local_models_dir,
+                cache: Arc::new(LocalSemanticCache::new()),
+                dl_fast_busy: false,
+                dl_fast_status: SharedString::default(),
+                dl_fast_error: None,
+                dl_prec_busy: false,
+                dl_prec_status: SharedString::default(),
+                dl_prec_error: None,
                 ws_busy: false,
                 ws_status: SharedString::default(),
                 ws_cancel: Arc::new(AtomicBool::new(false)),
@@ -1787,6 +1795,10 @@ impl JinraiApp {
                 ws_query_error: None,
                 lex_query_seq: 0,
                 lex_query_busy: false,
+                last_ws_fast_stats: (0, 0),
+                last_ws_prec_stats: (0, 0),
+                last_lex_fast_stats: (0, 0),
+                last_lex_prec_stats: (0, 0),
                 last_ws_stats: (0, 0),
                 last_lex_stats: (0, 0),
             },
