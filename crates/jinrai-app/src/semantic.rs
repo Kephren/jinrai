@@ -1096,7 +1096,7 @@ impl JinraiApp {
                         .pt_1()
                         .text_base()
                         .text_color(theme.muted_foreground)
-                        .child("Indexes are saved permanently on disk and never run automatically—update only when new/edited files appear or you switch models."),
+                        .child("Each provider/model caches its own index permanently on disk (switching providers never erases earlier indexes, and changing your Chat provider never invalidates your local index)."),
                 )
             })
             .into_any_element()

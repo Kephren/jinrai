@@ -99,7 +99,7 @@ pub fn is_known_embedding_model(name: &str) -> bool {
 }
 
 /// Builds a stable cache key separating embeddings across different protocols/models.
-/// Switching embedding models automatically isolates vectors without corrupting cosine math.
+/// Normalizes trailing `:latest` so `nomic-embed-text` and `nomic-embed-text:latest` share one cache.
 pub fn embedding_model_key(protocol: LlmProtocol, model: &str) -> String {
     let proto = match protocol {
         LlmProtocol::Ollama => "ollama",
@@ -107,7 +107,8 @@ pub fn embedding_model_key(protocol: LlmProtocol, model: &str) -> String {
         LlmProtocol::Gemini => "gemini",
         LlmProtocol::Anthropic => "anthropic",
     };
-    let clean = model.trim().to_ascii_lowercase();
+    let low = model.trim().to_ascii_lowercase();
+    let clean = low.strip_suffix(":latest").unwrap_or(&low);
     format!("{proto}:{clean}")
 }
 
@@ -126,15 +127,15 @@ pub fn resolve_embedding_target(
             .find(|p| p.id == cfg.provider_id && p.enabled && p.protocol != LlmProtocol::Anthropic)
             .cloned()
     } else {
-        // 2. Auto: prefer active provider if it supports embeddings, else first enabled Ollama,
-        //    else any enabled embedding-capable provider.
+        // 2. Auto: prefer stable local Ollama FIRST so switching Chat providers in the top bar
+        //    (e.g. Ollama -> Gemini -> Claude) never invalidates your cached local index!
         providers
             .iter()
-            .find(|p| p.id == active_provider_id && p.enabled && p.protocol != LlmProtocol::Anthropic)
+            .find(|p| p.enabled && p.protocol == LlmProtocol::Ollama)
             .or_else(|| {
                 providers
                     .iter()
-                    .find(|p| p.enabled && p.protocol == LlmProtocol::Ollama)
+                    .find(|p| p.id == active_provider_id && p.enabled && p.protocol != LlmProtocol::Anthropic)
             })
             .or_else(|| {
                 providers
@@ -673,17 +674,21 @@ mod tests {
         };
         let providers = vec![ollama.clone(), openai.clone(), anthropic];
 
-        // Auto with Anthropic active falls back to Ollama and picks installed embedding model
+        // Auto stays pinned to stable local Ollama even when user switches active chat provider to OpenAI/Claude!
         let cfg = EmbeddingsConfig::default();
         let (p, m) = resolve_embedding_target(
             &cfg,
             &providers,
-            "claude",
+            "openai",
             &["gemma4:26b".into(), "embeddinggemma:latest".into()],
         )
         .unwrap();
         assert_eq!(p.id, ollama.id);
         assert_eq!(m, "embeddinggemma:latest");
+        assert_eq!(
+            embedding_model_key(LlmProtocol::Ollama, "nomic-embed-text:latest"),
+            embedding_model_key(LlmProtocol::Ollama, "nomic-embed-text")
+        );
 
         // Explicit OpenAI provider picks default OpenAI embedding model
         let cfg_oai = EmbeddingsConfig {

@@ -558,12 +558,13 @@ impl JinraiStore {
                 ON workspace_chunks(workspace_root, rel_path);
 
             CREATE TABLE IF NOT EXISTS workspace_chunk_embeddings (
-                chunk_id INTEGER PRIMARY KEY,
+                chunk_id INTEGER NOT NULL,
                 workspace_root TEXT NOT NULL,
                 model_key TEXT NOT NULL,
                 dim INTEGER NOT NULL,
                 vec_q8 BLOB NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (chunk_id, model_key)
             );
 
             CREATE INDEX IF NOT EXISTS idx_ws_chunk_emb_root_model
@@ -679,6 +680,40 @@ impl JinraiStore {
             "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'",
         ] {
             let _ = self.conn.execute(alter, []);
+        }
+        // Zero-loss migration: upgrade single-PK `workspace_chunk_embeddings(chunk_id)` to
+        // composite `PRIMARY KEY (chunk_id, model_key)` so switching providers caches every
+        // model's vectors side-by-side without overwriting earlier indexes.
+        let ws_emb_pk_cols: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('workspace_chunk_embeddings') WHERE pk > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if ws_emb_pk_cols == 1 {
+            let _ = self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE workspace_chunk_embeddings_v2 (
+                     chunk_id INTEGER NOT NULL,
+                     workspace_root TEXT NOT NULL,
+                     model_key TEXT NOT NULL,
+                     dim INTEGER NOT NULL,
+                     vec_q8 BLOB NOT NULL,
+                     updated_at TEXT NOT NULL,
+                     PRIMARY KEY (chunk_id, model_key)
+                 );
+                 INSERT OR REPLACE INTO workspace_chunk_embeddings_v2
+                     (chunk_id, workspace_root, model_key, dim, vec_q8, updated_at)
+                 SELECT chunk_id, workspace_root, model_key, dim, vec_q8, updated_at
+                 FROM workspace_chunk_embeddings;
+                 DROP TABLE workspace_chunk_embeddings;
+                 ALTER TABLE workspace_chunk_embeddings_v2 RENAME TO workspace_chunk_embeddings;
+                 CREATE INDEX IF NOT EXISTS idx_ws_chunk_emb_root_model
+                     ON workspace_chunk_embeddings(workspace_root, model_key);
+                 COMMIT;",
+            );
         }
         // Backfill legacy rows (where last_accessed_at == 0) from their updated_at timestamp if available
         let _ = self.conn.execute(
@@ -2519,9 +2554,8 @@ impl JinraiStore {
             let mut stmt = self.conn.prepare(
                 "INSERT INTO workspace_chunk_embeddings (chunk_id, workspace_root, model_key, dim, vec_q8, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(chunk_id) DO UPDATE SET
+                 ON CONFLICT(chunk_id, model_key) DO UPDATE SET
                    workspace_root = excluded.workspace_root,
-                   model_key = excluded.model_key,
                    dim = excluded.dim,
                    vec_q8 = excluded.vec_q8,
                    updated_at = excluded.updated_at",
@@ -4004,13 +4038,21 @@ mod tests {
             store.workspace_embedding_stats(&ws, mk).unwrap(),
             (tot0, tot0)
         );
-        // Model isolation: a different model key sees 0 embedded chunks
+        // Multi-provider caching: indexing a second provider/model MUST keep the first cached side-by-side!
+        let mk2 = "openai:text-embedding-3-small";
+        assert_eq!(store.workspace_embedding_stats(&ws, mk2).unwrap().0, 0);
+        store
+            .upsert_workspace_chunk_embeddings(&ws, mk2, 3, &entries)
+            .unwrap();
         assert_eq!(
-            store
-                .workspace_embedding_stats(&ws, "openai:text-embedding-3-small")
-                .unwrap()
-                .0,
-            0
+            store.workspace_embedding_stats(&ws, mk2).unwrap(),
+            (tot0, tot0)
+        );
+        // Switching back to original Ollama model retains 100% of its cached vectors!
+        assert_eq!(
+            store.workspace_embedding_stats(&ws, mk).unwrap(),
+            (tot0, tot0),
+            "indexing a second provider must NEVER overwrite the first provider's cached vectors"
         );
 
         let q_pricing = crate::embeddings::quantize_l2_normalized(&[0.92, 0.12, 0.04]).unwrap();

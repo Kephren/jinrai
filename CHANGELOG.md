@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.1.263] — 2026-12-28
+
+### Fixed
+- **Multi-Provider Semantic Index Caching (Zero Rebuilds When Switching Providers):** Upgraded `workspace_chunk_embeddings` and `headword_embeddings` to composite primary keys `(chunk_id, model_key)` and `(word_lower, model_key)` with automatic zero-loss migration, normalized `:latest` tags, and pinned `Auto` embedding selection to stable local Ollama first—so switching Chat providers never invalidates your local index, and switching Semantic Search providers keeps every model's vectors cached side-by-side for instant `0 ms` switching back.
+
 ## [1.1.262] — 2026-12-28
 
 ### Highlights

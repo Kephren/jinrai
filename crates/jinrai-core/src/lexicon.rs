@@ -1488,11 +1488,13 @@ impl LexiconStore {
         ranked.into_iter().take(limit).map(|(_, h)| h).collect()
     }
 
-    /// Lazily ensures the Tier 3 `headword_embeddings` table exists in `lexicon.db`.
+    /// Lazily ensures the Tier 3 `headword_embeddings` table exists in `lexicon.db` with
+    /// composite `PRIMARY KEY (word_lower, model_key)` so switching providers caches every
+    /// model's vectors side-by-side without overwriting earlier indexes.
     pub fn ensure_semantic_index(&self) -> Result<()> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS headword_embeddings (
-                word_lower TEXT PRIMARY KEY,
+                word_lower TEXT NOT NULL,
                 word TEXT NOT NULL,
                 pos TEXT NOT NULL,
                 gloss TEXT NOT NULL,
@@ -1501,11 +1503,48 @@ impl LexiconStore {
                 source TEXT NOT NULL DEFAULT 'wordnet',
                 model_key TEXT NOT NULL,
                 dim INTEGER NOT NULL,
-                vec_q8 BLOB NOT NULL
+                vec_q8 BLOB NOT NULL,
+                PRIMARY KEY (word_lower, model_key)
             );
             CREATE INDEX IF NOT EXISTS idx_headword_emb_model
                 ON headword_embeddings(model_key);",
         )?;
+        // Zero-loss migration for DBs created with single-column `word_lower PRIMARY KEY`
+        let pk_cols: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('headword_embeddings') WHERE pk > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if pk_cols == 1 {
+            self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE headword_embeddings_v2 (
+                     word_lower TEXT NOT NULL,
+                     word TEXT NOT NULL,
+                     pos TEXT NOT NULL,
+                     gloss TEXT NOT NULL,
+                     ipa TEXT NOT NULL DEFAULT '',
+                     register_tags TEXT NOT NULL DEFAULT '',
+                     source TEXT NOT NULL DEFAULT 'wordnet',
+                     model_key TEXT NOT NULL,
+                     dim INTEGER NOT NULL,
+                     vec_q8 BLOB NOT NULL,
+                     PRIMARY KEY (word_lower, model_key)
+                 );
+                 INSERT OR REPLACE INTO headword_embeddings_v2
+                     (word_lower, word, pos, gloss, ipa, register_tags, source, model_key, dim, vec_q8)
+                 SELECT word_lower, word, pos, gloss, ipa, register_tags, source, model_key, dim, vec_q8
+                 FROM headword_embeddings;
+                 DROP TABLE headword_embeddings;
+                 ALTER TABLE headword_embeddings_v2 RENAME TO headword_embeddings;
+                 CREATE INDEX IF NOT EXISTS idx_headword_emb_model
+                     ON headword_embeddings(model_key);
+                 COMMIT;",
+            )?;
+        }
         Ok(())
     }
 
@@ -1582,14 +1621,13 @@ impl LexiconStore {
                 "INSERT INTO headword_embeddings
                    (word_lower, word, pos, gloss, ipa, register_tags, source, model_key, dim, vec_q8)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(word_lower) DO UPDATE SET
+                 ON CONFLICT(word_lower, model_key) DO UPDATE SET
                    word = excluded.word,
                    pos = excluded.pos,
                    gloss = excluded.gloss,
                    ipa = excluded.ipa,
                    register_tags = excluded.register_tags,
                    source = excluded.source,
-                   model_key = excluded.model_key,
                    dim = excluded.dim,
                    vec_q8 = excluded.vec_q8",
             )?;
@@ -4827,6 +4865,16 @@ mod tests {
         assert_eq!(rw.upsert_headword_embeddings(mk, 3, &batch).unwrap(), 3);
         assert_eq!(rw.semantic_index_stats(mk, 100), (3, 3));
 
+        // Multi-provider caching: indexing a second model keeps the first model cached side-by-side!
+        let mk2 = "gemini:gemini-embedding-001";
+        assert_eq!(rw.upsert_headword_embeddings(mk2, 3, &batch).unwrap(), 3);
+        assert_eq!(rw.semantic_index_stats(mk2, 100), (3, 3));
+        assert_eq!(
+            rw.semantic_index_stats(mk, 100),
+            (3, 3),
+            "indexing Gemini must NEVER overwrite Ollama's cached lexicon embeddings"
+        );
+
         let q_bittersweet = crate::embeddings::quantize_l2_normalized(&[0.94, 0.28, 0.01]).unwrap();
         let sem_hits = rw.reverse_lookup_semantic(&q_bittersweet, mk, LexiconRegister::Prose, 0.5, 5);
         assert_eq!(sem_hits.len(), 2);
@@ -4848,7 +4896,7 @@ mod tests {
         assert_eq!(merged[0].word, "wistful");
         assert!(merged.iter().any(|h| h.word == "nostalgia"));
 
-        assert_eq!(rw.clear_semantic_index().unwrap(), 3);
+        assert_eq!(rw.clear_semantic_index().unwrap(), 6);
         assert_eq!(rw.semantic_index_stats(mk, 100).0, 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
