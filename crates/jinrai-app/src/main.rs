@@ -52,7 +52,8 @@ use jinrai_core::{
     FileBackupEntry, FileStatStamp, GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode,
     GrammarSeverity, GuardStatus, GuardTripReason, GuideEntryKind, GuideJourney, GuideSearchHit,
     GuideStage, HarvestedShortcut, JinraiGrammarChecker, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
-    IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
+    IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEmbedCandidate,
+    LexiconEntry,
     LexiconInstallOptions, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
@@ -61,15 +62,19 @@ use jinrai_core::{
     ManuscriptStats, MarkdownSection,
     MatrixAxis, MatrixRunSpec, ModelProbeOutcome, ModelSamplingProfile, MoodFrame,
     OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PIN_BUDGET_WARN_RATIO,
-    ParsedPromptCard, PngComfyMeta, PredictiveContext, ProjectScaffoldKind, PromptIntent,
+    ParsedPromptCard, PngComfyMeta, PredictiveContext, PreflightReport, ProjectScaffoldKind,
+    ProjectTerm, PromptIntent,
     ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, ProviderCapabilities,
     ProviderPreflightReport,
-    QuoteWritePolicy, RULE_CONFUSABLE_WORD, RULE_STYLE_CONSISTENCY, RULE_WORD_ECHO,
+    QuoteWritePolicy, RULE_ACRONYM_FIRST_USE, RULE_CLARITY_BLOAT, RULE_CONFUSABLE_WORD,
+    RULE_MARKDOWN_STRUCTURE, RULE_PROJECT_TYPO, RULE_STYLE_CONSISTENCY, RULE_STYLE_GUIDE,
+    RULE_WORD_ECHO,
     RedlineDecision, RedlineSegment, RenderOverrides, RenderedImage, ResolvedPin, ReverseLookupHit,
     SearchHit, SecretsStore, SensoryTexture,
     SessionRecord,
     SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
-    StructuredTargetSlice, StructuredValidation, SuggestionSource, TableFileKind, TableSheet,
+    StructuredTargetSlice, StructuredValidation, StyleGuideRules, SuggestionSource, TableFileKind,
+    TableSheet,
     TableSnippetTarget, TableSortDir, TableSortSpec, TurnKind, TurnRecord, VimEffect, VimEngine,
     VimExAction, VimMode,
     WEB_FETCH_MAX_CHARS, WordWebConstellation, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
@@ -89,7 +94,8 @@ use jinrai_core::{
     build_table_context_for_llm, build_validator_repair_prompt, build_word_doc_context_for_llm,
     build_workspace_system_prompt,
     build_app_guide_catalog, build_chart_dataset_from_sheet, build_guide_llm_system_prompt,
-    build_proofread_system_prompt, build_workspace_style_baseline, chat_once_provider,
+    build_preflight_report, build_proofread_system_prompt, build_workspace_style_baseline,
+    chat_once_provider,
     check_safe_autocorrect, classify_prompt_intent, compute_column_stats_for_rows,
     compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip,
     count_deck_trash_for_session,
@@ -102,6 +108,7 @@ use jinrai_core::{
     detect_workspace_write_intent,
     diagnose_error, diff_deck_items, diff_file_against_backup, diff_workspace_stamps,
     discover_lan_servers, discover_local_servers, discover_user_skills,
+    embed_texts, embedding_model_key, embedding_presets_for_protocol,
     empty_deck_trash_for_session,
     enforce_global_online_gate,
     ensure_cached_diagram_png, ensure_fresh_oauth_credential, ensure_moodboard,
@@ -132,7 +139,8 @@ use jinrai_core::{
     list_comfy_workflows, list_file_backups, list_provider_models, list_workspace_files,
     load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_word_doc_file,
     load_workbook_file,
-    lookup_cached_thumbnail, match_replacement_case, match_word_case, materialize_markdown_diagrams, model_family_hint,
+    lookup_cached_thumbnail, match_replacement_case, match_word_case, materialize_markdown_diagrams,
+    merge_reverse_hits_hybrid, model_family_hint,
     extract_inline_think_blocks, normalize_assistant_output, normalize_draw_prompt_reply,
     normalize_markdown_structure,
     normalize_lexicon_ai_markdown,
@@ -141,13 +149,15 @@ use jinrai_core::{
     parse_diverge_args, parse_export_args, parse_grammar_args,
     parse_html_document, parse_image_prompt_update, parse_mood_args, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
-    parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
+    parse_style_guide_banned_words, parse_style_guide_rules, parse_style_guide_target_words,
+    parse_table_snippet_target,
     path_to_file_uri,
     probe_provider_model_thinking, probe_provider_models_batch, provider_browser_auth_kind,
-    provider_capabilities_with_probe, provider_console_key_url, provider_setup_guide, rasterize_svg_to_png_bytes, read_style_guide,
+    provider_capabilities_with_probe, provider_console_key_url, provider_setup_guide,
+    pull_ollama_model, quantize_l2_normalized, rasterize_svg_to_png_bytes, read_style_guide,
     read_workspace_file,
     relative_luminance, rename_session_image_folder, render_chart_to_svg, render_pdf_page_image,
-    repeat_penalty_warning,
+    repeat_penalty_warning, resolve_embedding_target,
     replace_url_host_preserving_port_path, resolve_comfy_workflow, resolve_structured_targets,
     resolve_workspace_path,
     resolve_workspace_pin, restore_file_from_backup, restore_trashed_deck_image, roll_spark,
@@ -175,6 +185,7 @@ mod kbd_nav;
 mod keybindings;
 mod llm;
 mod prompt_ux;
+mod semantic;
 mod sessions;
 mod slash_commands;
 mod state;
@@ -289,6 +300,8 @@ gpui_kit::actions!(
         ApplyGrammarFix1,
         ApplyGrammarFix2,
         IgnoreGrammarRuleAtCursor,
+        LearnWordProjectAtCursor,
+        IgnoreWordSessionAtCursor,
         ToggleVimMode,
         ToggleSpellcheck,
         ToggleGrammar,
@@ -301,6 +314,8 @@ gpui_kit::actions!(
 
 impl Render for JinraiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prompt.triage_focused =
+            self.prompt.triage_open && self.prompt.triage_focus.is_focused(window);
         self.apply_pending_autocorrect(window, cx);
         self.sync_model_bar_selects(window, cx);
         self.sync_deck_selects(window, cx);
@@ -546,6 +561,17 @@ impl Render for JinraiApp {
                 if this.overlays.image_lightbox.is_some()
                     && this.overlays.image_context_menu.is_none()
                     && this.handle_lightbox_keydown(ev, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                // Phase 1.1A #15: Single-key triage shortcuts ONLY when Triage Walk Bar itself has focus
+                // (never steals typing while Prompt editor has focus!).
+                if this.prompt.triage_open
+                    && this.prompt.triage_focus.is_focused(window)
+                    && !this.has_blocking_modal_overlay()
+                    && !this.has_open_dropdown(cx)
+                    && this.handle_triage_keydown(ev, window, cx)
                 {
                     cx.stop_propagation();
                 }
@@ -1476,6 +1502,16 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &IgnoreGrammarRuleAtCursor, _, cx| {
                 if !this.has_open_dropdown(cx) {
                     this.ignore_grammar_rule_at_cursor(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &LearnWordProjectAtCursor, _, cx| {
+                if !this.has_open_dropdown(cx) {
+                    this.learn_word_project_at_cursor(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &IgnoreWordSessionAtCursor, _, cx| {
+                if !this.has_open_dropdown(cx) {
+                    this.ignore_word_session_at_cursor(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleVimMode, window, cx| {

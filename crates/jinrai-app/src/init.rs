@@ -1279,6 +1279,7 @@ impl JinraiApp {
         let lexicon_width = config.ui.lexicon_width.clamp(480.0, 1120.0);
         let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
 
+        let init_embed_model = config.embeddings.model.clone();
         let mut app = Self {
             rt,
             config,
@@ -1346,6 +1347,7 @@ impl JinraiApp {
                 global_search_sort_newest: false,
                 global_search_hits: Vec::new(),
                 global_search_ws_hits: Vec::new(),
+                global_search_ws_semantic_hits: Vec::new(),
                 global_search_guide_hits: Vec::new(),
                 global_search_selected_idx: 0,
                 global_search_scroll: ScrollHandle::new(),
@@ -1414,6 +1416,14 @@ impl JinraiApp {
                 last_observed_prompt_text: String::new(),
                 learned_typo_pairs,
                 workspace_style_baseline: None,
+                style_guide_rules: None,
+                triage_open: false,
+                triage_focused: false,
+                triage_idx: 0,
+                triage_focus: cx.focus_handle(),
+                preflight_open: false,
+                preflight_report: None,
+                preflight_target_is_prompt: true,
                 vim_enabled,
                 vim: VimEngine::default(),
                 vim_cmd_input,
@@ -1741,6 +1751,31 @@ impl JinraiApp {
                 focus_handle: cx.focus_handle(),
                 collage_scroll: ScrollHandle::new(),
                 view_scroll: ScrollHandle::new(),
+            },
+            semantic: SemanticState {
+                model_input: cx.new(|cx| {
+                    let mut st = InputState::new(window, cx)
+                        .placeholder("Auto (e.g. nomic-embed-text)");
+                    if !init_embed_model.trim().is_empty() {
+                        st.set_value(init_embed_model.clone(), window, cx);
+                    }
+                    st
+                }),
+                pull_busy: false,
+                pull_status: SharedString::default(),
+                ws_busy: false,
+                ws_status: SharedString::default(),
+                ws_cancel: Arc::new(AtomicBool::new(false)),
+                lex_busy: false,
+                lex_status: SharedString::default(),
+                lex_cancel: Arc::new(AtomicBool::new(false)),
+                ws_query_seq: 0,
+                ws_query_busy: false,
+                ws_query_error: None,
+                lex_query_seq: 0,
+                lex_query_busy: false,
+                last_ws_stats: (0, 0),
+                last_lex_stats: (0, 0),
             },
             overlays: OverlaysState {
                 active_picker: None,

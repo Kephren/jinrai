@@ -324,6 +324,11 @@ impl JinraiApp {
             );
 
             if self.lexicon.reverse_hits.is_empty() {
+                let empty_msg = if self.semantic.lex_query_busy {
+                    "Searching meaning index…"
+                } else {
+                    "No exact offline gloss match — click AI Reverse above to ask your active model."
+                };
                 body = body.child(
                     div()
                         .flex_shrink_0()
@@ -335,12 +340,13 @@ impl JinraiApp {
                         .border_color(theme.border.opacity(0.6))
                         .text_base()
                         .text_color(theme.muted_foreground)
-                        .child("No exact offline gloss match — click AI Reverse above to ask your active model."),
+                        .child(empty_msg),
                 );
             } else {
                 self.lexicon.list_row_offset.set(1);
                 for (idx, hit) in self.lexicon.reverse_hits.iter().enumerate() {
                     let is_sel = idx == self.lexicon.selected_idx;
+                    let is_semantic = hit.source == "semantic";
                     let is_ai_verified = hit.source == "ai-verified";
                     let is_ai_only = hit.source == "ai";
                     body = body.child(
@@ -417,6 +423,18 @@ impl JinraiApp {
                                                         .text_base()
                                                         .text_color(theme.muted_foreground)
                                                         .child(ipa.clone()),
+                                                )
+                                            })
+                                            .when(is_semantic, |row| {
+                                                row.child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .rounded_sm()
+                                                        .bg(theme.primary.opacity(0.16))
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.primary)
+                                                        .child("Meaning"),
                                                 )
                                             })
                                             .when(is_ai_verified, |row| {

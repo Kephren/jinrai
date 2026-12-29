@@ -64,19 +64,32 @@ impl JinraiApp {
                     self.workspace.manuscript_style_register = Some(reg);
                 }
             }
-            self.workspace.target_words =
-                read_style_guide(&root).and_then(|sg| parse_style_guide_target_words(&sg));
+            let sg_raw = read_style_guide(&root);
+            self.workspace.target_words = sg_raw
+                .as_deref()
+                .and_then(parse_style_guide_target_words);
+            self.prompt.style_guide_rules = sg_raw
+                .as_deref()
+                .map(parse_style_guide_rules)
+                .filter(|r| !r.is_empty());
             self.workspace.manuscript_stats = Some(stats);
             self.prompt.workspace_style_baseline = Some(build_workspace_style_baseline(
                 &root,
                 self.workspace.active_doc.as_deref(),
             ));
+            if let Ok(mut sc) = self.prompt.spell_checker.lock() {
+                sc.set_workspace_root(Some(&root));
+            }
         } else {
             self.workspace.manuscript_stats = None;
             self.workspace.manuscript_baseline_words = None;
             self.workspace.manuscript_style_register = None;
             self.workspace.target_words = None;
             self.prompt.workspace_style_baseline = None;
+            self.prompt.style_guide_rules = None;
+            if let Ok(mut sc) = self.prompt.spell_checker.lock() {
+                sc.set_workspace_root(None);
+            }
         }
     }
 

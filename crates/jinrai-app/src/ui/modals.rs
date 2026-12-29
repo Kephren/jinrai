@@ -2910,6 +2910,7 @@ impl JinraiApp {
                             },
                         )
                         .child(self.render_provider_discovery_card(DiscoveryTargetKind::Llm, cx))
+                        .child(self.render_semantic_settings_card(cx))
                     })
                     .when(!is_llm_tab, |el| {
                         let comfy_idx = self

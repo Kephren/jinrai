@@ -1503,6 +1503,29 @@ pub(crate) fn apply_omarchy_palette(
     let on_warning = contrast_fg(&palette.warning);
     let on_success = contrast_fg(&palette.success);
 
+    let mix_hex = |a: &str, b: &str, t: f32| -> String {
+        let Some((ar, ag, ab)) = jinrai_core::parse_hex_rgb(a) else {
+            return b.to_string();
+        };
+        let Some((br, bg, bb)) = jinrai_core::parse_hex_rgb(b) else {
+            return a.to_string();
+        };
+        let r = (ar as f32 + (br as f32 - ar as f32) * t).round().clamp(0.0, 255.0) as u8;
+        let g = (ag as f32 + (bg as f32 - ag as f32) * t).round().clamp(0.0, 255.0) as u8;
+        let bl = (ab as f32 + (bb as f32 - ab as f32) * t).round().clamp(0.0, 255.0) as u8;
+        format!("#{r:02x}{g:02x}{bl:02x}")
+    };
+    let switch_track = if palette.is_dark {
+        mix_hex(&palette.border, &palette.foreground, 0.34)
+    } else {
+        mix_hex(&palette.border, &palette.foreground, 0.30)
+    };
+    let switch_thumb = if palette.is_dark {
+        mix_hex(&palette.foreground, "#ffffff", 0.45)
+    } else {
+        "#ffffff".to_string()
+    };
+
     // Build a single canonical `ThemeConfig` and apply it via `Theme::update` + `apply_config`
     // so EVERY `gpui-component` surface—all Button variants (default/outline, primary, secondary,
     // ghost, danger, warning, success, info with normal/hover/active states), PopupMenus, Inputs,
@@ -1534,6 +1557,8 @@ pub(crate) fn apply_omarchy_palette(
         ("accent.foreground", palette.foreground.as_str()),
         ("border", palette.border.as_str()),
         ("input.border", palette.border.as_str()),
+        ("switch.background", switch_track.as_str()),
+        ("switch.thumb.background", switch_thumb.as_str()),
         ("primary.background", palette.accent.as_str()),
         ("primary.foreground", on_accent),
         ("ring", palette.accent.as_str()),

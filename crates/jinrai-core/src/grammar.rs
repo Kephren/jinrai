@@ -544,6 +544,46 @@ impl JinraiGrammarChecker {
     where
         F: FnMut(&str) -> Vec<String>,
     {
+        self.check_text_with_editorial_full(
+            text,
+            mode,
+            ignored_rules,
+            skip_spelling,
+            active_cursor,
+            spell_hints,
+            workspace_baseline,
+            None,
+            None,
+            &[],
+            synonym_provider,
+            |_| None,
+        )
+    }
+
+    /// Full Phase 1.1A zero-latency editorial diagnostic pipeline:
+    /// Harper + Confusables + Consistency + Echo Radar + Live `style-guide.md` (#3) +
+    /// Acronym First-Use (#5) + Clarity Compression (#10) + Structural Markdown (#20) +
+    /// Auto-Harvested Project Typos (#1).
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_text_with_editorial_full<F, P>(
+        &self,
+        text: &str,
+        mode: GrammarMode,
+        ignored_rules: &[String],
+        skip_spelling: bool,
+        active_cursor: Option<usize>,
+        spell_hints: &[(Range<usize>, String)],
+        workspace_baseline: Option<&crate::editorial::WorkspaceStyleBaseline>,
+        style_guide_rules: Option<&crate::editorial::StyleGuideRules>,
+        file_path: Option<&str>,
+        spell_ranges: &[Range<usize>],
+        synonym_provider: F,
+        project_typo_lookup: P,
+    ) -> Vec<GrammarIssue>
+    where
+        F: FnMut(&str) -> Vec<String>,
+        P: FnMut(&str) -> Option<crate::spell::ProjectTerm>,
+    {
         let mut out = self.check_text_with_spell_hints(
             text,
             mode,
@@ -556,6 +596,14 @@ impl JinraiGrammarChecker {
         if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':') {
             return out;
         }
+        // Filter any Harper spans that fall inside masked non-prose regions (code, YAML keys, formulas)
+        let prose_mask = crate::editorial::compute_prose_mask_for_file(text, file_path);
+        out.retain(|issue| {
+            prose_mask
+                .get(issue.byte_range.start)
+                .copied()
+                .unwrap_or(false)
+        });
 
         let mut push_deduped = |extra: Vec<GrammarIssue>| {
             for issue in extra {
@@ -569,18 +617,59 @@ impl JinraiGrammarChecker {
             }
         };
 
+        // #1 Project Typos (auto-harvested from characters.md / glossary.md / story-bible/)
+        push_deduped(crate::editorial::check_project_typo_issues(
+            text,
+            spell_ranges,
+            ignored_rules,
+            active_cursor,
+            project_typo_lookup,
+        ));
         // #4 Confusable-Word & Homophone Context Guard (high-signal Grammar severity)
         push_deduped(crate::editorial::check_confusable_issues(
             text,
             ignored_rules,
             active_cursor,
         ));
+        // #20 Structural Markdown Checks (broken internal `#heading` anchors & unclosed `**`)
+        push_deduped(crate::editorial::check_markdown_structure_issues(
+            text,
+            file_path,
+            ignored_rules,
+            active_cursor,
+        ));
+        // #3 Live `style-guide.md` Rule Engine (banned/crutch words + POV drift)
+        if let Some(sg) = style_guide_rules {
+            push_deduped(crate::editorial::check_style_guide_issues(
+                text,
+                sg,
+                ignored_rules,
+                active_cursor,
+                file_path,
+            ));
+        }
         // #2 Real-Time Consistency Linter (in-doc + workspace style drift)
         push_deduped(crate::editorial::check_consistency_issues(
             text,
             workspace_baseline,
             ignored_rules,
             active_cursor,
+        ));
+        // #5 Acronym & Jargon First-Use Checker (Standard/Strict)
+        push_deduped(crate::editorial::check_acronym_issues(
+            text,
+            mode,
+            ignored_rules,
+            active_cursor,
+            file_path,
+        ));
+        // #10 Clarity / Plain-English Compression (Standard/Strict)
+        push_deduped(crate::editorial::check_clarity_issues(
+            text,
+            mode,
+            ignored_rules,
+            active_cursor,
+            file_path,
         ));
         // #7 Inline Echo & Proximity Radar (Standard/Strict modes + Lexicon synonyms)
         push_deduped(crate::editorial::check_echo_issues(

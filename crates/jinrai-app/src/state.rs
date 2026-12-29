@@ -121,7 +121,12 @@ pub(crate) enum ActivePopover {
 pub(crate) struct WritingIssue {
     pub(crate) byte_range: std::ops::Range<usize>,
     pub(crate) message: String,
+    pub(crate) rule_name: String,
+    pub(crate) word: String,
+    pub(crate) suggestions: Vec<String>,
     pub(crate) top_suggestion: Option<String>,
+    pub(crate) is_spelling: bool,
+    pub(crate) is_project_typo: bool,
 }
 
 
@@ -761,6 +766,7 @@ pub(crate) struct ResultsState {
     pub(crate) global_search_sort_newest: bool,
     pub(crate) global_search_hits: Vec<SearchHit>,
     pub(crate) global_search_ws_hits: Vec<WorkspaceSearchHit>,
+    pub(crate) global_search_ws_semantic_hits: Vec<(WorkspaceSearchHit, f32)>,
     pub(crate) global_search_guide_hits: Vec<GuideSearchHit>,
     pub(crate) global_search_selected_idx: usize,
     pub(crate) global_search_scroll: ScrollHandle,
@@ -843,6 +849,17 @@ pub(crate) struct PromptState {
     pub(crate) learned_typo_pairs: Arc<Mutex<HashMap<String, (String, usize)>>>,
     /// #2 Cross-workspace variant baseline for style consistency linting.
     pub(crate) workspace_style_baseline: Option<WorkspaceStyleBaseline>,
+    /// Phase 1.1A #3: Parsed live `style-guide.md` rules (banned words, POV, tense, dialect).
+    pub(crate) style_guide_rules: Option<StyleGuideRules>,
+    /// Phase 1.1A #15: Compact keyboard-first Triage Walk Bar (`F8` / `Shift+F8` / `]s` / `[s`).
+    pub(crate) triage_open: bool,
+    pub(crate) triage_focused: bool,
+    pub(crate) triage_idx: usize,
+    pub(crate) triage_focus: FocusHandle,
+    /// Phase 1.1A #18: Instant 0-tk Pre-Flight Proofread Checklist strip (`/preflight`).
+    pub(crate) preflight_open: bool,
+    pub(crate) preflight_report: Option<PreflightReport>,
+    pub(crate) preflight_target_is_prompt: bool,
     pub(crate) vim_enabled: bool,
     pub(crate) vim: VimEngine,
     pub(crate) vim_cmd_input: Entity<InputState>,
@@ -1579,6 +1596,25 @@ pub(crate) struct OverlaysState {
     pub(crate) kbd_focus_return: Option<KbdFocusTarget>,
 }
 
+pub(crate) struct SemanticState {
+    pub(crate) model_input: Entity<InputState>,
+    pub(crate) pull_busy: bool,
+    pub(crate) pull_status: SharedString,
+    pub(crate) ws_busy: bool,
+    pub(crate) ws_status: SharedString,
+    pub(crate) ws_cancel: Arc<AtomicBool>,
+    pub(crate) lex_busy: bool,
+    pub(crate) lex_status: SharedString,
+    pub(crate) lex_cancel: Arc<AtomicBool>,
+    pub(crate) ws_query_seq: u64,
+    pub(crate) ws_query_busy: bool,
+    pub(crate) ws_query_error: Option<SharedString>,
+    pub(crate) lex_query_seq: u64,
+    pub(crate) lex_query_busy: bool,
+    pub(crate) last_ws_stats: (usize, usize),
+    pub(crate) last_lex_stats: (usize, usize),
+}
+
 pub struct JinraiApp {
     pub(crate) rt: Arc<tokio::runtime::Runtime>,
     pub(crate) config: JinraiConfig,
@@ -1607,5 +1643,6 @@ pub struct JinraiApp {
     pub(crate) workspace: WorkspaceState,
     pub(crate) doc: DocViewState,
     pub(crate) deck: DeckState,
+    pub(crate) semantic: SemanticState,
     pub(crate) overlays: OverlaysState,
 }

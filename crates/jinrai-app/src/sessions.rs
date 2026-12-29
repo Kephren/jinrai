@@ -2183,6 +2183,7 @@ impl JinraiApp {
 
     pub(crate) fn global_search_total_len(&self) -> usize {
         self.results.global_search_ws_hits.len()
+            + self.results.global_search_ws_semantic_hits.len()
             + self.results.global_search_hits.len()
             + self.results.global_search_guide_hits.len()
     }
@@ -2215,7 +2216,10 @@ impl JinraiApp {
         if raw_q.is_empty() {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
+            self.results.global_search_ws_semantic_hits.clear();
             self.results.global_search_guide_hits.clear();
+            self.semantic.ws_query_busy = false;
+            self.semantic.ws_query_error = None;
             self.results.global_search_selected_idx = 0;
             self.results.global_search_scroll.scroll_to_item(0);
             cx.notify();
@@ -2223,10 +2227,16 @@ impl JinraiApp {
         }
 
         // Always search Help & Guides + Workspace + Sessions + Metadata together,
-        // with optional inline power-user prefixes `ws:`, `chat:`, `meta:`, `guide:`, or `help:`.
+        // with optional inline power-user prefixes `ws:`, `concept:`, `meaning:`, `chat:`, `meta:`, `guide:`, or `help:`.
         let low = raw_q.to_ascii_lowercase();
         let (want_ws, want_chat, want_meta, want_guide, explicit_guide, q) =
             if let Some(rest) = low.strip_prefix("ws:") {
+                let offset = raw_q.len() - rest.len();
+                (true, false, false, false, false, raw_q[offset..].trim().to_string())
+            } else if let Some(rest) = low.strip_prefix("concept:") {
+                let offset = raw_q.len() - rest.len();
+                (true, false, false, false, false, raw_q[offset..].trim().to_string())
+            } else if let Some(rest) = low.strip_prefix("meaning:") {
                 let offset = raw_q.len() - rest.len();
                 (true, false, false, false, false, raw_q[offset..].trim().to_string())
             } else if let Some(rest) = low.strip_prefix("chat:") {
@@ -2249,6 +2259,7 @@ impl JinraiApp {
         if q.is_empty() && !explicit_guide {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
+            self.results.global_search_ws_semantic_hits.clear();
             self.results.global_search_guide_hits.clear();
             self.results.global_search_selected_idx = 0;
             self.results.global_search_scroll.scroll_to_item(0);
@@ -2274,8 +2285,11 @@ impl JinraiApp {
                 .store
                 .search_workspace_sorted(root, &q, ws_limit, newest_first)
                 .unwrap_or_default();
+            self.trigger_workspace_concept_search(q.clone(), cx);
         } else {
             self.results.global_search_ws_hits.clear();
+            self.results.global_search_ws_semantic_hits.clear();
+            self.semantic.ws_query_busy = false;
         }
 
         if want_guide {
@@ -2660,12 +2674,15 @@ impl JinraiApp {
         let idx = self.results.global_search_selected_idx.min(total - 1);
         let guide_len = self.results.global_search_guide_hits.len();
         let ws_len = self.results.global_search_ws_hits.len();
+        let ws_sem_len = self.results.global_search_ws_semantic_hits.len();
         if idx < guide_len {
             self.accept_guide_search_hit(idx, window, cx);
         } else if idx < guide_len + ws_len {
             self.accept_workspace_search_hit(idx - guide_len, window, cx);
+        } else if idx < guide_len + ws_len + ws_sem_len {
+            self.accept_workspace_semantic_hit(idx - guide_len - ws_len, window, cx);
         } else {
-            self.accept_global_search_hit(idx - guide_len - ws_len, window, cx);
+            self.accept_global_search_hit(idx - guide_len - ws_len - ws_sem_len, window, cx);
         }
     }
 
@@ -2734,6 +2751,9 @@ impl JinraiApp {
             self.overlays.help_modal = None;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
+        } else if self.prompt.triage_open && self.prompt.triage_focus.is_focused(window) {
+            self.close_triage_bar(window, cx);
+            return;
         } else if self.ai_drawer.busy {
             self.stop_ai_drawer(cx);
             return;
@@ -2836,6 +2856,14 @@ impl JinraiApp {
             changed = true;
         } else if self.results.find_bar_open {
             self.results.find_bar_open = false;
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.prompt.triage_open {
+            self.prompt.triage_open = false;
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.prompt.preflight_open {
+            self.prompt.preflight_open = false;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.renaming_session {
@@ -3457,6 +3485,12 @@ impl JinraiApp {
                 inp.set_value(sess.workspace_dir.clone().unwrap_or_default(), window, cx);
             });
             self.workspace.panel_open = false;
+            self.prompt.triage_open = false;
+            self.prompt.preflight_open = false;
+            self.prompt.preflight_report = None;
+            if let Ok(mut sc) = self.prompt.spell_checker.lock() {
+                sc.clear_session_ignores();
+            }
             self.clear_pending_ws_approvals();
             self.workspace.editing_file = None;
             self.refresh_workspace_files();
@@ -3554,6 +3588,12 @@ impl JinraiApp {
                 inp.set_value("", window, cx);
             });
             self.workspace.panel_open = false;
+            self.prompt.triage_open = false;
+            self.prompt.preflight_open = false;
+            self.prompt.preflight_report = None;
+            if let Ok(mut sc) = self.prompt.spell_checker.lock() {
+                sc.clear_session_ignores();
+            }
             self.clear_pending_ws_approvals();
             self.workspace.editing_file = None;
             self.refresh_workspace_files();

@@ -552,7 +552,16 @@ impl LexiconSpellBridge {
 }
 
 /// Pure-Rust layered spellchecker combining:
-/// 1. Built-in tech whitelist & personal `~/.config/jinrai/dictionary.txt`
+/// An auto-harvested proper noun or domain term mined from workspace project files
+/// (`characters.md`, `glossary.md`, `story-bible/`, `bible/`, or Markdown headings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTerm {
+    pub display: String,
+    pub source_rel: String,
+}
+
+/// 1. Built-in tech whitelist, Global `dictionary.txt`, Workspace `.jinrai/dictionary.txt`,
+///    Session ignores, and Auto-Harvested Project Terms
 /// 2. System Hunspell `.aff`/`.dic` (`spellbook`) when installed
 /// 3. Harper's embedded `FstDictionary::curated()` (in-memory union on all OSes)
 /// 4. Guarded, case-aware `lexicon.db` fallback (memoized `<0.01 ms`, zero startup I/O)
@@ -560,6 +569,10 @@ pub struct JinraiSpellChecker {
     dict: Option<spellbook::Dictionary>,
     vocab_sorted: Vec<String>,
     personal: HashSet<String>,
+    workspace_words: HashSet<String>,
+    workspace_dict_path: Option<PathBuf>,
+    session_ignored: HashSet<String>,
+    project_terms: HashMap<String, ProjectTerm>,
     whitelist: HashSet<&'static str>,
     personal_path: Option<PathBuf>,
     lexicon_bridge: Mutex<LexiconSpellBridge>,
@@ -616,10 +629,139 @@ impl JinraiSpellChecker {
             dict,
             vocab_sorted,
             personal,
+            workspace_words: HashSet::new(),
+            workspace_dict_path: None,
+            session_ignored: HashSet::new(),
+            project_terms: HashMap::new(),
             whitelist,
             personal_path,
             lexicon_bridge: Mutex::new(LexiconSpellBridge::default()),
         }
+    }
+
+    /// Binds (or detaches) a Workspace folder: loads `<root>/.jinrai/dictionary.txt` into
+    /// `workspace_words` and auto-harvests character names, glossary entries, and proper-noun
+    /// headings from `story-bible/`, `bible/`, `characters.md`, `glossary.md`, and `.md` files.
+    pub fn set_workspace_root(&mut self, root: Option<&Path>) {
+        self.workspace_words.clear();
+        self.workspace_dict_path = None;
+        self.project_terms.clear();
+        let Some(ws_root) = root else {
+            return;
+        };
+        let ws_dict = ws_root.join(".jinrai").join("dictionary.txt");
+        if let Ok(text) = std::fs::read_to_string(&ws_dict) {
+            for line in text.lines() {
+                let w = line.trim();
+                if !w.is_empty() && !w.starts_with('#') {
+                    let low = w.to_lowercase();
+                    self.workspace_words.insert(low.clone());
+                    if low.len() >= 2
+                        && let Err(pos) = self.vocab_sorted.binary_search(&low)
+                    {
+                        self.vocab_sorted.insert(pos, low);
+                    }
+                }
+            }
+        }
+        self.workspace_dict_path = Some(ws_dict);
+        self.project_terms = harvest_workspace_project_terms(ws_root);
+        for low in self.project_terms.keys() {
+            if low.len() >= 2
+                && let Err(pos) = self.vocab_sorted.binary_search(low)
+            {
+                self.vocab_sorted.insert(pos, low.clone());
+            }
+        }
+    }
+
+    /// Learns a word into the Workspace-scoped dictionary (`<ws>/.jinrai/dictionary.txt`).
+    /// Falls back to global dictionary only if no workspace is attached.
+    pub fn learn_workspace(&mut self, word: &str) -> Result<()> {
+        let w = word.trim();
+        if w.is_empty() {
+            return Ok(());
+        }
+        let Some(path) = self.workspace_dict_path.clone() else {
+            return self.learn(w);
+        };
+        let low = w.to_lowercase();
+        if !self.workspace_words.insert(low.clone()) {
+            return Ok(());
+        }
+        if low.len() >= 2
+            && let Err(pos) = self.vocab_sorted.binary_search(&low)
+        {
+            self.vocab_sorted.insert(pos, low);
+        }
+        save_personal_dictionary(&path, &self.workspace_words)?;
+        Ok(())
+    }
+
+    /// Temporarily ignores `word` for the active session without modifying disk dictionaries.
+    pub fn ignore_for_session(&mut self, word: &str) {
+        let low = word.trim().to_lowercase();
+        if !low.is_empty() {
+            self.session_ignored.insert(low);
+        }
+    }
+
+    pub fn clear_session_ignores(&mut self) {
+        self.session_ignored.clear();
+    }
+
+    pub fn workspace_word_count(&self) -> usize {
+        self.workspace_words.len()
+    }
+
+    pub fn session_ignored_count(&self) -> usize {
+        self.session_ignored.len()
+    }
+
+    pub fn project_term_count(&self) -> usize {
+        self.project_terms.len()
+    }
+
+    pub fn project_terms_snapshot(&self) -> Vec<ProjectTerm> {
+        let mut out: Vec<ProjectTerm> = self.project_terms.values().cloned().collect();
+        out.sort_by(|a, b| a.display.cmp(&b.display));
+        out
+    }
+
+    /// Finds a close near-miss (`damerau_levenshtein <= 2`) in the auto-harvested project
+    /// dictionary (e.g. `"Kaelit"` -> `Some(("Kaelith", "characters.md"))`).
+    pub fn find_project_typo_match(&self, word: &str) -> Option<ProjectTerm> {
+        let low = word.trim().to_lowercase();
+        if low.chars().count() < 4
+            || self.project_terms.is_empty()
+            || self.project_terms.contains_key(&low)
+        {
+            return None;
+        }
+        let low_first = low.chars().next();
+        let max_dist = if low.chars().count() >= 6 { 2 } else { 1 };
+        let mut best: Option<(usize, u8, &ProjectTerm)> = None;
+        for (term_low, term) in &self.project_terms {
+            if term_low.chars().count().abs_diff(low.chars().count()) > max_dist {
+                continue;
+            }
+            let d = damerau_levenshtein(&low, term_low);
+            if d == 0 || d > max_dist {
+                continue;
+            }
+            let first_miss = u8::from(term_low.chars().next() != low_first);
+            if d == 2 && first_miss == 1 {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((bd, bfm, _)) => (d, first_miss) < (bd, bfm),
+            };
+            if better {
+                best = Some((d, first_miss, term));
+            }
+        }
+        best.map(|(_, _, t)| t.clone())
     }
 
     /// Configures (or reloads after install) the optional `lexicon.db` fallback path.
@@ -643,15 +785,26 @@ impl JinraiSpellChecker {
         self.vocab_sorted.len()
     }
 
-    /// Returns a snapshot of learned personal dictionary words (for sharing with the grammar engine).
+    /// Returns a snapshot of all custom-known words (Global + Workspace + Session + Auto-Harvested
+    /// Project Terms) so Harper's grammar engine stays 100% synced and never flags project terms.
     pub fn personal_words(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.personal.iter().cloned().collect();
+        let mut union: HashSet<String> = self.personal.clone();
+        union.extend(self.workspace_words.iter().cloned());
+        union.extend(self.session_ignored.iter().cloned());
+        union.extend(self.project_terms.keys().cloned());
+        for term in self.project_terms.values() {
+            union.insert(term.display.clone());
+        }
+        let mut out: Vec<String> = union.into_iter().collect();
         out.sort();
         out
     }
 
     pub fn personal_word_count(&self) -> usize {
         self.personal.len()
+            + self.workspace_words.len()
+            + self.session_ignored.len()
+            + self.project_terms.len()
     }
 
     /// Returns `(byte_range, top_suggestion)` pairs for up to `max_words` misspelled words so
@@ -711,8 +864,13 @@ impl JinraiSpellChecker {
             word
         };
         let low = w.to_lowercase();
-        // Layer 1: Tech whitelist + personal dictionary.txt
-        if self.whitelist.contains(low.as_str()) || self.personal.contains(&low) {
+        // Layer 1: Tech whitelist + Global / Workspace / Session / Project dictionaries
+        if self.whitelist.contains(low.as_str())
+            || self.personal.contains(&low)
+            || self.workspace_words.contains(&low)
+            || self.session_ignored.contains(&low)
+            || self.project_terms.contains_key(&low)
+        {
             return true;
         }
         // Layer 2: System Hunspell (.aff/.dic)
@@ -733,11 +891,20 @@ impl JinraiSpellChecker {
     }
 
     /// Returns UTF-8 byte ranges of misspelled words in `text`, in ascending order.
-    /// Skips URLs, file paths, slash commands, numbers, ALL_CAPS acronyms, and camelCase identifiers.
+    /// Skips fenced/inline code, URLs, file paths, `@` addresses, slash commands, numbers,
+    /// ALL_CAPS acronyms, camelCase identifiers, and `=FORMULA` expressions.
     pub fn check_text(&self, text: &str) -> Vec<Range<usize>> {
+        self.check_text_for_file(text, None)
+    }
+
+    /// Format-aware spellcheck (`#20`): uses `compute_prose_mask_for_file` to strictly skip code
+    /// fences, inline code, URLs, `@file::node` refs, Markdown link destinations, YAML/JSON/TOML
+    /// keys, XML tags, and spreadsheet `=FORMULA` expressions.
+    pub fn check_text_for_file(&self, text: &str, file_path: Option<&str>) -> Vec<Range<usize>> {
         if text.trim().is_empty() {
             return Vec::new();
         }
+        let prose_mask = crate::editorial::compute_prose_mask_for_file(text, file_path);
         let mut out = Vec::new();
         let bytes = text.as_bytes();
         let mut i = 0;
@@ -754,14 +921,18 @@ impl JinraiSpellChecker {
             while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
                 i += 1;
             }
+            if !prose_mask.get(tok_start).copied().unwrap_or(false) {
+                continue;
+            }
             let tok = &text[tok_start..i];
-            // Skip slash commands, URLs, file paths, flags, emails, or code with underscores/digits
+            // Skip slash commands, URLs, file paths, flags, emails, formulas, or code with underscores/digits
             if tok.starts_with('/')
                 || tok.starts_with("http://")
                 || tok.starts_with("https://")
                 || tok.starts_with("file://")
                 || tok.starts_with("~/")
                 || tok.starts_with("--")
+                || tok.starts_with('=')
                 || tok.contains("://")
                 || tok.contains('@')
                 || tok.contains('/')
@@ -777,7 +948,7 @@ impl JinraiSpellChecker {
                 let Some(ch) = text[inner..i].chars().next() else {
                     break;
                 };
-                if !ch.is_alphabetic() {
+                if !ch.is_alphabetic() || !prose_mask.get(inner).copied().unwrap_or(false) {
                     inner += ch.len_utf8();
                     continue;
                 }
@@ -786,7 +957,9 @@ impl JinraiSpellChecker {
                     let Some(c) = text[inner..i].chars().next() else {
                         break;
                     };
-                    if c.is_alphabetic() || c == '\'' || c == '’' {
+                    if (c.is_alphabetic() || c == '\'' || c == '’')
+                        && prose_mask.get(inner).copied().unwrap_or(false)
+                    {
                         inner += c.len_utf8();
                     } else {
                         break;
@@ -862,18 +1035,23 @@ impl JinraiSpellChecker {
             .collect();
         ranked.sort_by_key(|(sp, dl, fm, rt, ld, idx, _)| (*sp, *dl, *fm, *rt, *ld, *idx));
         let mut seen = HashSet::new();
-        ranked
-            .into_iter()
-            .filter_map(|(_, _, _, _, _, _, s)| {
-                let matched = match_prefix_case(word, &s);
-                if seen.insert(matched.to_lowercase()) {
-                    Some(matched)
-                } else {
-                    None
-                }
-            })
-            .take(limit)
-            .collect()
+        let mut out = Vec::with_capacity(limit);
+        // Prioritize near-miss matches from auto-harvested Project / Story-Bible dictionary!
+        if let Some(proj) = self.find_project_typo_match(word)
+            && seen.insert(proj.display.to_lowercase())
+        {
+            out.push(proj.display);
+        }
+        for (_, _, _, _, _, _, s) in ranked {
+            if out.len() >= limit {
+                break;
+            }
+            let matched = match_prefix_case(word, &s);
+            if seen.insert(matched.to_lowercase()) {
+                out.push(matched);
+            }
+        }
+        out
     }
 
     pub fn learn(&mut self, word: &str) -> Result<()> {
@@ -909,6 +1087,133 @@ fn save_personal_dictionary(path: &Path, words: &HashSet<String>) -> Result<()> 
     );
     std::fs::write(path, content)
         .with_context(|| format!("failed to write personal dictionary {}", path.display()))
+}
+
+/// Auto-harvests domain terms, character names, places, and glossary entries from workspace
+/// files (`characters.md`, `glossary.md`, `story-bible/`, `bible/`, and Markdown headings)
+/// in `<5 ms` (capped at 60 files / 2,000 unique terms). Common lowercase English words are
+/// skipped so only true project/proper-noun terms are treated as Project Typo targets.
+pub fn harvest_workspace_project_terms(workspace_root: &Path) -> HashMap<String, ProjectTerm> {
+    let mut out: HashMap<String, ProjectTerm> = HashMap::new();
+    let Ok(files) = crate::workspace::list_workspace_files(workspace_root, 200) else {
+        return out;
+    };
+    let curated = FstDictionary::curated();
+
+    let mut prioritized: Vec<(u8, String)> = files
+        .into_iter()
+        .filter(|f| {
+            let low = f.rel.to_ascii_lowercase();
+            (low.ends_with(".md") || low.ends_with(".txt")) && f.size_bytes <= 256_000
+        })
+        .map(|f| {
+            let low = f.rel.to_ascii_lowercase();
+            let prio = if low.ends_with("characters.md")
+                || low.ends_with("glossary.md")
+                || low.starts_with("story-bible/")
+                || low.starts_with("bible/")
+            {
+                0u8
+            } else {
+                1u8
+            };
+            (prio, f.rel)
+        })
+        .collect();
+    prioritized.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut add_term = |raw: &str, rel: &str, allow_common_capitalized: bool| {
+        if out.len() >= 2000 {
+            return;
+        }
+        let cleaned = raw
+            .trim()
+            .trim_matches(|c: char| !c.is_alphabetic() && c != '\'' && c != '-');
+        if cleaned.chars().count() < 3 || cleaned.chars().count() > 40 {
+            return;
+        }
+        if !cleaned
+            .chars()
+            .all(|c| c.is_alphabetic() || c == '\'' || c == '’' || c == '-')
+        {
+            return;
+        }
+        let low = cleaned.to_lowercase();
+        if out.contains_key(&low) {
+            return;
+        }
+        let is_common_english = curated.contains_word_str(&low)
+            && curated
+                .get_word_metadata_str(&low)
+                .is_some_and(|m| m.common && !m.is_proper_noun());
+        if is_common_english && !allow_common_capitalized {
+            return;
+        }
+        if !allow_common_capitalized && curated.contains_word_str(&low) {
+            return;
+        }
+        out.insert(
+            low,
+            ProjectTerm {
+                display: cleaned.to_string(),
+                source_rel: rel.to_string(),
+            },
+        );
+    };
+
+    for (prio, rel) in prioritized.into_iter().take(60) {
+        let Ok(content) = std::fs::read_to_string(workspace_root.join(&rel)) else {
+            continue;
+        };
+        let is_bible_file = prio == 0;
+        let mut in_fence = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence || trimmed.is_empty() {
+                continue;
+            }
+            // 1. ATX Headings (`# Kaelith Vance`, `## Storm Harbor`)
+            if trimmed.starts_with('#') {
+                let heading = trimmed.trim_start_matches('#').trim();
+                for word in heading.split_whitespace() {
+                    let clean = word.trim_matches(|c: char| !c.is_alphabetic() && c != '-' && c != '\'');
+                    if clean.chars().next().is_some_and(char::is_uppercase) {
+                        add_term(clean, &rel, false);
+                    }
+                }
+                continue;
+            }
+            // 2. Bold lead-ins & definition bullets in bible/glossary/characters files
+            //    (`- **Kaelith**: ...`, `**Vaeloria** — ...`, `Term: definition`)
+            if is_bible_file {
+                let stripped = trimmed
+                    .trim_start_matches(['-', '*', '•', ' '])
+                    .trim_start();
+                if let Some(rest) = stripped.strip_prefix("**")
+                    && let Some(end) = rest.find("**")
+                {
+                    for word in rest[..end].split_whitespace() {
+                        add_term(word, &rel, false);
+                    }
+                } else if let Some((lhs, _rhs)) = stripped.split_once(':')
+                    && lhs.len() <= 48
+                    && !lhs.contains('.')
+                {
+                    for word in lhs.split_whitespace() {
+                        let clean = word.trim_matches(['*', '`', '_', '"', '\'']);
+                        if clean.chars().next().is_some_and(char::is_uppercase) {
+                            add_term(clean, &rel, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1131,6 +1436,107 @@ mod tests {
             checker.is_word_correct("sonder"),
             "expected reloaded lexicon.db at same path to clear stale cache and accept 'sonder'"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_dictionaries_project_harvest_and_format_aware_smart_skip_work() {
+        let dir = std::env::temp_dir().join(format!("jinrai_spell_11a_{}", uuid::Uuid::new_v4()));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let personal_path = dir.join("global_dict.txt");
+
+        std::fs::write(
+            ws.join("characters.md"),
+            "# Cast\n\n- **Kaelith**: Airship navigator\n- **Vaeloria**: Northern citadel\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("glossary.md"),
+            "# Terms\n\nAetherium: Volatile sky-crystal used in turbines.\n",
+        )
+        .unwrap();
+
+        let mut checker = JinraiSpellChecker::from_parts(None, Some(personal_path.clone()));
+        assert!(!checker.is_word_correct("Kaelith"));
+        assert!(!checker.is_word_correct("Vaeloria"));
+        assert!(!checker.is_word_correct("Aetherium"));
+
+        // Attach workspace -> auto-harvests characters.md & glossary.md
+        checker.set_workspace_root(Some(&ws));
+        assert!(checker.is_word_correct("Kaelith"));
+        assert!(checker.is_word_correct("Vaeloria"));
+        assert!(checker.is_word_correct("Aetherium"));
+        assert!(checker.project_term_count() >= 3);
+
+        // Near-miss Project Typo detection & #1 suggestion promotion
+        let pm = checker
+            .find_project_typo_match("Kaelit")
+            .expect("expected Project Typo match for Kaelit -> Kaelith");
+        assert_eq!(pm.display, "Kaelith");
+        assert_eq!(pm.source_rel, "characters.md");
+        let suggs = checker.suggest("Kaelit", 3);
+        assert_eq!(suggs.first().map(String::as_str), Some("Kaelith"));
+
+        // Scoped Workspace dictionary persists to <ws>/.jinrai/dictionary.txt
+        assert!(!checker.is_word_correct("zylophone"));
+        checker.learn_workspace("zylophone").unwrap();
+        assert!(checker.is_word_correct("zylophone"));
+        let ws_dict = ws.join(".jinrai").join("dictionary.txt");
+        assert!(ws_dict.exists());
+        assert!(std::fs::read_to_string(&ws_dict).unwrap().contains("zylophone"));
+        // Global dictionary file must NOT be polluted by workspace learn
+        assert!(!personal_path.exists());
+
+        // Session-only ignore disappears on clear_session_ignores()
+        assert!(!checker.is_word_correct("florbish"));
+        checker.ignore_for_session("florbish");
+        assert!(checker.is_word_correct("florbish"));
+        checker.clear_session_ignores();
+        assert!(!checker.is_word_correct("florbish"));
+
+        // Detaching workspace unloads workspace & project terms cleanly
+        checker.set_workspace_root(None);
+        assert!(!checker.is_word_correct("zylophone"));
+        assert!(!checker.is_word_correct("Kaelith"));
+
+        // Re-attaching workspace reloads <ws>/.jinrai/dictionary.txt automatically
+        checker.set_workspace_root(Some(&ws));
+        assert!(checker.is_word_correct("zylophone"));
+
+        // Format-aware smart-skip (#20): YAML keys, JSON keys, XML tags, formulas, code fences, URLs
+        let yaml = "xzykey_bad: This sentense is checked.\n";
+        let yaml_bad: Vec<&str> = checker
+            .check_text_for_file(yaml, Some("config.yaml"))
+            .into_iter()
+            .map(|r| &yaml[r])
+            .collect();
+        assert_eq!(yaml_bad, vec!["sentense"]);
+
+        let json = r#"{"xzykey": "Another speling error"}"#;
+        let json_bad: Vec<&str> = checker
+            .check_text_for_file(json, Some("data.json"))
+            .into_iter()
+            .map(|r| &json[r])
+            .collect();
+        assert_eq!(json_bad, vec!["speling"]);
+
+        let xml = "<xzytag attr=\"xzyattr\">Hello speling world</xzytag>";
+        let xml_bad: Vec<&str> = checker
+            .check_text_for_file(xml, Some("note.xml"))
+            .into_iter()
+            .map(|r| &xml[r])
+            .collect();
+        assert_eq!(xml_bad, vec!["speling"]);
+
+        let md = "Check `xzyinline` and @budget.xlsx::Sheet.col[xzycol] and =VLOOKUP(A1,B2:C9,2,FALSE) plus speling.\n```rust\nlet xzycode = 1;\n```\n";
+        let md_bad: Vec<&str> = checker
+            .check_text_for_file(md, Some("notes.md"))
+            .into_iter()
+            .map(|r| &md[r])
+            .collect();
+        assert_eq!(md_bad, vec!["speling"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

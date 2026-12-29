@@ -456,6 +456,7 @@ impl JinraiApp {
         if let Some(win) = window {
             self.load_provider_into_editor(&edit_id, win, cx);
         }
+        self.refresh_semantic_index_stats(cx);
         let disc_kind = match tab {
             ProvidersModalTab::Llm => DiscoveryTargetKind::Llm,
             ProvidersModalTab::ComfyUi => DiscoveryTargetKind::ComfyUi,

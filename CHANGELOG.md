@@ -6,6 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.1.262] — 2026-12-28
+
+### Highlights
+- **Smart Writing Foundation & Triage (100% Local, 0 Tokens):** Scoped Global / Project (`.jinrai/dictionary.txt`) / Session dictionaries, auto-harvested Story-Bible & Workspace project terms (`characters.md`, `glossary.md`, headings → *"Did you mean `Kaelith` from `characters.md`?"*), format-aware smart-skip across YAML/JSON/TOML/XML/Markdown/Excel formulas, live `style-guide.md` enforcement (banned words + Third-Person POV drift outside dialogue), acronym first-use & clarity/plain-English checkers, focused keyboard **Triage Walk Bar** (`F8`), and instant **Pre-Flight Proofread Checklist** (`/preflight`).
+- **Opt-In Search by Meaning (Shared Local & Cloud Semantic Embeddings):** Power both **Tip-of-the-Tongue Meaning Search** inside `Alt+L` Lexicon (Tier 3) and **Workspace Concept Search** inside `Ctrl+Shift+F` Global Search using one shared, manual-only, privacy-gated engine (local Ollama `/api/embed` with 1-click model pull, OpenAI-Compatible `/v1/embeddings`, or Google Gemini `:batchEmbedContents` / `:embedContent`).
+
+### Added
+- **Shared Opt-In Semantic Search (Lexicon Tier 3 + Workspace Concept Search):**
+  - Configure in **Providers (`Alt+A`) → Semantic Search (Opt-In)** (strictly OFF by default; respects **Global Online** for cloud providers and runs 100% locally via Ollama with a 1-click **Pull \<model\>** button when an embedding model isn't downloaded yet).
+  - **Manual-Only Indexing with Clear Status Badges:** Indexes persist permanently in SQLite on disk and never run automatically—both Workspace and Lexicon show live **`Not indexed`**, **`✓ Up to date`** / **`✓ Indexed`**, **`Reindex suggested · N new/edited`**, or **`Partial · N left`** status badges so you always know when updating is helpful.
+  - **Lexicon Meaning Lookup (`Alt+L`):** Build a compact quantized meaning index in `lexicon.db` so abstract or metaphorical tip-of-the-tongue descriptions (*"bittersweet ache of missing a place you can't return to"* → *nostalgia, wistful*) blend seamlessly alongside instant offline FTS5 results with a **`Meaning`** badge.
+  - **Workspace Concept Search (`Ctrl+Shift+F`):** Caches compact chunk embeddings in SQLite (auto-invalidating changed files) and surfaces a **`Workspace (By Meaning)`** group (or via `concept:` / `meaning:` prefix) with similarity `% match` badges and 1-click jumps straight to `file::node`.
+- **Scoped Dictionaries & Auto-Harvested Project Dictionary:**
+  - Three clean dictionary scopes: **Global** (`~/.config/jinrai/dictionary.txt`), **Project** (`<workspace>/.jinrai/dictionary.txt`, automatically reloaded on workspace attach), and **Session Ignore** (clears on session switch/new session)—available in right-click spelling menus, `Ctrl+Space` Quick-Fix, and Triage Mode.
+  - Automatically harvests proper nouns, character names, places, and glossary terms from `characters.md`, `glossary.md`, `story-bible/`, `bible/`, and Markdown headings—accepting exact matches everywhere and catching near-miss **Project Typos** (e.g. `Kaelit` → *"Did you mean `Kaelith` from `characters.md`?"*).
+- **Format-Aware Smart-Skip & Structural Markdown Checks:**
+  - Spellcheck and grammar now strictly skip fenced/inline code, URLs, `@file::node` addresses, Markdown link destinations, YAML/JSON/TOML keys, XML tags, and Excel `=FORMULA` expressions while checking prose values, headings, and text cells.
+  - Flags broken internal Markdown `#heading-anchor` links (suggesting the closest real heading slug) and unclosed `**bold` spans.
+- **Live `style-guide.md` Rules, Acronym First-Use & Plain-English Clarity:**
+  - Enforces `style-guide.md` banned/avoid words and Third-Person POV drift (strictly skipping quoted dialogue).
+  - Flags undefined 2–6 letter uppercase acronyms on first use (skipping universal acronyms like `API`, `PDF`, `JSON`, `HTTP`, `URL`, `SQL`) as well as redundant re-expansions.
+  - Suggests 1-click case-matched tightenings for 32 high-precision bureaucratic phrases and nominalizations (`make a decision` → `decide`, `utilize` → `use`, `in order to` → `to`).
+- **Triage Walk Bar (`F8` / `Shift+F8` / `]s` / `[s`) & Pre-Flight Proofread Checklist (`/preflight`):**
+  - Pressing `F8` (or clicking the Grammar status pill) opens and focuses a clearly bordered **Triage Walk Bar** (`TRIAGE KEYS` badge) right above the Prompt / Zen editor so single-key triage (`1–3` apply fix, `d` Project Dict, `D` Global Dict, `i` Session Ignore, `r` Mute rule, `l` Lexicon, `a` Ask AI, `n`/`p` step) works hands-free, while `e`, `Enter`, `Esc`, or clicking the editor returns straight to normal typing.
+  - Run `/preflight` (or click the ShieldCheck button beside the grammar pill) for a 0-tk **Pre-Flight Proofread Checklist** (`typos • grammar • acronyms • clarity • echoes • style-guide • structure`) with clickable line jumps straight into the editor.
+
+### Changed
+- **Brighter Untoggled Toggle Switches (App-Wide):** Set explicit high-contrast `switch.background` and `switch.thumb.background` tokens harmonized across Dark, Light, and Omarchy themes so OFF switches stand out clearly on every panel.
+
 ## [1.0.261] — 2026-12-28
 
 ### Highlights

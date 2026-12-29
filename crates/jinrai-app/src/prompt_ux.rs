@@ -1282,9 +1282,25 @@ impl JinraiApp {
         }
 
         if let Some(word) = learned_target_word {
+            if self.workspace.dir.is_some() {
+                items.push(CompletionItem {
+                    label: format!("Add \"{word}\" to Project Dict (.jinrai/dictionary.txt)"),
+                    full_text: format!("__JINRAI_LEARN_WS__:{word}"),
+                    cursor_after: cursor,
+                    ghost_suffix: String::new(),
+                    source: SuggestionSource::Spelling,
+                });
+            }
             items.push(CompletionItem {
-                label: format!("Add \"{word}\" to personal dictionary"),
+                label: format!("Add \"{word}\" to Global Dictionary"),
                 full_text: format!("__JINRAI_LEARN__:{word}"),
+                cursor_after: cursor,
+                ghost_suffix: String::new(),
+                source: SuggestionSource::Spelling,
+            });
+            items.push(CompletionItem {
+                label: format!("Ignore \"{word}\" for this Session"),
+                full_text: format!("__JINRAI_IGNORE_SESSION__:{word}"),
                 cursor_after: cursor,
                 ghost_suffix: String::new(),
                 source: SuggestionSource::Spelling,
@@ -1333,8 +1349,20 @@ impl JinraiApp {
             self.prompt.predictive_popup_open = false;
             self.prompt.predictive_items.clear();
             self.prompt.predictive_selected_idx = 0;
+            if let Some(word) = item.full_text.strip_prefix("__JINRAI_LEARN_WS__:") {
+                self.learn_workspace_word_string(word, cx);
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                cx.notify();
+                return;
+            }
             if let Some(word) = item.full_text.strip_prefix("__JINRAI_LEARN__:") {
                 self.learn_word_string(word, cx);
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            if let Some(word) = item.full_text.strip_prefix("__JINRAI_IGNORE_SESSION__:") {
+                self.ignore_session_word_string(word, cx);
                 self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                 cx.notify();
                 return;
@@ -1600,7 +1628,8 @@ impl JinraiApp {
             if self.prompt.spell_enabled
                 && let Ok(checker) = self.prompt.spell_checker.lock()
             {
-                for range in checker.check_text(&text) {
+                let file_ctx = self.workspace.editing_file.as_deref();
+                for range in checker.check_text_for_file(&text, file_ctx) {
                     if range.start < range.end && range.end <= text.len() {
                         if actively_typing_word && cursor >= range.start && cursor <= range.end {
                             continue;
@@ -1623,7 +1652,12 @@ impl JinraiApp {
             .prompt
             .spell_checker
             .lock()
-            .map(|c| c.personal_word_count())
+            .map(|c| {
+                c.personal_word_count()
+                    + c.workspace_word_count()
+                    + c.session_ignored_count()
+                    + c.project_term_count()
+            })
             .unwrap_or(self.prompt.last_personal_word_count);
         let theme_changed = self.prompt.last_underline_dark_mode != self.layout.dark_mode;
         self.prompt.last_underline_text = text;
@@ -1957,16 +1991,36 @@ impl JinraiApp {
     }
 
     pub(crate) fn check_text_grammar_snapshot(&self, text: &str) -> Vec<GrammarIssue> {
-        let (personal, spell_hints) = self
+        self.check_text_grammar_snapshot_for_file(text, self.workspace.active_doc.as_deref())
+    }
+
+    pub(crate) fn check_text_grammar_snapshot_for_file(
+        &self,
+        text: &str,
+        file_path: Option<&str>,
+    ) -> Vec<GrammarIssue> {
+        let (personal, spell_ranges, spell_hints, project_typo_map) = self
             .prompt
             .spell_checker
             .lock()
-            .map(|c| (c.personal_words(), c.spell_hints(text, 32)))
+            .map(|c| {
+                let ranges = c.check_text_for_file(text, file_path);
+                let mut pt_map: HashMap<String, ProjectTerm> = HashMap::new();
+                for r in &ranges {
+                    if let Some(w) = text.get(r.clone())
+                        && !pt_map.contains_key(w)
+                        && let Some(pt) = c.find_project_typo_match(w)
+                    {
+                        pt_map.insert(w.to_string(), pt);
+                    }
+                }
+                (c.personal_words(), ranges, c.spell_hints(text, 32), pt_map)
+            })
             .unwrap_or_default();
         if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
             checker.set_dialect(self.prompt.grammar_dialect);
             checker.sync_personal_words(personal);
-            checker.check_text_with_editorial(
+            checker.check_text_with_editorial_full(
                 text,
                 self.prompt.grammar_mode,
                 &self.prompt.grammar_ignored_rules,
@@ -1974,7 +2028,11 @@ impl JinraiApp {
                 None,
                 &spell_hints,
                 self.prompt.workspace_style_baseline.as_ref(),
+                self.prompt.style_guide_rules.as_ref(),
+                file_path,
+                &spell_ranges,
                 |w| self.lookup_lexicon_echo_synonyms(w),
+                |w| project_typo_map.get(w).cloned(),
             )
         } else {
             Vec::new()
@@ -1990,17 +2048,30 @@ impl JinraiApp {
             let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        let (personal, spell_hints) = self
+        let file_ctx = self.workspace.editing_file.as_deref();
+        let (personal, spell_ranges, spell_hints, project_typo_map) = self
             .prompt
             .spell_checker
             .lock()
-            .map(|c| (c.personal_words(), c.spell_hints(&text, 32)))
+            .map(|c| {
+                let ranges = c.check_text_for_file(&text, file_ctx);
+                let mut pt_map: HashMap<String, ProjectTerm> = HashMap::new();
+                for r in &ranges {
+                    if let Some(w) = text.get(r.clone())
+                        && !pt_map.contains_key(w)
+                        && let Some(pt) = c.find_project_typo_match(w)
+                    {
+                        pt_map.insert(w.to_string(), pt);
+                    }
+                }
+                (c.personal_words(), ranges, c.spell_hints(&text, 32), pt_map)
+            })
             .unwrap_or_default();
         let active_cur = if quiet_cursor { Some(cursor) } else { None };
         let issues = if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
             checker.set_dialect(self.prompt.grammar_dialect);
             checker.sync_personal_words(personal);
-            checker.check_text_with_editorial(
+            checker.check_text_with_editorial_full(
                 &text,
                 self.prompt.grammar_mode,
                 &self.prompt.grammar_ignored_rules,
@@ -2008,7 +2079,11 @@ impl JinraiApp {
                 active_cur,
                 &spell_hints,
                 self.prompt.workspace_style_baseline.as_ref(),
+                self.prompt.style_guide_rules.as_ref(),
+                file_ctx,
+                &spell_ranges,
                 |w| self.lookup_lexicon_echo_synonyms(w),
+                |w| project_typo_map.get(w).cloned(),
             )
         } else {
             Vec::new()
@@ -2166,14 +2241,63 @@ impl JinraiApp {
         if self.prompt.grammar_enabled {
             self.run_grammar_check_now(false, cx);
         }
-        self.status_text = SharedString::from(format!("Added “{clean}” to personal dictionary"));
+        self.status_text = SharedString::from(format!("Added “{clean}” to Global dictionary"));
+        cx.notify();
+    }
+
+    pub(crate) fn learn_workspace_word_string(&mut self, word: &str, cx: &mut Context<Self>) {
+        let clean = word.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let saved_to_ws = if let Ok(mut checker) = self.prompt.spell_checker.lock() {
+            if self.workspace.dir.is_some() {
+                let _ = checker.learn_workspace(clean);
+                true
+            } else {
+                let _ = checker.learn(clean);
+                false
+            }
+        } else {
+            false
+        };
+        self.prompt.last_underline_text.clear();
+        self.sync_editor_underlines(cx);
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from(if saved_to_ws {
+            format!("Added “{clean}” to Project dictionary (.jinrai/dictionary.txt)")
+        } else {
+            format!("No Workspace attached — added “{clean}” to Global dictionary")
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn ignore_session_word_string(&mut self, word: &str, cx: &mut Context<Self>) {
+        let clean = word.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if let Ok(mut checker) = self.prompt.spell_checker.lock() {
+            checker.ignore_for_session(clean);
+        }
+        self.prompt.last_underline_text.clear();
+        self.sync_editor_underlines(cx);
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from(format!("Ignored “{clean}” for this session"));
         cx.notify();
     }
 
     pub(crate) fn learn_word_at_cursor(&mut self, cx: &mut Context<Self>) {
         let (text, cursor) = {
             let ed = self.prompt.input.read(cx);
-            (ed.value().to_string(), ed.cursor())
+            (
+                ed.value().to_string(),
+                ed.context_menu_offset().unwrap_or_else(|| ed.cursor()),
+            )
         };
         let (_, _, raw_tok) = token_at_cursor(&text, cursor);
         let core = raw_tok.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
@@ -2185,33 +2309,109 @@ impl JinraiApp {
         self.learn_word_string(core, cx);
     }
 
+    pub(crate) fn learn_word_project_at_cursor(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let ed = self.prompt.input.read(cx);
+            (
+                ed.value().to_string(),
+                ed.context_menu_offset().unwrap_or_else(|| ed.cursor()),
+            )
+        };
+        let (_, _, raw_tok) = token_at_cursor(&text, cursor);
+        let core = raw_tok.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if core.chars().count() < 2 {
+            self.status_text =
+                SharedString::from("Place cursor on a word to add it to Project dictionary");
+            cx.notify();
+            return;
+        }
+        self.learn_workspace_word_string(core, cx);
+    }
+
+    pub(crate) fn ignore_word_session_at_cursor(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let ed = self.prompt.input.read(cx);
+            (
+                ed.value().to_string(),
+                ed.context_menu_offset().unwrap_or_else(|| ed.cursor()),
+            )
+        };
+        let (_, _, raw_tok) = token_at_cursor(&text, cursor);
+        let core = raw_tok.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if core.chars().count() < 2 {
+            self.status_text =
+                SharedString::from("Place cursor on a word to ignore it for this session");
+            cx.notify();
+            return;
+        }
+        self.ignore_session_word_string(core, cx);
+    }
+
     pub(crate) fn collect_writing_issues(&self, text: &str) -> Vec<WritingIssue> {
         let mut out: Vec<WritingIssue> = Vec::new();
+        if self.prompt.grammar_enabled {
+            for issue in &self.prompt.grammar_issues {
+                let word = text
+                    .get(issue.byte_range.clone())
+                    .unwrap_or("")
+                    .to_string();
+                let suggestions: Vec<String> = issue
+                    .suggestions
+                    .iter()
+                    .take(3)
+                    .map(|s| s.replacement.clone())
+                    .collect();
+                let top_suggestion = issue.suggestions.first().map(|s| s.label.clone());
+                let is_project_typo = issue.rule_name == RULE_PROJECT_TYPO;
+                out.push(WritingIssue {
+                    byte_range: issue.byte_range.clone(),
+                    message: issue.message.clone(),
+                    rule_name: issue.rule_name.clone(),
+                    word,
+                    suggestions,
+                    top_suggestion,
+                    is_spelling: is_project_typo,
+                    is_project_typo,
+                });
+            }
+        }
         if self.prompt.spell_enabled
             && let Ok(checker) = self.prompt.spell_checker.lock()
             && checker.has_dictionary()
         {
-            for range in checker.check_text(text) {
-                if let Some(word) = text.get(range.clone()) {
-                    let top = checker.suggest(word, 1).into_iter().next();
-                    out.push(WritingIssue {
-                        byte_range: range,
-                        message: format!("Spelling: “{word}”"),
-                        top_suggestion: top,
-                    });
-                }
-            }
-        }
-        if self.prompt.grammar_enabled {
-            for issue in &self.prompt.grammar_issues {
+            let file_ctx = self.workspace.editing_file.as_deref();
+            for range in checker.check_text_for_file(text, file_ctx) {
                 let duplicate = out
                     .iter()
-                    .any(|w| w.byte_range.start == issue.byte_range.start && w.byte_range.end == issue.byte_range.end);
-                if !duplicate {
+                    .any(|w| w.byte_range.start == range.start && w.byte_range.end == range.end);
+                if duplicate {
+                    continue;
+                }
+                if let Some(word) = text.get(range.clone()) {
+                    let suggestions = checker.suggest(word, 3);
+                    let top = suggestions.first().cloned();
+                    let project_match = checker.find_project_typo_match(word);
+                    let message = if let Some(ref pm) = project_match {
+                        format!(
+                            "Did you mean “{}” from `{}`?",
+                            pm.display, pm.source_rel
+                        )
+                    } else {
+                        format!("Spelling: “{word}”")
+                    };
                     out.push(WritingIssue {
-                        byte_range: issue.byte_range.clone(),
-                        message: issue.message.clone(),
-                        top_suggestion: issue.suggestions.first().map(|s| s.label.clone()),
+                        byte_range: range,
+                        message,
+                        rule_name: if project_match.is_some() {
+                            RULE_PROJECT_TYPO.to_string()
+                        } else {
+                            "Spelling".to_string()
+                        },
+                        word: word.to_string(),
+                        suggestions,
+                        top_suggestion: top,
+                        is_spelling: true,
+                        is_project_typo: project_match.is_some(),
                     });
                 }
             }
@@ -2220,15 +2420,26 @@ impl JinraiApp {
         out
     }
 
+    pub(crate) fn current_triage_issue(&self, cx: &App) -> Option<(usize, usize, WritingIssue)> {
+        let text = self.prompt.input.read(cx).value().to_string();
+        let issues = self.collect_writing_issues(&text);
+        if issues.is_empty() {
+            return None;
+        }
+        let idx = self.prompt.triage_idx.min(issues.len() - 1);
+        Some((idx, issues.len(), issues[idx].clone()))
+    }
+
     /// Jumps to the next (`forward == true`) or previous (`forward == false`) spelling or grammar
-    /// issue relative to the editor caret, wrapping smoothly across the draft.
+    /// issue relative to the editor caret, wrapping smoothly across the draft and opening the
+    /// compact Triage Walk Bar.
     pub(crate) fn jump_to_writing_issue(
         &mut self,
         forward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompt.grammar_enabled && self.prompt.grammar_issues.is_empty() {
+        if self.prompt.grammar_enabled {
             self.run_grammar_check_now(false, cx);
         }
         let (text, sel_range) = {
@@ -2237,15 +2448,24 @@ impl JinraiApp {
         };
         let issues = self.collect_writing_issues(&text);
         if issues.is_empty() {
+            self.prompt.triage_open = false;
+            self.prompt.triage_idx = 0;
             self.status_text = SharedString::from("Writing check — clean");
             cx.notify();
             return;
         }
         let chosen_idx = if forward {
-            issues
-                .iter()
-                .position(|i| i.byte_range.start > sel_range.start)
-                .unwrap_or(0)
+            if sel_range.is_empty() {
+                issues
+                    .iter()
+                    .position(|i| i.byte_range.start >= sel_range.start)
+                    .unwrap_or(0)
+            } else {
+                issues
+                    .iter()
+                    .position(|i| i.byte_range.start > sel_range.start)
+                    .unwrap_or(0)
+            }
         } else {
             issues
                 .iter()
@@ -2253,12 +2473,23 @@ impl JinraiApp {
                 .unwrap_or(issues.len() - 1)
         };
         let issue = issues[chosen_idx].clone();
-        self.jump_to_prompt_byte_range(issue.byte_range.start, issue.byte_range.end, window, cx);
+        self.prompt.triage_open = true;
+        self.prompt.triage_focused = true;
+        self.prompt.triage_idx = chosen_idx;
+        // Highlight the span in the editor AND focus the Triage Walk Bar (Option A) so
+        // 1-3 / d / D / i / r / l / a / n / p work hands-free right after F8; `e` or `Esc` returns to typing.
+        self.prompt.input.update(cx, |ed, cx| {
+            let cur_txt = ed.value().to_string();
+            let s = clamp_char_boundary(&cur_txt, issue.byte_range.start);
+            let e = clamp_char_boundary(&cur_txt, issue.byte_range.end).max(s);
+            ed.set_selections(vec![(s..e, false)], cx);
+        });
+        window.focus(&self.prompt.triage_focus, cx);
         let hint = issue
             .top_suggestion
             .as_deref()
-            .map(|s| format!(" → {s} (Ctrl+Space)"))
-            .unwrap_or_else(|| " (Ctrl+Space)".to_string());
+            .map(|s| format!(" → {s} (1 fix · d proj · i ignore · e edit · Esc)"))
+            .unwrap_or_else(|| " (d proj · i ignore · r mute · e edit · Esc)".to_string());
         self.status_text = SharedString::from(format!(
             "[{}/{}] {}{hint}",
             chosen_idx + 1,
@@ -2268,37 +2499,392 @@ impl JinraiApp {
         cx.notify();
     }
 
-    pub(crate) fn jump_to_next_grammar_issue(
+    fn sync_triage_after_mutation(
         &mut self,
+        keep_triage_focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompt.grammar_issues.is_empty() {
-            self.run_grammar_check_now(false, cx);
-        }
-        if self.prompt.grammar_issues.is_empty() {
-            self.status_text = SharedString::from(format!(
-                "Grammar ({}) — clean",
-                self.prompt.grammar_mode.label()
-            ));
+        let text = self.prompt.input.read(cx).value().to_string();
+        let issues = self.collect_writing_issues(&text);
+        if issues.is_empty() {
+            self.prompt.triage_open = false;
+            self.prompt.triage_idx = 0;
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from("Triage complete — clean!");
             cx.notify();
             return;
         }
-        let idx = self.prompt.grammar_nav_idx % self.prompt.grammar_issues.len();
-        self.prompt.grammar_nav_idx = (idx + 1) % self.prompt.grammar_issues.len();
-        let issue = self.prompt.grammar_issues[idx].clone();
+        let next_idx = self.prompt.triage_idx.min(issues.len() - 1);
+        self.prompt.triage_idx = next_idx;
+        let next_issue = issues[next_idx].clone();
+        self.jump_to_prompt_byte_range(
+            next_issue.byte_range.start,
+            next_issue.byte_range.end,
+            window,
+            cx,
+        );
+        if keep_triage_focus {
+            window.focus(&self.prompt.triage_focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn triage_step(
+        &mut self,
+        forward: bool,
+        keep_triage_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.prompt.input.read(cx).value().to_string();
+        let issues = self.collect_writing_issues(&text);
+        if issues.is_empty() {
+            self.prompt.triage_open = false;
+            self.prompt.triage_idx = 0;
+            self.status_text = SharedString::from("Writing check — clean");
+            cx.notify();
+            return;
+        }
+        let len = issues.len();
+        let cur = self.prompt.triage_idx.min(len - 1);
+        let next = if forward {
+            (cur + 1) % len
+        } else {
+            (cur + len - 1) % len
+        };
+        self.prompt.triage_idx = next;
+        let issue = issues[next].clone();
         self.jump_to_prompt_byte_range(issue.byte_range.start, issue.byte_range.end, window, cx);
-        let hint = issue
-            .suggestions
-            .first()
-            .map(|s| format!(" • {} (right-click / Ctrl+Space)", s.label))
+        if keep_triage_focus {
+            window.focus(&self.prompt.triage_focus, cx);
+        }
+        self.status_text = SharedString::from(format!("[{}/{}] {}", next + 1, len, issue.message));
+        cx.notify();
+    }
+
+    pub(crate) fn triage_apply_suggestion(
+        &mut self,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keep_focus = self.prompt.triage_focus.is_focused(window);
+        let Some((_, _, issue)) = self.current_triage_issue(cx) else {
+            return;
+        };
+        let Some(replacement) = issue.suggestions.get(slot).cloned() else {
+            return;
+        };
+        self.apply_grammar_replacement_range(
+            issue.byte_range.start,
+            issue.byte_range.end,
+            &replacement,
+            window,
+            cx,
+        );
+        self.sync_triage_after_mutation(keep_focus, window, cx);
+    }
+
+    pub(crate) fn triage_learn_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep_focus = self.prompt.triage_focus.is_focused(window);
+        let Some((_, _, issue)) = self.current_triage_issue(cx) else {
+            return;
+        };
+        let clean = issue
+            .word
+            .trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if clean.is_empty() {
+            return;
+        }
+        self.learn_workspace_word_string(clean, cx);
+        self.sync_triage_after_mutation(keep_focus, window, cx);
+    }
+
+    pub(crate) fn triage_learn_global(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep_focus = self.prompt.triage_focus.is_focused(window);
+        let Some((_, _, issue)) = self.current_triage_issue(cx) else {
+            return;
+        };
+        let clean = issue
+            .word
+            .trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if clean.is_empty() {
+            return;
+        }
+        self.learn_word_string(clean, cx);
+        self.sync_triage_after_mutation(keep_focus, window, cx);
+    }
+
+    pub(crate) fn triage_ignore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep_focus = self.prompt.triage_focus.is_focused(window);
+        let Some((_, _, issue)) = self.current_triage_issue(cx) else {
+            return;
+        };
+        let clean = issue
+            .word
+            .trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if clean.is_empty() {
+            return;
+        }
+        self.ignore_session_word_string(clean, cx);
+        self.sync_triage_after_mutation(keep_focus, window, cx);
+    }
+
+    pub(crate) fn triage_mute_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep_focus = self.prompt.triage_focus.is_focused(window);
+        let Some((_, _, issue)) = self.current_triage_issue(cx) else {
+            return;
+        };
+        if issue.rule_name == "Spelling" {
+            return;
+        }
+        let rule = issue.rule_name.clone();
+        self.ignore_grammar_rule(&rule, cx);
+        self.sync_triage_after_mutation(keep_focus, window, cx);
+    }
+
+    pub(crate) fn triage_open_lexicon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, _, issue)) = self.current_triage_issue(cx) else {
+            return;
+        };
+        self.jump_to_prompt_byte_range(issue.byte_range.start, issue.byte_range.end, window, cx);
+        self.open_lexicon_at_cursor(window, cx);
+    }
+
+    pub(crate) fn triage_ask_ai_sentence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, _, issue)) = self.current_triage_issue(cx) else {
+            return;
+        };
+        let text = self.prompt.input.read(cx).value().to_string();
+        let sentence = extract_sentence_at_cursor(&text, issue.byte_range.start);
+        let prompt_prefill = if sentence.trim().is_empty() {
+            format!("Help revise this phrasing ({})", issue.message)
+        } else {
+            format!(
+                "Suggest 2 crisp rewrites preserving my voice for this sentence ({}):\n\n{}",
+                issue.message,
+                sentence.trim()
+            )
+        };
+        self.ai_drawer.open = true;
+        self.ai_drawer.input.update(cx, |inp, cx| {
+            inp.set_value(prompt_prefill, window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_triage_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt.triage_open = false;
+        self.prompt.triage_focused = false;
+        self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn handle_triage_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ks = &ev.keystroke;
+        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" | "e" | "enter" => {
+                // Return directly to the Prompt editor with the current issue span selected!
+                self.close_triage_bar(window, cx);
+                true
+            }
+            "1" => {
+                self.triage_apply_suggestion(0, window, cx);
+                true
+            }
+            "2" => {
+                self.triage_apply_suggestion(1, window, cx);
+                true
+            }
+            "3" => {
+                self.triage_apply_suggestion(2, window, cx);
+                true
+            }
+            "d" if ks.modifiers.shift => {
+                self.triage_learn_global(window, cx);
+                true
+            }
+            "d" => {
+                self.triage_learn_workspace(window, cx);
+                true
+            }
+            "i" => {
+                self.triage_ignore_session(window, cx);
+                true
+            }
+            "r" => {
+                self.triage_mute_rule(window, cx);
+                true
+            }
+            "l" => {
+                self.triage_open_lexicon(window, cx);
+                true
+            }
+            "a" => {
+                self.triage_ask_ai_sentence(window, cx);
+                true
+            }
+            "n" | "right" | "down" => {
+                self.triage_step(true, true, window, cx);
+                true
+            }
+            "p" | "left" | "up" => {
+                self.triage_step(false, true, window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn run_preflight_check(
+        &mut self,
+        post_to_results: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PreflightReport {
+        let prompt_val = self.prompt.input.read(cx).value().to_string();
+        let use_prompt = self.workspace.editing_file.is_some()
+            || self.layout.zen_mode
+            || (!prompt_val.trim().is_empty() && !prompt_val.trim_start().starts_with('/'));
+
+        let (label, target_text, file_path, is_prompt_target) = if use_prompt {
+            let lbl = self
+                .workspace
+                .editing_file
+                .clone()
+                .unwrap_or_else(|| "Draft".to_string());
+            let fp = self.workspace.editing_file.clone();
+            (lbl, prompt_val, fp, true)
+        } else if let (Some(root), Some(rel)) = (
+            self.workspace.dir.as_ref(),
+            self.workspace.active_doc.as_deref(),
+        ) {
+            let content = read_workspace_file(root, rel)
+                .map(|(_, c)| c)
+                .unwrap_or_else(|_| self.doc.content.to_string());
+            (rel.to_string(), content, Some(rel.to_string()), false)
+        } else {
+            ("Document Preview".to_string(), self.doc.content.to_string(), None, false)
+        };
+
+        let (spell_ranges, spell_suggestions): (
+            Vec<std::ops::Range<usize>>,
+            Vec<(std::ops::Range<usize>, Option<String>)>,
+        ) = self
+            .prompt
+            .spell_checker
+            .lock()
+            .map(|c| {
+                let ranges = c.check_text_for_file(&target_text, file_path.as_deref());
+                let suggs = ranges
+                    .iter()
+                    .map(|r| {
+                        let top = target_text
+                            .get(r.clone())
+                            .and_then(|w| c.suggest(w, 1).into_iter().next());
+                        (r.clone(), top)
+                    })
+                    .collect();
+                (ranges, suggs)
+            })
             .unwrap_or_default();
+
+        let grammar_issues =
+            self.check_text_grammar_snapshot_for_file(&target_text, file_path.as_deref());
+        let report = build_preflight_report(
+            &label,
+            &target_text,
+            &spell_ranges,
+            &spell_suggestions,
+            &grammar_issues,
+        );
+
+        self.prompt.preflight_report = Some(report.clone());
+        self.prompt.preflight_open = true;
+        self.prompt.preflight_target_is_prompt = is_prompt_target;
+
+        if post_to_results && !self.layout.zen_mode {
+            let sid = self.active_session_id.clone();
+            if let Ok(u) = self.store.append_turn(&sid, "user", "/preflight", "", "") {
+                self.turns.push(u);
+            }
+            let md = report.format_markdown();
+            if let Ok(a) = self
+                .store
+                .append_turn(&sid, "assistant", &md, "", "Pre-Flight")
+            {
+                self.turns.push(a);
+            }
+            self.sync_results_views(Some(window), cx);
+            if self.results.autoscroll {
+                self.results.scroll.scroll_to_bottom();
+            }
+        }
+
         self.status_text = SharedString::from(format!(
-            "[{}/{}] {}{hint}",
-            idx + 1,
-            self.prompt.grammar_issues.len(),
-            issue.message
+            "Pre-Flight ({label}): {}",
+            report.counts.summary_strip()
         ));
+        cx.notify();
+        report
+    }
+
+    pub(crate) fn jump_to_preflight_item(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self
+            .prompt
+            .preflight_report
+            .as_ref()
+            .and_then(|r| r.items.get(idx))
+            .cloned()
+        else {
+            return;
+        };
+        if self.prompt.preflight_target_is_prompt {
+            if self.prompt.grammar_enabled {
+                self.run_grammar_check_now(false, cx);
+            }
+            self.jump_to_prompt_byte_range(item.byte_range.start, item.byte_range.end, window, cx);
+            let text = self.prompt.input.read(cx).value().to_string();
+            let issues = self.collect_writing_issues(&text);
+            if let Some(pos) = issues
+                .iter()
+                .position(|w| w.byte_range.start == item.byte_range.start)
+            {
+                self.prompt.triage_open = true;
+                self.prompt.triage_idx = pos;
+            }
+            self.status_text = SharedString::from(format!(
+                "Pre-Flight L{}: {}",
+                item.line, item.message
+            ));
+        } else if let Some(rel) = self.workspace.active_doc.clone() {
+            // Open active workspace document in Prompt editor and jump straight to the issue!
+            self.start_edit_ws_file_in_prompt(Some(rel.clone()), window, cx);
+            if self.prompt.grammar_enabled {
+                self.run_grammar_check_now(false, cx);
+            }
+            self.jump_to_prompt_byte_range(item.byte_range.start, item.byte_range.end, window, cx);
+            self.prompt.preflight_target_is_prompt = true;
+            self.status_text = SharedString::from(format!(
+                "Editing `{rel}` at L{}: {}",
+                item.line, item.message
+            ));
+        }
         cx.notify();
     }
 
@@ -5501,6 +6087,8 @@ impl JinraiApp {
                 self.lexicon.reverse_hits.len(),
                 if self.lexicon.reverse_hits.len() == 1 { "" } else { "es" }
             ));
+            let base_fts = self.lexicon.reverse_hits.clone();
+            self.trigger_lexicon_semantic_reverse(clean_desc, base_fts, cx);
             cx.notify();
             return;
         }
@@ -7506,8 +8094,12 @@ impl JinraiApp {
         }
 
         let resolved = self.resolve_ai_drawer_target(cx);
-        let is_editorial_slash = parse_slash_command(&raw)
-            .is_some_and(|(cmd, _)| matches!(cmd.cmd, "/proofread" | "/grammar" | "/radar" | "/write"));
+        let is_editorial_slash = parse_slash_command(&raw).is_some_and(|(cmd, _)| {
+            matches!(
+                cmd.cmd,
+                "/proofread" | "/grammar" | "/preflight" | "/radar" | "/write"
+            )
+        });
         let is_prompt_edit_sidechannel = is_editorial_slash
             || (!resolved.text.trim().is_empty()
                 && is_prompt_rewrite_intent(&raw, resolved.target));
@@ -7784,6 +8376,11 @@ impl JinraiApp {
                     if proofread_focus.is_none() {
                         return;
                     }
+                }
+                "/preflight" => {
+                    let report = self.run_preflight_check(false, window, cx);
+                    self.set_ai_drawer_reply(report.format_markdown(), cx);
+                    return;
                 }
                 "/proofread" => {
                     proofread_focus = Some(arg.clone());

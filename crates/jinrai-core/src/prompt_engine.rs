@@ -200,6 +200,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/preflight",
+        category: "Writing",
+        description: "Instant 0-tk Pre-Flight Proofread Checklist (typos, grammar, acronyms, echoes, style-guide)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/compact",
         category: "App",
         description: "Compact older context messages now (Ctrl+Shift+K)",
@@ -1314,7 +1320,8 @@ mod tests {
     fn slash_command_filter_and_parse() {
         let all = filter_slash_commands("/");
         assert_eq!(all.len(), SLASH_COMMANDS.len());
-        assert_eq!(SLASH_COMMANDS.len(), 34);
+        assert_eq!(SLASH_COMMANDS.len(), 35);
+        assert!(all.iter().any(|s| s.cmd == "/preflight"));
         assert!(all.iter().all(|s| !s.category.is_empty()));
 
         let co = filter_slash_commands("/co");

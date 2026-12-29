@@ -3620,4 +3620,551 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase_1_1a_scoped_dict_project_typos_triage_bar_and_preflight_real_input(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_p11a_ui_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // Seed workspace with Story-Bible characters & live style-guide.md
+    std::fs::write(
+        ws_dir.join("characters.md"),
+        "# Cast\n\n- **Kaelith**: Airship navigator\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("style-guide.md"),
+        "# Style Guide\n\nPOV: Third-person\n\n## Avoid\n- suddenly\n",
+    )
+    .unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    store
+        .create_session("Phase11A", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            let ws_str = ws_dir.to_string_lossy().to_string();
+            app.workspace
+                .dir_input
+                .update(cx, |st, cx| st.set_value(ws_str, window, cx));
+            app.attach_workspace_from_input(window, cx);
+            app.prompt.spell_enabled = true;
+            app.prompt.grammar_enabled = true;
+            app.prompt.grammar_mode = GrammarMode::Standard;
+        });
+        window.render_frame(cx);
+
+        // Verify Kaelith is auto-harvested and style-guide.md rules loaded
+        {
+            let app = app_entity.read(cx);
+            assert!(
+                app.prompt.style_guide_rules.is_some(),
+                "style-guide.md must be parsed on workspace attach"
+            );
+            let sc = app.prompt.spell_checker.lock().unwrap();
+            assert!(
+                sc.is_word_correct("Kaelith"),
+                "Kaelith from characters.md must be accepted"
+            );
+        }
+
+        // Seed a prompt with: Project Typo (Kaelit), Clarity bloat (utilize), Style-Guide (suddenly),
+        // Undefined acronym (ZQX), and a fresh invented word (zorblax)
+        let draft = "Kaelit will suddenly utilize ZQX near zorblax.";
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(draft.to_string(), 0, true, window, cx);
+            app.run_grammar_check_now(false, cx);
+        });
+        window.render_frame(cx);
+
+        let prompt_x_before = window.find("jinrai-prompt-wrap").bounds().origin.x;
+
+        // 1. Real F8 keypress opens & FOCUSES compact Triage Walk Bar (Option A) on "Kaelit" -> "Kaelith"
+        window.press("f8", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.triage_open);
+        assert!(
+            app_entity.read(cx).prompt.triage_focused,
+            "Option A: F8 must focus Triage Walk Bar immediately so single-key triage works hands-free"
+        );
+        assert!(window.find("jinrai-triage-bar").visible());
+        assert!(window.find("jinrai-triage-focus-pill").visible());
+        assert_eq!(
+            window.find("jinrai-prompt-wrap").bounds().origin.x,
+            prompt_x_before,
+            "Opening Triage Walk Bar must cause 0px horizontal CLS on Prompt editor"
+        );
+        let sel = app_entity.read(cx).prompt.input.read(cx).selected_range();
+        assert_eq!(&draft[sel.start..sel.end], "Kaelit");
+
+        // Hands-free single-key `1` (no mouse click!) applies Project Typo fix & stays in Triage Mode!
+        window.press("1", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .value()
+                .starts_with("Kaelith "),
+            "Pressing '1' in focused Triage Mode must replace 'Kaelit' with 'Kaelith'"
+        );
+        assert!(
+            app_entity.read(cx).prompt.triage_focused,
+            "Triage Mode must remain focused after applying fix while more issues exist"
+        );
+
+        // 2. Step hands-free via real `n` key until we land on "zorblax" (Spelling), then press real `d` to save to .jinrai/dictionary.txt
+        let mut found_zorblax = false;
+        for _ in 0..8 {
+            if let Some((_, _, cur)) = app_entity.read(cx).current_triage_issue(cx)
+                && cur.word.eq_ignore_ascii_case("zorblax")
+            {
+                found_zorblax = true;
+                break;
+            }
+            window.press("n", cx);
+            window.render_frame(cx);
+        }
+        assert!(found_zorblax, "expected to reach spelling issue 'zorblax' via 'n' key in Triage Mode");
+
+        window.press("d", cx);
+        window.render_frame(cx);
+
+        let ws_dict_path = ws_dir.join(".jinrai").join("dictionary.txt");
+        assert!(
+            ws_dict_path.exists(),
+            "Pressing 'd' in focused Triage Mode must persist .jinrai/dictionary.txt"
+        );
+        assert!(
+            std::fs::read_to_string(&ws_dict_path)
+                .unwrap()
+                .contains("zorblax"),
+            "Expected 'zorblax' in workspace .jinrai/dictionary.txt"
+        );
+
+        // Pressing `e` exits Triage Mode cleanly and returns focus to Prompt editor so typing is NEVER stolen!
+        window.press("e", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.triage_open);
+        assert!(!app_entity.read(cx).prompt.triage_focused);
+        assert!(window.try_find("jinrai-triage-bar").is_none());
+
+        // Negative invariant: typing `d` after exiting Triage Mode MUST type into Prompt, NOT trigger triage!
+        let before_type = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        app_entity.update(cx, |app, cx| {
+            let end = before_type.len();
+            app.set_prompt_text_at(format!("{before_type} florbish"), end + 9, true, window, cx);
+        });
+        window.render_frame(cx);
+        // Ctrl+Space on "florbish" MUST expose BOTH Project Dict and Session Ignore directly!
+        window.press("ctrl-space", cx);
+        window.render_frame(cx);
+        let pred_items = app_entity.read(cx).prompt.predictive_items.clone();
+        assert!(
+            pred_items
+                .iter()
+                .any(|it| it.full_text == "__JINRAI_LEARN_WS__:florbish"),
+            "Ctrl+Space must offer Add to Project Dict: {pred_items:?}"
+        );
+        assert!(
+            pred_items
+                .iter()
+                .any(|it| it.full_text == "__JINRAI_IGNORE_SESSION__:florbish"),
+            "Ctrl+Space must offer Ignore for Session: {pred_items:?}"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 3. Pre-Flight Proofread Checklist (`/preflight` button + clickable item jump!)
+        window.click("prompt-preflight-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.preflight_open);
+        assert!(window.find("jinrai-preflight-strip").visible());
+        let report = app_entity
+            .read(cx)
+            .prompt
+            .preflight_report
+            .clone()
+            .expect("Pre-Flight report must be populated");
+        assert!(
+            report.counts.style_guide >= 1
+                && report.counts.acronyms >= 1
+                && report.counts.clarity >= 1,
+            "Expected style-guide, acronym, and clarity counts in Pre-Flight report: {:?}",
+            report.counts
+        );
+
+        // Clicking first Pre-Flight item jumps caret directly to its span in Prompt!
+        let target_range = report.items[0].byte_range.clone();
+        window.click("preflight-item-0", cx);
+        window.render_frame(cx);
+        let jumped_sel = app_entity.read(cx).prompt.input.read(cx).selected_range();
+        assert_eq!(jumped_sel, target_range);
+
+        // Close Pre-Flight strip cleanly
+        window.click("preflight-close-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.preflight_open);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_1b_semantic_settings_lexicon_tier3_and_workspace_concept_search(
+    cx: &mut TestAppContext,
+) {
+    cx.background_executor.allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_p11b_ui_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    // Notice `notes.md` NEVER contains the literal words "pricing" or "risk"!
+    std::fs::write(
+        ws_dir.join("notes.md"),
+        "# Supplier Margins\n\nIf raw material vendors raise tariffs we face an immediate margin squeeze.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("garden.md"),
+        "# Backyard\n\nPlant basil and rosemary near the sunny cedar fence.\n",
+    )
+    .unwrap();
+
+    // Seed offline lexicon.db with "nostalgia" and "shovel"
+    let lex_path = tmp_dir.join("lexicon.db");
+    {
+        let mut lstore = LexiconStore::create_fresh(&lex_path).unwrap();
+        let wn_xml = r#"<LexicalResource>
+<Lexicon id="oewn">
+<LexicalEntry id="e1">
+  <Lemma writtenForm="nostalgia" partOfSpeech="n"/>
+  <Sense id="s1" synset="syn1"/>
+</LexicalEntry>
+<LexicalEntry id="e2">
+  <Lemma writtenForm="shovel" partOfSpeech="n"/>
+  <Sense id="s2" synset="syn2"/>
+</LexicalEntry>
+<Synset id="syn1" partOfSpeech="n">
+  <Definition>sentimental longing for a period in the past</Definition>
+</Synset>
+<Synset id="syn2" partOfSpeech="n">
+  <Definition>hand tool for lifting loose soil or snow</Definition>
+</Synset>
+</Lexicon>
+</LexicalResource>"#;
+        assert_eq!(lstore.import_oewn_reader(wn_xml.as_bytes()).unwrap(), 2);
+        lstore.create_indexes().unwrap();
+        lstore.set_meta("pack", "core").unwrap();
+    }
+
+    // Local mock Ollama `/api/embed` server returning deterministic concept vectors
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let port: u16 = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 32_768];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                let inputs: Vec<String> = serde_json::from_str::<serde_json::Value>(body_str)
+                    .ok()
+                    .and_then(|v| v.get("input").cloned())
+                    .and_then(|v| v.as_array().cloned())
+                    .map(|arr| {
+                        arr.into_iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let vecs: Vec<[f32; 3]> = inputs
+                    .iter()
+                    .map(|t| {
+                        let low = t.to_ascii_lowercase();
+                        if low.contains("margin")
+                            || low.contains("supplier")
+                            || low.contains("pricing")
+                            || low.contains("risk")
+                        {
+                            [0.96, 0.08, 0.04]
+                        } else if low.contains("nostalgia")
+                            || low.contains("longing")
+                            || low.contains("bittersweet")
+                            || low.contains("missing home")
+                        {
+                            [0.05, 0.96, 0.05]
+                        } else {
+                            [0.03, 0.04, 0.99]
+                        }
+                    })
+                    .collect();
+                let resp_body = serde_json::json!({ "embeddings": vecs }).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        p
+    });
+
+    let mock_ollama_url = format!("http://127.0.0.1:{port}");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.providers.llm[0].base_url = mock_ollama_url.clone();
+    cfg.ollama.default_url = mock_ollama_url.clone();
+    cfg.save(&cfg_path).unwrap();
+
+    let store = JinraiStore::open(&db_path).unwrap();
+    store
+        .create_session("Phase11B", &mock_ollama_url, "gemma4:26b")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.lexicon.db_path = lex_path.clone();
+            app.lexicon.store = None;
+            app.ensure_lexicon_loaded();
+            let ws_str = ws_dir.to_string_lossy().to_string();
+            app.workspace
+                .dir_input
+                .update(cx, |st, cx| st.set_value(ws_str, window, cx));
+            app.attach_workspace_from_input(window, cx);
+            let _ = app.store.sync_workspace_index(&ws_dir);
+            app.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Semantic Search card is visible inside Providers modal (default OFF -> opt-in!)
+        // Scroll the Providers modal body to reveal the Semantic Search card cleanly
+        let scroll_center = window.find("jinrai-providers-body-scroll").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                position: scroll_center,
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-600.))),
+                modifiers: gpui_kit::Modifiers::default(),
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                ..ScrollEvent::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-semantic-settings-card").visible());
+        assert!(!app_entity.read(cx).config.embeddings.enabled);
+        window.click("semantic-enable-switch", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).config.embeddings.enabled);
+        // Scroll further down to bring the expanded Workspace & Lexicon index controls into view
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                position: scroll_center,
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-600.))),
+                modifiers: gpui_kit::Modifiers::default(),
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                ..ScrollEvent::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        // Enabling Semantic Search must NEVER auto-index in the background — user triggers manually!
+        assert!(!app_entity.read(cx).semantic.ws_busy);
+        assert!(window.find("semantic-ws-status-badge").visible());
+        assert!(window.find("semantic-lex-status-badge").visible());
+        // Click both manual index buttons explicitly
+        window.click("semantic-ws-index-btn", cx);
+        window.click("semantic-lex-index-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Let async mock-HTTP indexing tasks complete cleanly
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(120));
+    cx.run_until_parked();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.refresh_semantic_index_stats(cx);
+        });
+        window.render_frame(cx);
+        let ws_stats = app_entity.read(cx).semantic.last_ws_stats;
+        let lex_stats = app_entity.read(cx).semantic.last_lex_stats;
+        assert!(ws_stats.0 >= 2, "expected >=2 workspace chunks embedded, got {ws_stats:?}");
+        assert_eq!(lex_stats.0, 2, "expected 2 lexicon headwords embedded, got {lex_stats:?}");
+
+        // Close Providers modal
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 2. Workspace Concept Search (`Ctrl+Shift+F`): query "pricing risk" has 0 literal hits
+        //    in `notes.md`, yet surfaces `notes.md` via meaning!
+        let k_gsearch = if cfg!(target_os = "macos") {
+            "cmd-shift-f"
+        } else {
+            "ctrl-shift-f"
+        };
+        window.press(k_gsearch, cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.results
+                .global_search_input
+                .update(cx, |inp, cx| inp.set_value("ws: pricing risk", window, cx));
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(120));
+    cx.run_until_parked();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("gsearch-ws-sem-hit-0").visible(),
+            "Expected Workspace (By Meaning) hit for 'pricing risk'"
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .results
+                .global_search_ws_semantic_hits[0]
+                .0
+                .rel_path,
+            "notes.md"
+        );
+        // Clicking semantic hit jumps Document panel straight to notes.md
+        window.click("gsearch-ws-sem-hit-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("notes.md")
+        );
+
+        // 3. Lexicon Tier 3 Meaning Reverse Lookup (`Alt+L`):
+        //    Query "bittersweet ache of missing home" has 0 literal FTS overlaps with "nostalgia",
+        //    yet surfaces "nostalgia" via Tier 3 semantic embeddings!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("A quiet wave of ".to_string(), 16, true, window, cx);
+        });
+        let k_lex = if cfg!(target_os = "macos") {
+            "cmd-alt-l"
+        } else {
+            "alt-l"
+        };
+        window.press(k_lex, cx);
+        window.render_frame(cx);
+        window.input("bittersweet ache of missing home", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(120));
+    cx.run_until_parked();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let hits = app_entity.read(cx).lexicon.reverse_hits.clone();
+        assert!(
+            hits.iter()
+                .any(|h| h.word == "nostalgia" && h.source == "semantic"),
+            "Expected Tier 3 semantic hit 'nostalgia', got {hits:?}"
+        );
+        // Pressing real Enter inserts 'nostalgia' straight into the Prompt!
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "A quiet wave of nostalgia"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 

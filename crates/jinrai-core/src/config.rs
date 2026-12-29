@@ -3,6 +3,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::embeddings::EmbeddingsConfig;
 use crate::ollama::DEFAULT_OLLAMA_URL;
 use crate::providers::{ComfyAuthMode, ProvidersConfig};
 
@@ -11,6 +12,7 @@ use crate::providers::{ComfyAuthMode, ProvidersConfig};
 pub struct JinraiConfig {
     pub ollama: OllamaConfig,
     pub providers: ProvidersConfig,
+    pub embeddings: EmbeddingsConfig,
     pub ui: UiConfig,
     pub editor: EditorConfig,
     pub comfyui: ComfyUiConfig,
@@ -22,6 +24,7 @@ impl Default for JinraiConfig {
         Self {
             ollama: OllamaConfig::default(),
             providers: ProvidersConfig::default(),
+            embeddings: EmbeddingsConfig::default(),
             ui: UiConfig::default(),
             editor: EditorConfig::default(),
             comfyui: ComfyUiConfig::default(),

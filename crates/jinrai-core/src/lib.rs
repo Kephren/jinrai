@@ -5,6 +5,7 @@ pub mod creative;
 pub mod dataspace;
 pub mod diagrams;
 pub mod editorial;
+pub mod embeddings;
 pub mod error_ux;
 pub mod export;
 pub mod gallery;
@@ -76,12 +77,23 @@ pub use diagrams::{
     render_mermaid_to_svg,
 };
 pub use editorial::{
-    AutocorrectEdit, CONSISTENCY_PAIRS, CRUTCH_WORDS, CrutchWordStat, RULE_CONFUSABLE_WORD,
-    RULE_STYLE_CONSISTENCY, RULE_WORD_ECHO, RuleDismissalStat, TypoPairStat,
-    WorkspaceStyleBaseline, WritingVoiceSnapshot, build_workspace_style_baseline,
-    check_confusable_issues, check_consistency_issues, check_echo_issues, check_safe_autocorrect,
-    compute_prose_mask, format_voice_analytics_markdown, match_replacement_case,
+    AutocorrectEdit, CONSISTENCY_PAIRS, CRUTCH_WORDS, CrutchWordStat, PreflightCounts,
+    PreflightItem, PreflightReport, RULE_ACRONYM_FIRST_USE, RULE_CLARITY_BLOAT,
+    RULE_CONFUSABLE_WORD, RULE_MARKDOWN_STRUCTURE, RULE_PROJECT_TYPO, RULE_STYLE_CONSISTENCY,
+    RULE_STYLE_GUIDE, RULE_WORD_ECHO, RuleDismissalStat, StyleGuideRules, StylePov, StyleTense,
+    TypoPairStat, WorkspaceStyleBaseline, WritingVoiceSnapshot, build_preflight_report,
+    build_workspace_style_baseline, check_acronym_issues, check_clarity_issues,
+    check_confusable_issues, check_consistency_issues, check_echo_issues,
+    check_markdown_structure_issues, check_project_typo_issues, check_safe_autocorrect,
+    check_style_guide_issues, compute_prose_mask, compute_prose_mask_for_file,
+    format_voice_analytics_markdown, match_replacement_case, parse_style_guide_rules,
     scan_crutch_words_and_cadence,
+};
+pub use embeddings::{
+    EmbeddingsConfig, GEMINI_EMBED_PRESETS, OLLAMA_EMBED_PRESETS, OPENAI_EMBED_PRESETS,
+    cosine_similarity_f32, cosine_similarity_q8, default_embedding_model_for_protocol, embed_texts,
+    embedding_model_key, embedding_presets_for_protocol, is_known_embedding_model,
+    pull_ollama_model, quantize_l2_normalized, resolve_embedding_target,
 };
 pub use error_ux::{
     ErrorCategory, ErrorDomain, FriendlyError, diagnose_error, extract_retry_after_secs,
@@ -111,15 +123,16 @@ pub use guide::{
     format_guide_action_link, format_guide_grounded_footer, format_instant_guide_markdown,
 };
 pub use lexicon::{
-    LexiconEntry, LexiconInstallOptions, LexiconPack, LexiconProgress, LexiconRegister,
-    LexiconSense, LexiconStatus, LexiconStore, LexiconSynonym, PositionedWordWebLeaf,
-    PositionedWordWebSpoke, ReverseLookupHit, SensoryTexture, WordWebConstellation, WordWebLayout,
-    WordWebLeaf, WordWebNode, WordWebSpoke, build_ai_fit_prompt, build_ai_reverse_prompt,
-    build_lexicon_nuance_prompt, default_lexicon_db_path, extract_sentence_at_cursor,
-    install_lexicon, install_lexicon_with_options, is_reverse_lookup_query, is_tls_cert_error,
-    layout_word_web_constellation, match_word_case, normalize_lexicon_ai_markdown,
-    parse_ai_fit_response, parse_ai_reverse_response, strip_reverse_query_prefix,
-    sanitize_lexicon_error_for_ui, word_span_at_cursor,
+    LexiconEmbedCandidate, LexiconEntry, LexiconInstallOptions, LexiconPack, LexiconProgress,
+    LexiconRegister, LexiconSense, LexiconStatus, LexiconStore, LexiconSynonym,
+    PositionedWordWebLeaf, PositionedWordWebSpoke, ReverseLookupHit, SensoryTexture,
+    WordWebConstellation, WordWebLayout, WordWebLeaf, WordWebNode, WordWebSpoke,
+    build_ai_fit_prompt, build_ai_reverse_prompt, build_lexicon_nuance_prompt,
+    default_lexicon_db_path, extract_sentence_at_cursor, install_lexicon,
+    install_lexicon_with_options, is_reverse_lookup_query, is_tls_cert_error,
+    layout_word_web_constellation, match_word_case, merge_reverse_hits_hybrid,
+    normalize_lexicon_ai_markdown, parse_ai_fit_response, parse_ai_reverse_response,
+    sanitize_lexicon_error_for_ui, strip_reverse_query_prefix, word_span_at_cursor,
 };
 pub use manuscript::{
     ContinuityHit, ManuscriptChapterInfo, ManuscriptContextPack, ManuscriptStats,
@@ -192,7 +205,10 @@ pub use skills::{
     build_effective_skill_system_message_scoped, bundled_skills_dir, discover_skills_in_dirs,
     discover_user_skills, is_diffusion_prompt_skill, parse_skill_file,
 };
-pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
+pub use spell::{
+    JinraiSpellChecker, ProjectTerm, default_personal_dictionary_path,
+    harvest_workspace_project_terms,
+};
 pub use storage::{
     CollageCard, CollageCardKind, JinraiStore, ModelSamplingProfile, SearchHit, SessionRecord,
     TurnKind, TurnRecord, format_local_iso_minute, format_local_iso_minute_from_ns,

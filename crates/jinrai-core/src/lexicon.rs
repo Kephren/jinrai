@@ -660,10 +660,80 @@ pub struct ReverseLookupHit {
     pub pos: String,
     pub gloss: String,
     pub ipa: Option<String>,
-    /// `"local"` for offline SQLite FTS5 match, `"ai-verified"` when an LLM candidate
-    /// exists in `lexicon.db`, or `"ai"` for an unverified LLM candidate.
+    /// `"local"` for offline SQLite FTS5 match, `"semantic"` for Tier 3 meaning embeddings,
+    /// `"ai-verified"` when an LLM candidate exists in `lexicon.db`, or `"ai"` for an
+    /// unverified LLM candidate.
     pub source: String,
     pub ai_note: Option<String>,
+}
+
+/// Curated headword candidate selected for Tier 3 semantic embedding in `lexicon.db`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LexiconEmbedCandidate {
+    pub word_lower: String,
+    pub word: String,
+    pub pos: String,
+    pub gloss: String,
+    pub ipa: String,
+    pub register_tags: String,
+    pub source: String,
+}
+
+impl LexiconEmbedCandidate {
+    /// Formats a rich, compact gloss string for semantic embedding
+    /// (e.g. `"nostalgia (noun): a longing for something past"`).
+    pub fn embed_text(&self) -> String {
+        if self.pos.is_empty() {
+            format!("{}: {}", self.word, self.gloss)
+        } else {
+            format!("{} ({}): {}", self.word, self.pos, self.gloss)
+        }
+    }
+}
+
+/// Blends Tier 1 FTS5 exact/concept hits and Tier 3 Semantic meaning hits via Reciprocal Rank
+/// Fusion (RRF), deduplicating by lowercase word while promoting words matched by both layers.
+pub fn merge_reverse_hits_hybrid(
+    fts_hits: &[ReverseLookupHit],
+    semantic_hits: &[ReverseLookupHit],
+    limit: usize,
+) -> Vec<ReverseLookupHit> {
+    if semantic_hits.is_empty() {
+        return fts_hits.iter().take(limit).cloned().collect();
+    }
+    if fts_hits.is_empty() {
+        return semantic_hits.iter().take(limit).cloned().collect();
+    }
+    const K: f64 = 12.0;
+    let mut scores: HashMap<String, (f64, ReverseLookupHit)> = HashMap::new();
+    for (rank, hit) in fts_hits.iter().enumerate() {
+        let key = hit.word.to_ascii_lowercase();
+        let rrf = 1.0 / (K + (rank as f64) + 1.0);
+        scores
+            .entry(key)
+            .and_modify(|(s, _)| *s += rrf)
+            .or_insert_with(|| (rrf, hit.clone()));
+    }
+    for (rank, hit) in semantic_hits.iter().enumerate() {
+        let key = hit.word.to_ascii_lowercase();
+        let rrf = 1.15 / (K + (rank as f64) + 1.0);
+        scores
+            .entry(key)
+            .and_modify(|(s, existing)| {
+                *s += rrf;
+                if existing.ai_note.is_none() && hit.ai_note.is_some() {
+                    existing.ai_note = hit.ai_note.clone();
+                }
+            })
+            .or_insert_with(|| (rrf, hit.clone()));
+    }
+    let mut merged: Vec<(f64, ReverseLookupHit)> = scores.into_values().collect();
+    merged.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.word.cmp(&b.1.word))
+    });
+    merged.into_iter().take(limit).map(|(_, h)| h).collect()
 }
 
 /// Returns `true` when `raw_query` looks like a tip-of-the-tongue reverse dictionary phrase
@@ -763,6 +833,21 @@ impl LexiconStore {
             .with_context(|| format!("failed to open lexicon db {}", path.display()))?;
         let _ = conn.execute_batch(
             "PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 134217728;",
+        );
+        Ok(Self {
+            conn,
+            db_path: path.to_path_buf(),
+        })
+    }
+
+    pub fn open_readwrite(path: &Path) -> Result<Self> {
+        if !path.is_file() {
+            return Err(anyhow!("lexicon database not installed at {}", path.display()));
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("failed to open lexicon db {}", path.display()))?;
+        let _ = conn.execute_batch(
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;",
         );
         Ok(Self {
             conn,
@@ -1401,6 +1486,275 @@ impl LexiconStore {
                 .then_with(|| a.1.word.cmp(&b.1.word))
         });
         ranked.into_iter().take(limit).map(|(_, h)| h).collect()
+    }
+
+    /// Lazily ensures the Tier 3 `headword_embeddings` table exists in `lexicon.db`.
+    pub fn ensure_semantic_index(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS headword_embeddings (
+                word_lower TEXT PRIMARY KEY,
+                word TEXT NOT NULL,
+                pos TEXT NOT NULL,
+                gloss TEXT NOT NULL,
+                ipa TEXT NOT NULL DEFAULT '',
+                register_tags TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'wordnet',
+                model_key TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vec_q8 BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_headword_emb_model
+                ON headword_embeddings(model_key);",
+        )?;
+        Ok(())
+    }
+
+    /// Lists up to `batch_limit` curated headwords not yet embedded for `model_key`,
+    /// capped at `max_total_headwords` (e.g. 12,000 expressive single/short words)
+    /// prioritizing rich WordNet synset definitions.
+    pub fn list_unembedded_headwords(
+        &self,
+        model_key: &str,
+        max_total_headwords: usize,
+        batch_limit: usize,
+    ) -> Result<Vec<LexiconEmbedCandidate>> {
+        if batch_limit == 0 || max_total_headwords == 0 || model_key.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ensure_semantic_index()?;
+        let current_embedded: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM headword_embeddings WHERE model_key = ?1",
+            params![model_key],
+            |r| r.get(0),
+        )?;
+        let remaining = max_total_headwords.saturating_sub(current_embedded.max(0) as usize);
+        if remaining == 0 {
+            return Ok(Vec::new());
+        }
+        let take_n = remaining.min(batch_limit);
+        let mut stmt = self.conn.prepare(
+            "SELECT s.word_lower, s.word, s.pos, s.gloss, s.ipa, s.register_tags, s.source
+             FROM senses s
+             LEFT JOIN headword_embeddings e
+               ON e.word_lower = s.word_lower AND e.model_key = ?1
+             WHERE e.word_lower IS NULL
+               AND length(s.word_lower) BETWEEN 3 AND 24
+               AND length(s.gloss) >= 12
+               AND s.word_lower NOT LIKE '% % %'
+             GROUP BY s.word_lower
+             ORDER BY CASE WHEN s.synset_id != '' THEN 0 ELSE 1 END,
+                      CASE WHEN instr(s.word_lower, ' ') = 0 THEN 0 ELSE 1 END,
+                      s.id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![model_key, take_n as i64], |r| {
+            Ok(LexiconEmbedCandidate {
+                word_lower: r.get(0)?,
+                word: r.get(1)?,
+                pos: r.get(2)?,
+                gloss: r.get(3)?,
+                ipa: r.get(4)?,
+                register_tags: r.get(5)?,
+                source: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Inserts or updates a batch of Tier 3 quantized headword embeddings in `lexicon.db`.
+    pub fn upsert_headword_embeddings(
+        &self,
+        model_key: &str,
+        dim: usize,
+        items: &[(LexiconEmbedCandidate, Vec<u8>)],
+    ) -> Result<usize> {
+        if items.is_empty() || dim == 0 || model_key.trim().is_empty() {
+            return Ok(0);
+        }
+        self.ensure_semantic_index()?;
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<usize> {
+            let mut stmt = self.conn.prepare(
+                "INSERT INTO headword_embeddings
+                   (word_lower, word, pos, gloss, ipa, register_tags, source, model_key, dim, vec_q8)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(word_lower) DO UPDATE SET
+                   word = excluded.word,
+                   pos = excluded.pos,
+                   gloss = excluded.gloss,
+                   ipa = excluded.ipa,
+                   register_tags = excluded.register_tags,
+                   source = excluded.source,
+                   model_key = excluded.model_key,
+                   dim = excluded.dim,
+                   vec_q8 = excluded.vec_q8",
+            )?;
+            let mut written = 0usize;
+            for (cand, vec_q8) in items {
+                stmt.execute(params![
+                    cand.word_lower,
+                    cand.word,
+                    cand.pos,
+                    cand.gloss,
+                    cand.ipa,
+                    cand.register_tags,
+                    cand.source,
+                    model_key,
+                    dim as i64,
+                    vec_q8
+                ])?;
+                written += 1;
+            }
+            Ok(written)
+        })();
+        match res {
+            Ok(w) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(w)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns `(embedded_for_model, available_target_count)` for Tier 3 semantic reverse lookup.
+    pub fn semantic_index_stats(&self, model_key: &str, cap: usize) -> (usize, usize) {
+        let total_avail: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(DISTINCT word_lower) FROM senses
+                 WHERE length(word_lower) BETWEEN 3 AND 24
+                   AND length(gloss) >= 12
+                   AND word_lower NOT LIKE '% % %'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let target = (total_avail.max(0) as usize).min(cap);
+        if model_key.trim().is_empty() {
+            return (0, target);
+        }
+        let table_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='headword_embeddings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return (0, target);
+        }
+        let embedded: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM headword_embeddings WHERE model_key = ?1",
+                params![model_key],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        (embedded.max(0) as usize, target)
+    }
+
+    /// Clears all cached Tier 3 headword embeddings from `lexicon.db`.
+    pub fn clear_semantic_index(&self) -> Result<usize> {
+        let table_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='headword_embeddings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(0);
+        }
+        let n = self.conn.execute("DELETE FROM headword_embeddings", [])?;
+        Ok(n)
+    }
+
+    /// Tier 3 Reverse Dictionary: scans `headword_embeddings` for `model_key` via integer cosine
+    /// similarity, returning top semantic matches (`source = "semantic"`) with subtle register &
+    /// conciseness preference.
+    pub fn reverse_lookup_semantic(
+        &self,
+        query_q8: &[u8],
+        model_key: &str,
+        register: LexiconRegister,
+        min_score: f32,
+        limit: usize,
+    ) -> Vec<ReverseLookupHit> {
+        if query_q8.is_empty() || limit == 0 || model_key.trim().is_empty() {
+            return Vec::new();
+        }
+        let table_exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='headword_embeddings')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Vec::new();
+        }
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT word, pos, gloss, ipa, register_tags, vec_q8
+             FROM headword_embeddings
+             WHERE model_key = ?1",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![model_key], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Vec<u8>>(5)?,
+            ))
+        }) else {
+            return Vec::new();
+        };
+
+        let mut scored: Vec<(f32, f32, ReverseLookupHit)> = Vec::new();
+        for row in rows.flatten() {
+            let (word, pos, gloss, ipa, reg_tags, vec_q8) = row;
+            let raw_sim = crate::embeddings::cosine_similarity_q8(query_q8, &vec_q8);
+            if raw_sim < min_score {
+                continue;
+            }
+            let tags = parse_tags(&reg_tags);
+            let reg_boost = (score_register(&tags, register) as f32) * 0.004;
+            let single_word_boost = if !word.contains(' ') { 0.02 } else { 0.0 };
+            let rank = raw_sim + reg_boost + single_word_boost;
+            let pct = (raw_sim * 100.0).round().clamp(0.0, 100.0) as u32;
+            scored.push((
+                rank,
+                raw_sim,
+                ReverseLookupHit {
+                    word,
+                    pos,
+                    gloss,
+                    ipa: (!ipa.trim().is_empty()).then_some(ipa),
+                    source: "semantic".to_string(),
+                    ai_note: Some(format!("{pct}% meaning match")),
+                },
+            ));
+        }
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.2.word.len().cmp(&b.2.word.len()))
+        });
+        scored.into_iter().take(limit).map(|(_, _, h)| h).collect()
     }
 
     fn run_reverse_fts_query(
@@ -4403,6 +4757,99 @@ mod tests {
         std::fs::copy(&db_path, &tmp_next).unwrap();
         replace_db_file_atomically(&tmp_next, &db_path).unwrap();
         assert!(db_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn lexicon_tier3_semantic_reverse_lookup_and_hybrid_rrf_blending_work() {
+        let tmp = std::env::temp_dir().join(format!(
+            "jinrai_lex_sem_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("lexicon.db");
+
+        {
+            let mut st = LexiconStore::create_fresh(&db_path).unwrap();
+            let wn_xml = r#"<LexicalResource>
+<Lexicon id="oewn">
+<LexicalEntry id="e1">
+  <Lemma writtenForm="nostalgia" partOfSpeech="n"/>
+  <Sense id="s1" synset="syn1"/>
+</LexicalEntry>
+<LexicalEntry id="e2">
+  <Lemma writtenForm="wistful" partOfSpeech="a"/>
+  <Sense id="s2" synset="syn2"/>
+</LexicalEntry>
+<LexicalEntry id="e3">
+  <Lemma writtenForm="hammer" partOfSpeech="n"/>
+  <Sense id="s3" synset="syn3"/>
+</LexicalEntry>
+<Synset id="syn1" partOfSpeech="n">
+  <Definition>longing for something past and unattainable</Definition>
+</Synset>
+<Synset id="syn2" partOfSpeech="a">
+  <Definition>showing pensive sadness and gentle yearning</Definition>
+</Synset>
+<Synset id="syn3" partOfSpeech="n">
+  <Definition>hand tool with a heavy metal head for driving nails</Definition>
+</Synset>
+</Lexicon>
+</LexicalResource>"#;
+            assert_eq!(st.import_oewn_reader(wn_xml.as_bytes()).unwrap(), 3);
+            st.create_indexes().unwrap();
+        }
+
+        let rw = LexiconStore::open_readwrite(&db_path).unwrap();
+        let mk = "ollama:nomic-embed-text";
+        let cands = rw.list_unembedded_headwords(mk, 100, 16).unwrap();
+        assert_eq!(cands.len(), 3);
+
+        let v_nostalgia = crate::embeddings::quantize_l2_normalized(&[0.95, 0.25, 0.02]).unwrap();
+        let v_wistful = crate::embeddings::quantize_l2_normalized(&[0.88, 0.42, 0.05]).unwrap();
+        let v_hammer = crate::embeddings::quantize_l2_normalized(&[0.02, 0.05, 0.99]).unwrap();
+        let batch: Vec<(LexiconEmbedCandidate, Vec<u8>)> = cands
+            .into_iter()
+            .map(|c| {
+                let v = match c.word_lower.as_str() {
+                    "nostalgia" => v_nostalgia.clone(),
+                    "wistful" => v_wistful.clone(),
+                    _ => v_hammer.clone(),
+                };
+                (c, v)
+            })
+            .collect();
+        assert_eq!(rw.upsert_headword_embeddings(mk, 3, &batch).unwrap(), 3);
+        assert_eq!(rw.semantic_index_stats(mk, 100), (3, 3));
+
+        let q_bittersweet = crate::embeddings::quantize_l2_normalized(&[0.94, 0.28, 0.01]).unwrap();
+        let sem_hits = rw.reverse_lookup_semantic(&q_bittersweet, mk, LexiconRegister::Prose, 0.5, 5);
+        assert_eq!(sem_hits.len(), 2);
+        assert_eq!(sem_hits[0].word, "nostalgia");
+        assert_eq!(sem_hits[0].source, "semantic");
+        assert_eq!(sem_hits[1].word, "wistful");
+
+        // RRF hybrid blending deduplicates and boosts words found in both FTS5 & semantic layers
+        let fts_hits = vec![ReverseLookupHit {
+            word: "wistful".into(),
+            pos: "a".into(),
+            gloss: "showing pensive sadness".into(),
+            ipa: None,
+            source: "local".into(),
+            ai_note: None,
+        }];
+        let merged = merge_reverse_hits_hybrid(&fts_hits, &sem_hits, 8);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].word, "wistful");
+        assert!(merged.iter().any(|h| h.word == "nostalgia"));
+
+        assert_eq!(rw.clear_semantic_index().unwrap(), 3);
+        assert_eq!(rw.semantic_index_stats(mk, 100).0, 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

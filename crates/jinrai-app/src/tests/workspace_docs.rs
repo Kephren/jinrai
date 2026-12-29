@@ -586,7 +586,7 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             );
             assert_eq!(after_cur, line2_end + 1);
 
-            // F8 jumps cleanly to a misspelling from offset 0
+            // F8 jumps cleanly to a misspelling from offset 0 & enters focused Triage Mode
             app_entity.update(cx, |app, cx| {
                 app.set_prompt_text_at("The teh lantern".to_string(), 0, true, window, cx);
             });
@@ -594,6 +594,11 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             window.render_frame(cx);
             let sel = app_entity.read(cx).prompt.input.read(cx).selected_range();
             assert_eq!(&"The teh lantern"[sel.start..sel.end], "teh");
+            assert!(app_entity.read(cx).prompt.triage_open);
+            // First Esc exits focused Triage Mode back to editor without closing Companion
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).prompt.triage_open);
         }
         // Close docked Companion before step 5
         window.press("escape", cx);

@@ -2821,7 +2821,7 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             assert!(window.find("slash-hit-0").visible());
             {
                 let app = app_entity.read(cx);
-                assert_eq!(app.prompt.slash_matches.len(), 34);
+                assert_eq!(app.prompt.slash_matches.len(), 35);
                 assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/unpin"));
                 assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/undo-edit"));
             }

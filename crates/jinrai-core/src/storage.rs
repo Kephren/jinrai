@@ -557,6 +557,18 @@ impl JinraiStore {
             CREATE INDEX IF NOT EXISTS idx_ws_chunks_root_file
                 ON workspace_chunks(workspace_root, rel_path);
 
+            CREATE TABLE IF NOT EXISTS workspace_chunk_embeddings (
+                chunk_id INTEGER PRIMARY KEY,
+                workspace_root TEXT NOT NULL,
+                model_key TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vec_q8 BLOB NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_ws_chunk_emb_root_model
+                ON workspace_chunk_embeddings(workspace_root, model_key);
+
             CREATE VIRTUAL TABLE IF NOT EXISTS workspace_chunks_fts USING fts5(
                 chunk_id UNINDEXED,
                 workspace_root UNINDEXED,
@@ -2217,6 +2229,13 @@ impl JinraiStore {
         rel_path: &str,
     ) -> Result<()> {
         self.conn.execute(
+            "DELETE FROM workspace_chunk_embeddings
+             WHERE workspace_root = ?1 AND chunk_id IN (
+                 SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
+             )",
+            params![workspace_root, rel_path],
+        )?;
+        self.conn.execute(
             "DELETE FROM workspace_chunks_fts
              WHERE workspace_root = ?1 AND chunk_id IN (
                  SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
@@ -2244,6 +2263,13 @@ impl JinraiStore {
         let now = Utc::now().to_rfc3339();
         self.conn.execute_batch("BEGIN IMMEDIATE;")?;
         let res = (|| -> Result<usize> {
+            self.conn.execute(
+                "DELETE FROM workspace_chunk_embeddings
+                 WHERE workspace_root = ?1 AND chunk_id IN (
+                     SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
+                 )",
+                params![workspace_root, rel_path],
+            )?;
             self.conn.execute(
                 "DELETE FROM workspace_chunks_fts
                  WHERE workspace_root = ?1 AND chunk_id IN (
@@ -2425,6 +2451,221 @@ impl JinraiStore {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    // ── Phase 1.1B: Cached Workspace Semantic Embeddings (Opt-In Concept Search) ──
+
+    /// Lists up to `limit` chunks in `root` missing a cached semantic embedding for `model_key`,
+    /// returning `(chunk_id, rel_path, title, text_for_embedding)`.
+    pub fn list_unembedded_workspace_chunks(
+        &self,
+        root: &Path,
+        model_key: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String, String)>> {
+        if limit == 0 || model_key.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.rel_path, c.title, c.body
+             FROM workspace_chunks c
+             LEFT JOIN workspace_chunk_embeddings e
+               ON e.chunk_id = c.id AND e.model_key = ?2
+             WHERE c.workspace_root = ?1
+               AND e.chunk_id IS NULL
+             ORDER BY c.id ASC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![ws_key, model_key, limit as i64], |r| {
+            let id: i64 = r.get(0)?;
+            let rel: String = r.get(1)?;
+            let title: String = r.get(2)?;
+            let body: String = r.get(3)?;
+            let combined = if title.trim().is_empty() {
+                format!("{rel}\n{}", body.chars().take(1200).collect::<String>())
+            } else {
+                format!(
+                    "{rel} — {title}\n{}",
+                    body.chars().take(1200).collect::<String>()
+                )
+            };
+            Ok((id, rel, title, combined))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Persists a batch of quantized `q8` workspace chunk embeddings for `(root, model_key)`.
+    pub fn upsert_workspace_chunk_embeddings(
+        &self,
+        root: &Path,
+        model_key: &str,
+        dim: usize,
+        entries: &[(i64, Vec<u8>)],
+    ) -> Result<usize> {
+        if entries.is_empty() || dim == 0 || model_key.trim().is_empty() {
+            return Ok(0);
+        }
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<usize> {
+            let mut stmt = self.conn.prepare(
+                "INSERT INTO workspace_chunk_embeddings (chunk_id, workspace_root, model_key, dim, vec_q8, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(chunk_id) DO UPDATE SET
+                   workspace_root = excluded.workspace_root,
+                   model_key = excluded.model_key,
+                   dim = excluded.dim,
+                   vec_q8 = excluded.vec_q8,
+                   updated_at = excluded.updated_at",
+            )?;
+            let mut written = 0usize;
+            for (chunk_id, vec_q8) in entries {
+                stmt.execute(params![
+                    chunk_id,
+                    ws_key,
+                    model_key,
+                    dim as i64,
+                    vec_q8,
+                    now
+                ])?;
+                written += 1;
+            }
+            Ok(written)
+        })();
+        match res {
+            Ok(w) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(w)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns `(embedded_chunks_for_model, total_chunks)` for `root`.
+    pub fn workspace_embedding_stats(&self, root: &Path, model_key: &str) -> Result<(usize, usize)> {
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM workspace_chunks WHERE workspace_root = ?1",
+            params![&ws_key],
+            |r| r.get(0),
+        )?;
+        let embedded: i64 = if model_key.trim().is_empty() {
+            0
+        } else {
+            self.conn.query_row(
+                "SELECT COUNT(*)
+                 FROM workspace_chunk_embeddings e
+                 JOIN workspace_chunks c ON c.id = e.chunk_id
+                 WHERE e.workspace_root = ?1 AND e.model_key = ?2",
+                params![&ws_key, model_key],
+                |r| r.get(0),
+            )?
+        };
+        Ok((embedded.max(0) as usize, total.max(0) as usize))
+    }
+
+    /// Clears all cached semantic embeddings for `root`.
+    pub fn clear_workspace_embeddings(&self, root: &Path) -> Result<usize> {
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let n = self.conn.execute(
+            "DELETE FROM workspace_chunk_embeddings WHERE workspace_root = ?1",
+            params![ws_key],
+        )?;
+        Ok(n)
+    }
+
+    /// Runs a fast integer-cosine semantic search over cached `workspace_chunk_embeddings`
+    /// for `(root, model_key)`, returning `(WorkspaceSearchHit, similarity_score)` pairs sorted
+    /// descending by similarity.
+    pub fn search_workspace_semantic(
+        &self,
+        root: &Path,
+        model_key: &str,
+        query_q8: &[u8],
+        min_score: f32,
+        limit: usize,
+    ) -> Result<Vec<(WorkspaceSearchHit, f32)>> {
+        if query_q8.is_empty() || limit == 0 || model_key.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT c.rel_path, c.node_addr, c.title, c.body, c.est_tokens,
+                    COALESCE(m.mtime_ns, 0), e.vec_q8
+             FROM workspace_chunk_embeddings e
+             JOIN workspace_chunks c ON c.id = e.chunk_id
+             LEFT JOIN workspace_files_meta m
+               ON m.workspace_root = c.workspace_root AND m.rel_path = c.rel_path
+             WHERE e.workspace_root = ?1 AND e.model_key = ?2",
+        )?;
+        let rows = stmt.query_map(params![ws_key, model_key], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?.max(0) as usize,
+                r.get::<_, i64>(5)?.max(0) as u64,
+                r.get::<_, Vec<u8>>(6)?,
+            ))
+        })?;
+        let mut scored: Vec<(f32, WorkspaceSearchHit)> = Vec::new();
+        for row in rows {
+            let (rel_path, node_addr, title, body, est_tokens, mtime_ns, vec_q8) = row?;
+            let sim = crate::embeddings::cosine_similarity_q8(query_q8, &vec_q8);
+            if sim < min_score {
+                continue;
+            }
+            let compact_body: String = body
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(160)
+                .collect();
+            let snippet = if compact_body.is_empty() {
+                title.clone()
+            } else if compact_body.len() >= 158 {
+                format!("{compact_body}…")
+            } else {
+                compact_body
+            };
+            scored.push((
+                sim,
+                WorkspaceSearchHit {
+                    rel_path,
+                    node_addr,
+                    title,
+                    snippet,
+                    est_tokens,
+                    mtime_ns,
+                },
+            ));
+        }
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.rel_path.cmp(&b.1.rel_path))
+        });
+        Ok(scored
+            .into_iter()
+            .take(limit)
+            .map(|(s, h)| (h, s))
+            .collect())
     }
 
     // ── Phase 30B: Local Writing Voice Fingerprint & Personal Typo Analytics (#14) ──
@@ -3706,6 +3947,95 @@ mod tests {
 
         store.reset_writing_analytics().unwrap();
         assert!(store.load_writing_voice_snapshot().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn workspace_semantic_embeddings_cache_search_and_invalidate_on_file_update() {
+        let tmp = std::env::temp_dir().join(format!(
+            "jinrai_ws_sem_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws = tmp.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(
+            ws.join("finance.md"),
+            "# Margins\n\nSupplier cost increases create a severe margin squeeze.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("story.md"),
+            "# Harbor\n\nFog drifted gently across the brass lanterns.\n",
+        )
+        .unwrap();
+
+        let store = JinraiStore::open(&tmp.join("jinrai.db")).unwrap();
+        store.sync_workspace_index(&ws).unwrap();
+
+        let mk = "ollama:nomic-embed-text";
+        let unembedded = store.list_unembedded_workspace_chunks(&ws, mk, 32).unwrap();
+        assert!(unembedded.len() >= 2);
+        let (emb0, tot0) = store.workspace_embedding_stats(&ws, mk).unwrap();
+        assert_eq!(emb0, 0);
+        assert_eq!(tot0, unembedded.len());
+
+        let v_finance = crate::embeddings::quantize_l2_normalized(&[0.95, 0.1, 0.05]).unwrap();
+        let v_story = crate::embeddings::quantize_l2_normalized(&[0.05, 0.95, 0.1]).unwrap();
+        let entries: Vec<(i64, Vec<u8>)> = unembedded
+            .iter()
+            .map(|(id, rel, _, _)| {
+                let v = if rel == "finance.md" {
+                    v_finance.clone()
+                } else {
+                    v_story.clone()
+                };
+                (*id, v)
+            })
+            .collect();
+        store
+            .upsert_workspace_chunk_embeddings(&ws, mk, 3, &entries)
+            .unwrap();
+        assert_eq!(
+            store.workspace_embedding_stats(&ws, mk).unwrap(),
+            (tot0, tot0)
+        );
+        // Model isolation: a different model key sees 0 embedded chunks
+        assert_eq!(
+            store
+                .workspace_embedding_stats(&ws, "openai:text-embedding-3-small")
+                .unwrap()
+                .0,
+            0
+        );
+
+        let q_pricing = crate::embeddings::quantize_l2_normalized(&[0.92, 0.12, 0.04]).unwrap();
+        let hits = store
+            .search_workspace_semantic(&ws, mk, &q_pricing, 0.4, 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0.rel_path, "finance.md");
+        assert!(hits[0].1 > 0.9);
+
+        // Updating finance.md invalidates its stale chunk embedding automatically
+        std::fs::write(
+            ws.join("finance.md"),
+            "# Margins\n\nUpdated cashflow buffer covers Q4.\n",
+        )
+        .unwrap();
+        store.sync_workspace_index(&ws).unwrap();
+        let remaining = store.list_unembedded_workspace_chunks(&ws, mk, 32).unwrap();
+        assert!(
+            remaining.iter().any(|(_, rel, _, _)| rel == "finance.md"),
+            "modified finance.md must require re-embedding"
+        );
+
+        store.clear_workspace_embeddings(&ws).unwrap();
+        assert_eq!(store.workspace_embedding_stats(&ws, mk).unwrap().0, 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

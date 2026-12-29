@@ -10,7 +10,8 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::Path;
 
-use crate::grammar::{GrammarIssue, GrammarMode, GrammarSeverity, GrammarSuggestion};
+use crate::grammar::{GrammarDialect, GrammarIssue, GrammarMode, GrammarSeverity, GrammarSuggestion};
+use crate::spell::ProjectTerm;
 use crate::workspace::list_workspace_files;
 
 /// Rule names emitted by Jinrai's native editorial craft passes (all individually muteable via
@@ -18,6 +19,11 @@ use crate::workspace::list_workspace_files;
 pub const RULE_STYLE_CONSISTENCY: &str = "StyleConsistency";
 pub const RULE_CONFUSABLE_WORD: &str = "ConfusableWord";
 pub const RULE_WORD_ECHO: &str = "WordEcho";
+pub const RULE_STYLE_GUIDE: &str = "StyleGuide";
+pub const RULE_ACRONYM_FIRST_USE: &str = "AcronymFirstUse";
+pub const RULE_CLARITY_BLOAT: &str = "ClarityBloat";
+pub const RULE_MARKDOWN_STRUCTURE: &str = "MarkdownStructure";
+pub const RULE_PROJECT_TYPO: &str = "ProjectTypo";
 
 /// Curated spelling / style variant pairs `(variant_a, variant_b)` tracked by the Consistency Linter.
 pub const CONSISTENCY_PAIRS: &[(&str, &str)] = &[
@@ -157,6 +163,22 @@ fn build_pair_lookup() -> HashMap<&'static str, (usize, u8)> {
 /// Computes a byte mask (`true` = prose, `false` = fenced code, inline code, URL, `@file` ref,
 /// or slash/Ex command line) so editorial linters never nag on code or Jinrai syntax.
 pub fn compute_prose_mask(text: &str) -> Vec<bool> {
+    compute_prose_mask_for_file(text, None)
+}
+
+/// Format-aware prose mask (`#20`): masks fenced/inline code, URLs, `@file::node` refs, Markdown
+/// link destinations, spreadsheet `=FORMULA` expressions, and (when `file_path` is YAML/JSON/TOML/XML)
+/// structural keys and XML tags so spellcheck & grammar check ONLY human prose!
+pub fn compute_prose_mask_for_file(text: &str, file_path: Option<&str>) -> Vec<bool> {
+    let ext = file_path
+        .and_then(|p| Path::new(p).extension())
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let is_yaml = matches!(ext.as_deref(), Some("yaml" | "yml"));
+    let is_toml = matches!(ext.as_deref(), Some("toml"));
+    let is_json = matches!(ext.as_deref(), Some("json"));
+    let is_xml = matches!(ext.as_deref(), Some("xml" | "html" | "htm" | "svg"));
+
     let bytes = text.as_bytes();
     let mut mask = vec![true; bytes.len()];
     let mut in_fence = false;
@@ -172,12 +194,111 @@ pub fn compute_prose_mask(text: &str) -> Vec<bool> {
             offset += raw_line.len();
             continue;
         }
-        if in_fence || trimmed.starts_with('/') || trimmed.starts_with(':') {
+        if in_fence
+            || trimmed.starts_with('/')
+            || trimmed.starts_with(':')
+            || (trimmed.starts_with('=')
+                && trimmed[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '('))
+        {
             for b in &mut mask[offset..offset + raw_line.len()] {
                 *b = false;
             }
             offset += raw_line.len();
             continue;
+        }
+
+        // Mask YAML keys (`key_name: value`) and TOML keys (`key_name = "value"` / `[section]`)
+        if is_yaml {
+            let lead = raw_line.len() - trimmed.len();
+            if trimmed.starts_with('#') {
+                // Keep comment prose readable, skip leading `#`
+                mask[offset + lead] = false;
+            } else if let Some(colon_rel) = trimmed.find(':') {
+                let lhs = &trimmed[..colon_rel];
+                let after = trimmed.as_bytes().get(colon_rel + 1).copied();
+                if !lhs.contains(' ')
+                    || lhs
+                        .trim_start_matches(['-', ' '])
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                {
+                    if matches!(after, None | Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                        for b in &mut mask[offset + lead..offset + lead + colon_rel + 1] {
+                            *b = false;
+                        }
+                    }
+                }
+            }
+        } else if is_toml {
+            let lead = raw_line.len() - trimmed.len();
+            if trimmed.starts_with('[') && trimmed.trim_end().ends_with(']') {
+                for b in &mut mask[offset..offset + raw_line.len()] {
+                    *b = false;
+                }
+                offset += raw_line.len();
+                continue;
+            }
+            if let Some(eq_rel) = trimmed.find('=') {
+                for b in &mut mask[offset + lead..offset + lead + eq_rel + 1] {
+                    *b = false;
+                }
+            }
+        } else if is_json {
+            // Mask `"key":` tokens on JSON lines so only string values are checked
+            let lb = raw_line.as_bytes();
+            let mut j = 0usize;
+            while j < lb.len() {
+                if lb[j] == b'"' {
+                    let qs = j;
+                    j += 1;
+                    while j < lb.len() {
+                        if lb[j] == b'\\' && j + 1 < lb.len() {
+                            j += 2;
+                            continue;
+                        }
+                        if lb[j] == b'"' {
+                            j += 1;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    let mut k = j;
+                    while k < lb.len() && lb[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < lb.len() && lb[k] == b':' {
+                        for b in &mut mask[offset + qs..offset + k + 1] {
+                            *b = false;
+                        }
+                    }
+                    continue;
+                }
+                j += 1;
+            }
+        }
+
+        // Mask XML / HTML tags (`<tag attr="val">`, `</tag>`)
+        if is_xml {
+            let lb = raw_line.as_bytes();
+            let mut j = 0usize;
+            while j < lb.len() {
+                if lb[j] == b'<' {
+                    let ts = j;
+                    while j < lb.len() && lb[j] != b'>' {
+                        j += 1;
+                    }
+                    let te = if j < lb.len() { j + 1 } else { j };
+                    for b in &mut mask[offset + ts..offset + te] {
+                        *b = false;
+                    }
+                    j = te;
+                    continue;
+                }
+                j += 1;
+            }
         }
 
         // Mask inline code `` `...` ``
@@ -200,7 +321,7 @@ pub fn compute_prose_mask(text: &str) -> Vec<bool> {
             i += 1;
         }
 
-        // Mask URLs, `@file::node` refs, and Markdown link destinations `](...)`
+        // Mask URLs, `@file::node` refs, spreadsheet formulas (`=SUM(...)`), and Markdown link destinations `](...)`
         let mut search_from = 0usize;
         while let Some(rel) = raw_line[search_from..].find("](") {
             let dest_start = search_from + rel + 2;
@@ -220,6 +341,7 @@ pub fn compute_prose_mask(text: &str) -> Vec<bool> {
                 || tok.starts_with("www.")
                 || tok.starts_with('@')
                 || tok.contains("::")
+                || (tok.starts_with('=') && tok.len() >= 3 && tok.contains('('))
                 || (tok.contains('/') && !tok.starts_with('"') && !tok.starts_with('“'))
             {
                 for b in &mut mask[offset + tok_off..offset + tok_off + tok.len()] {
@@ -1643,6 +1765,910 @@ pub fn check_safe_autocorrect(
     None
 }
 
+// ============================================================================
+// Phase 1.1A — Live Style-Guide Rules (#3), Acronym First-Use (#5),
+// Clarity Compression (#10), Markdown Structure (#20), Project Typos (#1),
+// and Pre-Flight Proofread Report (#18)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StylePov {
+    FirstPerson,
+    ThirdPerson,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleTense {
+    Past,
+    Present,
+}
+
+/// Live rules parsed from `bible/style-guide.md` or `style-guide.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StyleGuideRules {
+    pub banned_words: Vec<String>,
+    pub pov: Option<StylePov>,
+    pub tense: Option<StyleTense>,
+    pub dialect: Option<GrammarDialect>,
+}
+
+impl StyleGuideRules {
+    pub fn is_empty(&self) -> bool {
+        self.banned_words.is_empty()
+            && self.pov.is_none()
+            && self.tense.is_none()
+            && self.dialect.is_none()
+    }
+}
+
+/// Parses `style-guide.md` into structured live rules (banned/avoid words, POV, tense, dialect).
+pub fn parse_style_guide_rules(style_guide: &str) -> StyleGuideRules {
+    let mut rules = StyleGuideRules {
+        banned_words: crate::manuscript::parse_style_guide_banned_words(style_guide),
+        ..Default::default()
+    };
+    for line in style_guide.lines() {
+        let low = line.trim().to_ascii_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        if rules.pov.is_none() && (low.contains("pov:") || low.contains("point of view:")) {
+            if low.contains("third") || low.contains("3rd") {
+                rules.pov = Some(StylePov::ThirdPerson);
+            } else if low.contains("first") || low.contains("1st") {
+                rules.pov = Some(StylePov::FirstPerson);
+            }
+        }
+        if rules.tense.is_none() && low.contains("tense:") {
+            if low.contains("past") {
+                rules.tense = Some(StyleTense::Past);
+            } else if low.contains("present") {
+                rules.tense = Some(StyleTense::Present);
+            }
+        }
+        if rules.dialect.is_none() && (low.contains("dialect:") || low.contains("spelling:")) {
+            if low.contains("british") || low.contains("uk") || low.contains("en-gb") {
+                rules.dialect = Some(GrammarDialect::British);
+            } else if low.contains("canadian") || low.contains("ca") || low.contains("en-ca") {
+                rules.dialect = Some(GrammarDialect::Canadian);
+            } else if low.contains("australian") || low.contains("au") || low.contains("en-au") {
+                rules.dialect = Some(GrammarDialect::Australian);
+            } else if low.contains("american") || low.contains("us") || low.contains("en-us") {
+                rules.dialect = Some(GrammarDialect::American);
+            }
+        }
+    }
+    rules
+}
+
+/// Computes a byte mask marking bytes inside quotation marks (`"..."` or `“...”`) so narration-only
+/// rules (such as Third-Person POV drift) never false-positive on character dialogue.
+fn compute_dialogue_mask(text: &str) -> Vec<bool> {
+    let mut in_quote = false;
+    let mut mask = vec![false; text.len()];
+    for (idx, ch) in text.char_indices() {
+        let len = ch.len_utf8();
+        match ch {
+            '“' => {
+                in_quote = true;
+                for b in &mut mask[idx..idx + len] {
+                    *b = true;
+                }
+            }
+            '”' => {
+                for b in &mut mask[idx..idx + len] {
+                    *b = true;
+                }
+                in_quote = false;
+            }
+            '"' => {
+                in_quote = !in_quote;
+                mask[idx] = true;
+            }
+            '\n' => {
+                // Reset unclosed quotes across blank lines/paragraphs
+                if text[idx + 1..].starts_with('\n') {
+                    in_quote = false;
+                }
+            }
+            _ => {
+                if in_quote {
+                    for b in &mut mask[idx..idx + len] {
+                        *b = true;
+                    }
+                }
+            }
+        }
+    }
+    mask
+}
+
+fn make_editorial_issue(
+    line_starts: &[usize],
+    text: &str,
+    byte_range: Range<usize>,
+    rule_name: &str,
+    kind_label: &str,
+    severity: GrammarSeverity,
+    message: String,
+    suggestions: Vec<GrammarSuggestion>,
+) -> GrammarIssue {
+    let (line, col) = byte_to_line_col(line_starts, text, byte_range.start);
+    let snippet = extract_snippet(text, &byte_range);
+    GrammarIssue {
+        byte_range,
+        line,
+        col,
+        rule_name: rule_name.to_string(),
+        kind_label: kind_label.to_string(),
+        severity,
+        message,
+        snippet,
+        suggestions,
+    }
+}
+
+/// #3 Live `style-guide.md` Rule Engine: emits real squiggles for banned/crutch words and POV
+/// drift (skipping quoted dialogue so third-person fiction dialogue never false-positives!).
+pub fn check_style_guide_issues(
+    text: &str,
+    rules: &StyleGuideRules,
+    ignored_rules: &[String],
+    active_cursor: Option<usize>,
+    file_path: Option<&str>,
+) -> Vec<GrammarIssue> {
+    if rules.is_empty() || ignored_rules.iter().any(|r| r == RULE_STYLE_GUIDE) {
+        return Vec::new();
+    }
+    let line_starts = build_line_starts(text);
+    let mask = compute_prose_mask_for_file(text, file_path);
+    let tokens = tokenize_prose_words(text, &mask);
+    let dialogue = compute_dialogue_mask(text);
+    let mut out = Vec::new();
+
+    // 1. Banned / avoid words (single-word and multi-word phrases)
+    let banned_single: HashSet<&str> = rules
+        .banned_words
+        .iter()
+        .filter(|w| !w.contains(' '))
+        .map(String::as_str)
+        .collect();
+    let banned_phrases: Vec<Vec<&str>> = rules
+        .banned_words
+        .iter()
+        .filter(|w| w.contains(' '))
+        .map(|p| p.split_whitespace().collect())
+        .filter(|v: &Vec<&str>| v.len() >= 2)
+        .collect();
+
+    for (ti, tok) in tokens.iter().enumerate() {
+        if active_cursor.is_some_and(|c| c >= tok.range.start && c <= tok.range.end) {
+            continue;
+        }
+        let low = tok.text.to_ascii_lowercase();
+        if banned_single.contains(low.as_str()) {
+            out.push(make_editorial_issue(
+                &line_starts,
+                text,
+                tok.range.clone(),
+                RULE_STYLE_GUIDE,
+                "style-guide",
+                GrammarSeverity::Style,
+                format!(
+                    "Style guide avoids \"{}\" — open Lexicon (Alt+L) for stronger alternatives",
+                    tok.text
+                ),
+                Vec::new(),
+            ));
+            continue;
+        }
+        // Multi-word banned phrases
+        for phrase in &banned_phrases {
+            if ti + phrase.len() <= tokens.len()
+                && tokens[ti].sentence_idx == tokens[ti + phrase.len() - 1].sentence_idx
+                && phrase
+                    .iter()
+                    .enumerate()
+                    .all(|(k, pw)| tokens[ti + k].text.eq_ignore_ascii_case(pw))
+            {
+                let span = tokens[ti].range.start..tokens[ti + phrase.len() - 1].range.end;
+                if active_cursor.is_some_and(|c| c >= span.start && c <= span.end) {
+                    continue;
+                }
+                let matched = &text[span.clone()];
+                out.push(make_editorial_issue(
+                    &line_starts,
+                    text,
+                    span,
+                    RULE_STYLE_GUIDE,
+                    "style-guide",
+                    GrammarSeverity::Style,
+                    format!("Style guide avoids phrase \"{matched}\""),
+                    Vec::new(),
+                ));
+            }
+        }
+        // 2. Third-person POV drift in narration (strictly outside dialogue quotes!)
+        if rules.pov == Some(StylePov::ThirdPerson)
+            && !dialogue.get(tok.range.start).copied().unwrap_or(false)
+            && matches!(tok.text, "I" | "I'm" | "I've" | "I'd" | "I'll" | "myself")
+        {
+            out.push(make_editorial_issue(
+                &line_starts,
+                text,
+                tok.range.clone(),
+                RULE_STYLE_GUIDE,
+                "style-guide",
+                GrammarSeverity::Grammar,
+                format!(
+                    "POV drift: first-person \"{}\" in Third-Person narration (outside quotes)",
+                    tok.text
+                ),
+                Vec::new(),
+            ));
+        }
+    }
+
+    out
+}
+
+/// Curated universal acronyms that never need first-use expansion.
+const UNIVERSAL_ACRONYMS: &[&str] = &[
+    "AI", "AM", "API", "ARR", "ASCII", "AWS", "B2B", "B2C", "CEO", "CFO", "CLI", "COO", "CPU",
+    "CSS", "CSV", "CTO", "DIY", "DM", "DNS", "DOCX", "EST", "ETA", "EU", "FAQ", "FPS", "FTP",
+    "FYI", "GB", "GBP", "GDP", "GIF", "GMT", "GPS", "GPU", "GUI", "HR", "HTML", "HTTP", "HTTPS",
+    "ID", "IDE", "IP", "IPO", "ISO", "IT", "JPEG", "JPG", "JSON", "KPI", "LAN", "LED", "LLM",
+    "LTV", "MB", "MD", "ML", "MP", "MP3", "MP4", "MRR", "MVP", "NASA", "NDA", "ODP", "ODT", "OK",
+    "OS", "PDF", "PHP", "PM", "PNG", "POV", "PPTX", "PR", "PST", "QA", "Q1", "Q2", "Q3", "Q4",
+    "QR", "RAG", "RAM", "REST", "RGB", "ROI", "RSS", "SDK", "SEO", "SKU", "SLA", "SMS", "SQL",
+    "SSD", "SSH", "SSL", "STT", "SVG", "TB", "TBD", "TLS", "TOML", "TSV", "TTS", "TV", "UI", "UK",
+    "UN", "URL", "US", "USA", "USB", "USD", "UTC", "UTF", "UX", "VIP", "VPN", "VRAM", "WAN",
+    "WEBP", "WIFI", "XLSX", "XML", "YAML", "YTD",
+];
+
+/// #5 Acronym & Jargon First-Use Checker: flags undefined 2–6 char uppercase acronyms on first
+/// mention (skipping `UNIVERSAL_ACRONYMS` and Markdown headings) and detects redundant
+/// re-expansions (`Full Name (ACR)` used more than once).
+pub fn check_acronym_issues(
+    text: &str,
+    mode: GrammarMode,
+    ignored_rules: &[String],
+    active_cursor: Option<usize>,
+    file_path: Option<&str>,
+) -> Vec<GrammarIssue> {
+    if mode == GrammarMode::Light
+        || ignored_rules.iter().any(|r| r == RULE_ACRONYM_FIRST_USE)
+    {
+        return Vec::new();
+    }
+    let line_starts = build_line_starts(text);
+    let universal: HashSet<&str> = UNIVERSAL_ACRONYMS.iter().copied().collect();
+    let mask = compute_prose_mask_for_file(text, file_path);
+    let mut defined: HashSet<String> = HashSet::new();
+    let mut flagged_undefined: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+
+    // Scan uppercase tokens across prose lines (skipping ATX heading lines)
+    let mut offset = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with('#') {
+            offset += raw_line.len();
+            continue;
+        }
+        let bytes = raw_line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if !bytes[i].is_ascii_uppercase() || !mask.get(offset + i).copied().unwrap_or(false) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_uppercase() || bytes[i].is_ascii_digit())
+                && mask.get(offset + i).copied().unwrap_or(false)
+            {
+                i += 1;
+            }
+            let end = i;
+            let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            let right_ok = end == bytes.len()
+                || !bytes[end].is_ascii_alphanumeric()
+                || (bytes[end] == b's'
+                    && (end + 1 == bytes.len() || !bytes[end + 1].is_ascii_alphanumeric()));
+            if !left_ok || !right_ok {
+                continue;
+            }
+            let acr = &raw_line[start..end];
+            if acr.len() < 2
+                || acr.len() > 6
+                || !acr.bytes().all(|b| b.is_ascii_uppercase())
+                || universal.contains(acr)
+            {
+                continue;
+            }
+            // Skip Roman numerals (`II`, `III`, `IV`, `VI`, `VII`, `VIII`, `IX`, `XI`, `XII`)
+            if matches!(
+                acr,
+                "II" | "III" | "IV" | "VI" | "VII" | "VIII" | "IX" | "XI" | "XII"
+            ) {
+                continue;
+            }
+            let abs_range = (offset + start)..(offset + end);
+            if active_cursor.is_some_and(|c| c >= abs_range.start && c <= abs_range.end) {
+                continue;
+            }
+
+            // Is this an inline definition `Full Name (ACR)` or `ACR (Full Name)`?
+            let prev_char = raw_line[..start].chars().next_back();
+            let next_char = raw_line[end..].chars().next();
+            let is_paren_def = prev_char == Some('(') && next_char == Some(')');
+            let is_followed_by_paren = raw_line[end..].trim_start().starts_with('(');
+            if is_paren_def || is_followed_by_paren {
+                if !defined.insert(acr.to_string()) {
+                    out.push(make_editorial_issue(
+                        &line_starts,
+                        text,
+                        abs_range,
+                        RULE_ACRONYM_FIRST_USE,
+                        "acronym",
+                        GrammarSeverity::Style,
+                        format!(
+                            "Acronym \"{acr}\" was already expanded earlier — use \"{acr}\" directly"
+                        ),
+                        Vec::new(),
+                    ));
+                }
+                continue;
+            }
+
+            if !defined.contains(acr) && flagged_undefined.insert(acr.to_string()) {
+                out.push(make_editorial_issue(
+                    &line_starts,
+                    text,
+                    abs_range,
+                    RULE_ACRONYM_FIRST_USE,
+                    "acronym",
+                    GrammarSeverity::Style,
+                    format!(
+                        "Undefined acronym \"{acr}\" on first mention — consider expanding once as Full Term ({acr})"
+                    ),
+                    Vec::new(),
+                ));
+            }
+        }
+        offset += raw_line.len();
+    }
+    out
+}
+
+/// High-precision nominalization & bureaucratic bloat table `(phrase, crisp_replacement, reason)`.
+const CLARITY_REPLACEMENTS: &[(&str, &str, &str)] = &[
+    ("at this point in time", "now", "Wordy phrase — tighten for clarity"),
+    ("at the present time", "now", "Wordy phrase — tighten for clarity"),
+    ("due to the fact that", "because", "Wordy conjunction — tighten for clarity"),
+    ("in spite of the fact that", "although", "Wordy conjunction — tighten for clarity"),
+    ("for the purpose of", "for", "Wordy preposition — tighten for clarity"),
+    ("in the event that", "if", "Wordy conditional — tighten for clarity"),
+    ("in order to", "to", "Wordy infinitive — tighten for clarity"),
+    ("in close proximity to", "near", "Wordy phrase — tighten for clarity"),
+    ("a large number of", "many", "Wordy quantifier — tighten for clarity"),
+    ("on a daily basis", "daily", "Wordy adverbial — tighten for clarity"),
+    ("take into consideration", "consider", "Nominalization — prefer the direct verb"),
+    ("come to a conclusion", "conclude", "Nominalization — prefer the direct verb"),
+    ("make a decision", "decide", "Nominalization — prefer the direct verb"),
+    ("make an adjustment to", "adjust", "Nominalization — prefer the direct verb"),
+    ("conduct an investigation", "investigate", "Nominalization — prefer the direct verb"),
+    ("give an indication of", "indicate", "Nominalization — prefer the direct verb"),
+    ("has the ability to", "can", "Wordy modal phrase — tighten for clarity"),
+    ("is indicative of", "indicates", "Weak verb + adjective — prefer the direct verb"),
+    ("prior to", "before", "Bureaucratic phrasing — prefer plain English"),
+    ("subsequent to", "after", "Bureaucratic phrasing — prefer plain English"),
+    ("with regard to", "about", "Bureaucratic phrasing — prefer plain English"),
+    ("first and foremost", "first", "Redundant pair — tighten for clarity"),
+    ("each and every", "each", "Redundant pair — tighten for clarity"),
+    ("basic fundamentals", "fundamentals", "Redundant modifier — tighten for clarity"),
+    ("end result", "result", "Redundant modifier — tighten for clarity"),
+    ("past history", "history", "Redundant modifier — tighten for clarity"),
+    ("unexpected surprise", "surprise", "Redundant modifier — tighten for clarity"),
+    ("completely eliminate", "eliminate", "Redundant adverb — tighten for clarity"),
+    ("utilize", "use", "Plain English — prefer \"use\""),
+    ("utilizes", "uses", "Plain English — prefer \"uses\""),
+    ("utilized", "used", "Plain English — prefer \"used\""),
+    ("utilizing", "using", "Plain English — prefer \"using\""),
+];
+
+/// #10 Clarity / Plain-English & Passive-Voice Compression: flags nominalizations and
+/// bureaucratic bloat with 1-keystroke case-matched tightening (active in Standard/Strict modes).
+pub fn check_clarity_issues(
+    text: &str,
+    mode: GrammarMode,
+    ignored_rules: &[String],
+    active_cursor: Option<usize>,
+    file_path: Option<&str>,
+) -> Vec<GrammarIssue> {
+    if mode == GrammarMode::Light || ignored_rules.iter().any(|r| r == RULE_CLARITY_BLOAT) {
+        return Vec::new();
+    }
+    let line_starts = build_line_starts(text);
+    let mask = compute_prose_mask_for_file(text, file_path);
+    let tokens = tokenize_prose_words(text, &mask);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut occupied: Vec<Range<usize>> = Vec::new();
+
+    for &(phrase, replacement, reason) in CLARITY_REPLACEMENTS {
+        let parts: Vec<&str> = phrase.split_whitespace().collect();
+        if parts.is_empty() || parts.len() > tokens.len() {
+            continue;
+        }
+        for ti in 0..=tokens.len() - parts.len() {
+            if tokens[ti].sentence_idx != tokens[ti + parts.len() - 1].sentence_idx {
+                continue;
+            }
+            let all_match = parts
+                .iter()
+                .enumerate()
+                .all(|(k, pw)| tokens[ti + k].text.eq_ignore_ascii_case(pw));
+            if !all_match {
+                continue;
+            }
+            let span = tokens[ti].range.start..tokens[ti + parts.len() - 1].range.end;
+            if active_cursor.is_some_and(|c| c >= span.start && c <= span.end) {
+                continue;
+            }
+            if occupied
+                .iter()
+                .any(|o| o.start < span.end && span.start < o.end)
+            {
+                continue;
+            }
+            let orig = &text[span.clone()];
+            let cased = match_replacement_case(orig, replacement);
+            occupied.push(span.clone());
+            out.push(make_editorial_issue(
+                &line_starts,
+                text,
+                span,
+                RULE_CLARITY_BLOAT,
+                "clarity",
+                GrammarSeverity::Style,
+                format!("{reason}: \"{orig}\" → \"{cased}\""),
+                vec![GrammarSuggestion {
+                    label: cased.clone(),
+                    replacement: cased,
+                }],
+            ));
+        }
+    }
+    out
+}
+
+/// #20 Structural Markdown Checks: flags broken internal `[text](#missing-heading)` anchor links
+/// (comparing against live ATX heading slugs) and unclosed `**bold` emphasis inside a paragraph.
+pub fn check_markdown_structure_issues(
+    text: &str,
+    file_path: Option<&str>,
+    ignored_rules: &[String],
+    active_cursor: Option<usize>,
+) -> Vec<GrammarIssue> {
+    if ignored_rules
+        .iter()
+        .any(|r| r == RULE_MARKDOWN_STRUCTURE)
+    {
+        return Vec::new();
+    }
+    // Skip non-Markdown structured formats (JSON/YAML/TOML/XML)
+    if let Some(ext) = file_path
+        .and_then(|p| Path::new(p).extension())
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        && matches!(ext.as_str(), "json" | "yaml" | "yml" | "toml" | "xml" | "csv" | "tsv")
+    {
+        return Vec::new();
+    }
+
+    let line_starts = build_line_starts(text);
+    let mut out = Vec::new();
+    // 1. Collect all valid ATX heading slugs (GitHub/Markdown lowercase-hyphen convention)
+    let mut slugs: HashSet<String> = HashSet::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence && trimmed.starts_with('#') {
+            let title = trimmed.trim_start_matches('#').trim();
+            let slug = markdown_heading_slug(title);
+            if !slug.is_empty() {
+                slugs.insert(slug);
+            }
+        }
+    }
+
+    // 2. Scan for broken internal `[label](#anchor)` links & unclosed `**` on a line
+    in_fence = false;
+    let mut offset = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            offset += raw_line.len();
+            continue;
+        }
+        if in_fence || trimmed.starts_with('/') || trimmed.starts_with(':') {
+            offset += raw_line.len();
+            continue;
+        }
+
+        // Check `](#anchor)` references
+        let mut search = 0usize;
+        while let Some(rel) = raw_line[search..].find("](#") {
+            let anchor_start = search + rel + 3;
+            if let Some(close_rel) = raw_line[anchor_start..].find(')') {
+                let anchor_end = anchor_start + close_rel;
+                let anchor = raw_line[anchor_start..anchor_end].trim();
+                let abs_range = (offset + anchor_start - 1)..(offset + anchor_end);
+                if !anchor.is_empty()
+                    && !slugs.contains(&anchor.to_ascii_lowercase())
+                    && !active_cursor.is_some_and(|c| c >= abs_range.start && c <= abs_range.end)
+                {
+                    let closest = slugs
+                        .iter()
+                        .min_by_key(|s| crate::spell::damerau_levenshtein(&anchor.to_ascii_lowercase(), s))
+                        .filter(|s| crate::spell::damerau_levenshtein(&anchor.to_ascii_lowercase(), s) <= 3)
+                        .cloned();
+                    let suggestions = closest
+                        .map(|s| {
+                            vec![GrammarSuggestion {
+                                label: format!("#{s}"),
+                                replacement: format!("#{s}"),
+                            }]
+                        })
+                        .unwrap_or_default();
+                    out.push(make_editorial_issue(
+                        &line_starts,
+                        text,
+                        abs_range,
+                        RULE_MARKDOWN_STRUCTURE,
+                        "structure",
+                        GrammarSeverity::Grammar,
+                        format!("Broken internal link anchor \"#{anchor}\" — no matching heading found"),
+                        suggestions,
+                    ));
+                }
+                search = anchor_end + 1;
+            } else {
+                break;
+            }
+        }
+
+        // Check unclosed `**` bold markers on non-code parts of the line
+        let line_mask = compute_prose_mask_for_file(raw_line, file_path);
+        let mut star_positions: Vec<usize> = Vec::new();
+        let lb = raw_line.as_bytes();
+        let mut i = 0usize;
+        while i + 1 < lb.len() {
+            if lb[i] == b'*'
+                && lb[i + 1] == b'*'
+                && line_mask.get(i).copied().unwrap_or(false)
+                && (i == 0 || lb[i - 1] != b'*')
+                && (i + 2 >= lb.len() || lb[i + 2] != b'*')
+            {
+                star_positions.push(i);
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        if star_positions.len() % 2 == 1
+            && let Some(&last_pos) = star_positions.last()
+        {
+            let abs_range = (offset + last_pos)..(offset + last_pos + 2);
+            if !active_cursor.is_some_and(|c| c >= offset && c <= offset + raw_line.len()) {
+                out.push(make_editorial_issue(
+                    &line_starts,
+                    text,
+                    abs_range,
+                    RULE_MARKDOWN_STRUCTURE,
+                    "structure",
+                    GrammarSeverity::Grammar,
+                    "Unclosed bold emphasis marker (`**`) on this line".to_string(),
+                    Vec::new(),
+                ));
+            }
+        }
+
+        offset += raw_line.len();
+    }
+    out
+}
+
+fn markdown_heading_slug(heading: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in heading.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if (ch.is_whitespace() || ch == '-' || ch == '_') && !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    slug.trim_end_matches('-').to_string()
+}
+
+/// #1 Project Typo Checker: surfaces near-misses against auto-harvested workspace terms
+/// (`characters.md`, `glossary.md`, `story-bible/`) as high-signal Grammar issues naming the source file.
+pub fn check_project_typo_issues<F>(
+    text: &str,
+    spell_ranges: &[Range<usize>],
+    ignored_rules: &[String],
+    active_cursor: Option<usize>,
+    mut project_lookup: F,
+) -> Vec<GrammarIssue>
+where
+    F: FnMut(&str) -> Option<ProjectTerm>,
+{
+    if spell_ranges.is_empty() || ignored_rules.iter().any(|r| r == RULE_PROJECT_TYPO) {
+        return Vec::new();
+    }
+    let line_starts = build_line_starts(text);
+    let mut out = Vec::new();
+    for r in spell_ranges {
+        if active_cursor.is_some_and(|c| c >= r.start && c <= r.end) {
+            continue;
+        }
+        let Some(word) = text.get(r.clone()) else {
+            continue;
+        };
+        if let Some(proj) = project_lookup(word) {
+            out.push(make_editorial_issue(
+                &line_starts,
+                text,
+                r.clone(),
+                RULE_PROJECT_TYPO,
+                "project-typo",
+                GrammarSeverity::Grammar,
+                format!(
+                    "Project typo: did you mean \"{}\" from `{}`?",
+                    proj.display, proj.source_rel
+                ),
+                vec![GrammarSuggestion {
+                    label: proj.display.clone(),
+                    replacement: proj.display,
+                }],
+            ));
+        }
+    }
+    out
+}
+
+/// One line-indexed entry in a Pre-Flight Proofread Summary (`#18`).
+#[derive(Debug, Clone)]
+pub struct PreflightItem {
+    pub category: &'static str,
+    pub line: usize,
+    pub byte_range: Range<usize>,
+    pub snippet: String,
+    pub message: String,
+    pub rule_name: String,
+    pub suggestion: Option<String>,
+}
+
+/// Aggregate counters for the Pre-Flight Proofread Checklist strip (`#18`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreflightCounts {
+    pub typos: usize,
+    pub project_typos: usize,
+    pub grammar: usize,
+    pub clarity: usize,
+    pub acronyms: usize,
+    pub echoes: usize,
+    pub consistency: usize,
+    pub style_guide: usize,
+    pub structure: usize,
+}
+
+impl PreflightCounts {
+    pub fn total(&self) -> usize {
+        self.typos
+            + self.project_typos
+            + self.grammar
+            + self.clarity
+            + self.acronyms
+            + self.echoes
+            + self.consistency
+            + self.style_guide
+            + self.structure
+    }
+
+    pub fn summary_strip(&self) -> String {
+        if self.total() == 0 {
+            return "Pre-Flight Clean ✓ (0 issues)".to_string();
+        }
+        let mut parts = Vec::new();
+        let all_typos = self.typos + self.project_typos;
+        if all_typos > 0 {
+            parts.push(format!("{all_typos} typo{}", if all_typos == 1 { "" } else { "s" }));
+        }
+        if self.grammar > 0 {
+            parts.push(format!("{} grammar", self.grammar));
+        }
+        if self.style_guide > 0 {
+            parts.push(format!("{} style-guide", self.style_guide));
+        }
+        if self.acronyms > 0 {
+            parts.push(format!("{} acronym{}", self.acronyms, if self.acronyms == 1 { "" } else { "s" }));
+        }
+        if self.clarity > 0 {
+            parts.push(format!("{} clarity", self.clarity));
+        }
+        if self.echoes > 0 {
+            parts.push(format!("{} echo{}", self.echoes, if self.echoes == 1 { "" } else { "es" }));
+        }
+        if self.consistency > 0 {
+            parts.push(format!("{} consistency", self.consistency));
+        }
+        if self.structure > 0 {
+            parts.push(format!("{} structure", self.structure));
+        }
+        parts.join(" • ")
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PreflightReport {
+    pub doc_label: String,
+    pub counts: PreflightCounts,
+    pub items: Vec<PreflightItem>,
+}
+
+impl PreflightReport {
+    pub fn format_markdown(&self) -> String {
+        let mut md = format!(
+            "### Pre-Flight Proofread Checklist — `{}`\n\n**{}**\n",
+            self.doc_label,
+            self.counts.summary_strip()
+        );
+        if self.items.is_empty() {
+            md.push_str("\nReady to send or export.\n");
+            return md;
+        }
+        md.push('\n');
+        for (i, item) in self.items.iter().take(40).enumerate() {
+            let fix = item
+                .suggestion
+                .as_deref()
+                .map(|s| format!(" → `{s}`"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                md,
+                "{}. **L{}** `[{}]` `{}`{} — {}",
+                i + 1,
+                item.line,
+                item.category,
+                item.snippet,
+                fix,
+                item.message
+            );
+        }
+        if self.items.len() > 40 {
+            let _ = writeln!(md, "\n*…and {} more issues.*", self.items.len() - 40);
+        }
+        md
+    }
+}
+
+fn byte_offset_to_line_1based(text: &str, byte_offset: usize) -> usize {
+    let clamped = byte_offset.min(text.len());
+    text[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// Builds a unified, line-indexed Pre-Flight Proofread Checklist (`#18`) combining spell typos
+/// and all grammar/editorial/style-guide/acronym/clarity/structure diagnostics.
+pub fn build_preflight_report(
+    doc_label: &str,
+    text: &str,
+    spell_ranges: &[Range<usize>],
+    spell_suggestions: &[(Range<usize>, Option<String>)],
+    grammar_issues: &[GrammarIssue],
+) -> PreflightReport {
+    let mut report = PreflightReport {
+        doc_label: doc_label.to_string(),
+        ..Default::default()
+    };
+    let mut covered_ranges: Vec<Range<usize>> = Vec::new();
+
+    for issue in grammar_issues {
+        let cat = match issue.rule_name.as_str() {
+            RULE_PROJECT_TYPO => {
+                report.counts.project_typos += 1;
+                "Project Typo"
+            }
+            RULE_STYLE_GUIDE => {
+                report.counts.style_guide += 1;
+                "Style Guide"
+            }
+            RULE_ACRONYM_FIRST_USE => {
+                report.counts.acronyms += 1;
+                "Acronym"
+            }
+            RULE_CLARITY_BLOAT => {
+                report.counts.clarity += 1;
+                "Clarity"
+            }
+            RULE_WORD_ECHO => {
+                report.counts.echoes += 1;
+                "Echo"
+            }
+            RULE_STYLE_CONSISTENCY => {
+                report.counts.consistency += 1;
+                "Consistency"
+            }
+            RULE_MARKDOWN_STRUCTURE => {
+                report.counts.structure += 1;
+                "Structure"
+            }
+            _ => {
+                report.counts.grammar += 1;
+                "Grammar"
+            }
+        };
+        covered_ranges.push(issue.byte_range.clone());
+        let snippet = text
+            .get(issue.byte_range.clone())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(48)
+            .collect();
+        report.items.push(PreflightItem {
+            category: cat,
+            line: byte_offset_to_line_1based(text, issue.byte_range.start),
+            byte_range: issue.byte_range.clone(),
+            snippet,
+            message: issue.message.clone(),
+            rule_name: issue.rule_name.clone(),
+            suggestion: issue.suggestions.first().map(|s| s.replacement.clone()),
+        });
+    }
+
+    for r in spell_ranges {
+        let already_project_typo = covered_ranges
+            .iter()
+            .any(|cr| cr.start < r.end && r.start < cr.end);
+        if already_project_typo {
+            continue;
+        }
+        report.counts.typos += 1;
+        let word = text.get(r.clone()).unwrap_or("").to_string();
+        let sugg = spell_suggestions
+            .iter()
+            .find(|(sr, _)| sr == r)
+            .and_then(|(_, s)| s.clone());
+        report.items.push(PreflightItem {
+            category: "Spelling",
+            line: byte_offset_to_line_1based(text, r.start),
+            byte_range: r.clone(),
+            snippet: word.clone(),
+            message: format!("Possible misspelling: \"{word}\""),
+            rule_name: "Spelling".to_string(),
+            suggestion: sugg,
+        });
+    }
+
+    report
+        .items
+        .sort_by_key(|item| (item.byte_range.start, item.byte_range.end));
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1760,5 +2786,98 @@ mod tests {
         assert!(md.contains("14.0 words/sentence"));
         assert!(md.contains("auto-learned"));
         assert!(md.contains("`just` (9)"));
+    }
+
+    #[test]
+    fn phase_1_1a_style_guide_acronyms_clarity_markdown_and_preflight_work() {
+        // 1. Live style-guide.md rules (banned words + Third-Person POV outside dialogue)
+        let sg_md = "# Style Guide\n\nPOV: Third-person\nTense: Past\nDialect: US\n\n## Avoid\n- suddenly\n- very unique\n";
+        let rules = parse_style_guide_rules(sg_md);
+        assert_eq!(rules.pov, Some(StylePov::ThirdPerson));
+        assert_eq!(rules.tense, Some(StyleTense::Past));
+        assert_eq!(rules.dialect, Some(GrammarDialect::American));
+        assert!(rules.banned_words.iter().any(|w| w == "suddenly"));
+
+        let prose = "She paused. \"I will go,\" she said. Suddenly I stepped onto the pier.";
+        let sg_issues = check_style_guide_issues(prose, &rules, &[], None, None);
+        // Must flag "Suddenly" (banned) and unquoted "I" (POV drift), while NEVER flagging quoted "I"!
+        assert!(
+            sg_issues
+                .iter()
+                .any(|i| i.rule_name == RULE_STYLE_GUIDE && prose[i.byte_range.clone()].eq_ignore_ascii_case("suddenly")),
+            "expected banned word 'Suddenly' flagged, got {sg_issues:?}"
+        );
+        let pov_hits: Vec<&GrammarIssue> = sg_issues
+            .iter()
+            .filter(|i| i.message.contains("POV"))
+            .collect();
+        assert_eq!(
+            pov_hits.len(),
+            1,
+            "expected exactly 1 POV hit (only unquoted 'I', skipping dialogue), got {pov_hits:?}"
+        );
+        assert!(pov_hits[0].byte_range.start > prose.find("said.").unwrap());
+
+        // 2. Acronym first-use & redundant re-expansion (universal acronyms like API/JSON/PDF skipped)
+        let acr_text = "Our API outputs JSON and uses ZQX telemetry. Later we enabled Zero Quantum Exchange (ZQX) again and repeated Zero Quantum Exchange (ZQX).";
+        let acr_issues = check_acronym_issues(acr_text, GrammarMode::Standard, &[], None, None);
+        assert!(
+            acr_issues
+                .iter()
+                .any(|i| i.rule_name == RULE_ACRONYM_FIRST_USE && i.message.contains("ZQX")),
+            "expected undefined first-use or redundant acronym issue for ZQX, got {acr_issues:?}"
+        );
+        assert!(
+            !acr_issues
+                .iter()
+                .any(|i| i.message.contains("API") || i.message.contains("JSON")),
+            "universal acronyms API/JSON must never be flagged"
+        );
+
+        let defined_first = "We built the Zero Quantum Exchange (ZQX) last year. ZQX runs fast.";
+        let clean_acr = check_acronym_issues(defined_first, GrammarMode::Standard, &[], None, None);
+        assert!(
+            clean_acr.is_empty(),
+            "properly defined acronym must not be flagged: {clean_acr:?}"
+        );
+
+        // 3. Clarity / Plain-English compression
+        let bloat = "We need to make a decision and utilize the tool in order to finish.";
+        let clarity = check_clarity_issues(bloat, GrammarMode::Standard, &[], None, None);
+        assert!(clarity.iter().any(|i| i.rule_name == RULE_CLARITY_BLOAT
+            && i.suggestions.first().map(|s| s.replacement.as_str()) == Some("decide")));
+        assert!(clarity.iter().any(|i| i.rule_name == RULE_CLARITY_BLOAT
+            && i.suggestions.first().map(|s| s.replacement.as_str()) == Some("use")));
+        assert!(clarity.iter().any(|i| i.rule_name == RULE_CLARITY_BLOAT
+            && i.suggestions.first().map(|s| s.replacement.as_str()) == Some("to")));
+
+        // 4. Structural Markdown checks (broken internal #anchor + unclosed **bold)
+        let broken_md = "# Intro\n\n## Budget Overview\n\nSee [details](#budget-overvew) and **unclosed bold line\n";
+        let struct_issues = check_markdown_structure_issues(broken_md, Some("plan.md"), &[], None);
+        assert!(
+            struct_issues.iter().any(|i| i.rule_name == RULE_MARKDOWN_STRUCTURE
+                && i.message.contains("#budget-overvew")
+                && i.suggestions.first().map(|s| s.replacement.as_str()) == Some("#budget-overview")),
+            "expected broken anchor suggestion #budget-overview, got {struct_issues:?}"
+        );
+        assert!(
+            struct_issues.iter().any(|i| i.rule_name == RULE_MARKDOWN_STRUCTURE
+                && i.message.contains("Unclosed")),
+            "expected unclosed **bold issue, got {struct_issues:?}"
+        );
+
+        // 5. Pre-Flight Proofread Checklist aggregation
+        let mut combined = Vec::new();
+        combined.extend(sg_issues);
+        combined.extend(acr_issues);
+        combined.extend(clarity);
+        let report = build_preflight_report("chapter1.md", prose, &[], &[], &combined);
+        assert!(report.counts.style_guide >= 1);
+        assert!(report.counts.acronyms >= 1);
+        assert!(report.counts.clarity >= 1);
+        let strip = report.counts.summary_strip();
+        assert!(strip.contains("style-guide") && strip.contains("acronym"), "strip={strip}");
+        let md = report.format_markdown();
+        assert!(md.contains("Pre-Flight Proofread Checklist"), "md={md}");
     }
 }

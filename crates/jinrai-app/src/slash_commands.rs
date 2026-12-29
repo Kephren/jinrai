@@ -986,6 +986,10 @@ impl JinraiApp {
                             self.toggle_spellcheck(cx);
                             return None;
                         }
+                        "/preflight" => {
+                            self.run_preflight_check(true, window, cx);
+                            return None;
+                        }
                         "/grammar" => {
                             match parse_grammar_args(&arg) {
                                 GrammarCommand::SetEnabled(on) => {

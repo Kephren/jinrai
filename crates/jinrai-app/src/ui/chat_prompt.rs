@@ -127,6 +127,8 @@ impl JinraiApp {
         let low_raw = raw_query.to_ascii_lowercase();
         let query_str = if let Some(rest) = low_raw
             .strip_prefix("ws:")
+            .or_else(|| low_raw.strip_prefix("concept:"))
+            .or_else(|| low_raw.strip_prefix("meaning:"))
             .or_else(|| low_raw.strip_prefix("chat:"))
             .or_else(|| low_raw.strip_prefix("meta:"))
             .or_else(|| low_raw.strip_prefix("guide:"))
@@ -176,8 +178,10 @@ impl JinraiApp {
                 ..Default::default()
             };
             let ws_len = self.results.global_search_ws_hits.len();
+            let ws_sem_len = self.results.global_search_ws_semantic_hits.len();
             let guide_len = self.results.global_search_guide_hits.len();
             let has_ws_hits = ws_len > 0;
+            let has_ws_sem_hits = ws_sem_len > 0;
             let has_chat_hits = self
                 .results
                 .global_search_hits
@@ -190,11 +194,13 @@ impl JinraiApp {
                 .any(|h| h.role == "settings");
             let has_guide_hits = guide_len > 0;
             let show_group_headers = (usize::from(has_ws_hits)
+                + usize::from(has_ws_sem_hits)
                 + usize::from(has_chat_hits)
                 + usize::from(has_meta_hits)
                 + usize::from(has_guide_hits))
                 > 1
                 || has_ws_hits
+                || has_ws_sem_hits
                 || has_guide_hits;
 
             let section_hdr = |label: &'static str, count: usize| {
@@ -583,6 +589,180 @@ impl JinraiApp {
                 );
             }
 
+            if has_ws_sem_hits {
+                results_col =
+                    results_col.child(section_hdr("Workspace (By Meaning)", ws_sem_len));
+                for (sem_idx, (hit, sim)) in
+                    self.results.global_search_ws_semantic_hits.iter().enumerate()
+                {
+                    let selected =
+                        (guide_len + ws_len + sem_idx) == self.results.global_search_selected_idx;
+                    let row_bg = if selected {
+                        theme.primary.opacity(0.14)
+                    } else {
+                        theme.background
+                    };
+                    let row_border = if selected {
+                        theme.primary
+                    } else {
+                        theme.border.opacity(0.65)
+                    };
+                    let pct = (sim * 100.0).round().clamp(0.0, 100.0) as u32;
+                    let pin_target = hit.to_pin();
+                    let is_pinned = self
+                        .workspace
+                        .pinned_context
+                        .iter()
+                        .any(|p| p.same_target(&pin_target));
+                    let pin_btn_target = pin_target.clone();
+                    results_col = results_col.child(
+                        div()
+                            .id(SharedString::from(format!("gsearch-ws-sem-hit-{sem_idx}")))
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(row_border)
+                            .bg(row_bg)
+                            .hover(|s| {
+                                if selected {
+                                    s
+                                } else {
+                                    s.bg(theme.list_hover).border_color(theme.border)
+                                }
+                            })
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.accept_workspace_semantic_hit(sem_idx, window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(theme.primary.opacity(0.16))
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(theme.primary)
+                                                    .child(format!("{pct}% match")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(theme.foreground)
+                                                    .truncate()
+                                                    .child(hit.rel_path.clone()),
+                                            )
+                                            .when(!hit.node_addr.is_empty(), |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1p5()
+                                                        .py_0p5()
+                                                        .rounded_sm()
+                                                        .bg(theme.secondary)
+                                                        .text_base()
+                                                        .font_family(theme.mono_font_family.clone())
+                                                        .text_color(theme.foreground)
+                                                        .child(format!("::{}", hit.node_addr)),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_shrink_0()
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "gsearch-ws-sem-pin-{sem_idx}"
+                                                    )))
+                                                    .test_support()
+                                                    .w(px(24.))
+                                                    .h(px(24.))
+                                                    .rounded_sm()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_color(if is_pinned {
+                                                        theme.primary
+                                                    } else {
+                                                        theme.muted_foreground
+                                                    })
+                                                    .hover(|s| {
+                                                        s.bg(theme.primary.opacity(0.14))
+                                                            .text_color(theme.primary)
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            this.toggle_workspace_pin(
+                                                                pin_btn_target.clone(),
+                                                                cx,
+                                                            );
+                                                            cx.stop_propagation();
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        Icon::new(if is_pinned {
+                                                            IconName::PinOff
+                                                        } else {
+                                                            IconName::Pin
+                                                        })
+                                                        .xsmall(),
+                                                    ),
+                                            )
+                                            .when(selected, |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.primary)
+                                                        .child("Enter ↵"),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_base()
+                                    .line_height(px(20.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(hit.snippet.clone()),
+                            ),
+                    );
+                }
+            }
+
             // Session chat history & Metadata FTS5 hits
             let chat_count = self
                 .results
@@ -604,7 +784,7 @@ impl JinraiApp {
                         emitted_meta_hdr = true;
                     }
                 }
-                let combined_idx = guide_len + ws_len + idx;
+                let combined_idx = guide_len + ws_len + ws_sem_len + idx;
                 let selected = combined_idx == self.results.global_search_selected_idx;
                 let is_current_session = hit.session_id == self.active_session_id;
                 let row_bg = if selected {
@@ -2038,6 +2218,12 @@ impl JinraiApp {
                         ),
                 )
             })
+            .when(self.prompt.triage_open, |el| {
+                el.child(self.render_triage_walk_bar(cx))
+            })
+            .when(self.prompt.preflight_open, |el| {
+                el.child(self.render_preflight_strip(cx))
+            })
             .child(if self.doc.active_table_editor.is_some() {
                 div()
                     .flex_1()
@@ -2106,6 +2292,7 @@ impl JinraiApp {
                                 let grammar_for_menu = self.prompt.grammar_issues_shared.clone();
                                 let grammar_on = self.prompt.grammar_enabled;
                                 let grammar_mode_lbl = self.prompt.grammar_mode.label();
+                                let has_ws_for_menu = self.workspace.dir.is_some();
                                 Editor::new(&self.prompt.input)
                                     .aria_label("Prompt input")
                                     .gutter_style(
@@ -2120,6 +2307,20 @@ impl JinraiApp {
                                             ed.context_menu_offset().unwrap_or_else(|| ed.cursor());
                                         let mis = ed.context_menu_misspelling(cx);
                                         let mut menu = spelling_context_menu(menu, mis.as_ref());
+                                        if let Some(ref m) = mis {
+                                            if has_ws_for_menu {
+                                                menu = menu.menu(
+                                                    format!("Add “{}” to Project Dict", m.word),
+                                                    Box::new(LearnWordProjectAtCursor),
+                                                );
+                                            }
+                                            menu = menu
+                                                .menu(
+                                                    format!("Ignore “{}” for Session", m.word),
+                                                    Box::new(IgnoreWordSessionAtCursor),
+                                                )
+                                                .separator();
+                                        }
                                         if grammar_on
                                             && let Ok(issues) = grammar_for_menu.lock()
                                             && let Some(issue) = issues.iter().find(|i| {
@@ -2692,14 +2893,14 @@ impl JinraiApp {
                                         .hover(|s| s.border_color(cx.theme().primary))
                                         .tooltip(move |window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Quiet Grammar active — click to jump to next note • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle"),
+                                                sc_hint("Quiet Grammar active — click or F8 to open Triage Walk Bar • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle"),
                                             )
                                             .build(window, cx)
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
-                                                this.jump_to_next_grammar_issue(window, cx);
+                                                this.jump_to_writing_issue(true, window, cx);
                                                 cx.stop_propagation();
                                             }),
                                         )
@@ -2712,6 +2913,25 @@ impl JinraiApp {
                                         )
                                         .child(pill_txt),
                                 )
+                            })
+                            .child({
+                                let mut btn = Button::new("prompt-preflight-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::ShieldCheck))
+                                    .tooltip("Pre-Flight Proofread Checklist (/preflight — 0-tk local audit)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.prompt.preflight_open {
+                                            this.prompt.preflight_open = false;
+                                            cx.notify();
+                                        } else {
+                                            this.run_preflight_check(false, window, cx);
+                                        }
+                                    }));
+                                if self.prompt.preflight_open {
+                                    btn = btn.primary();
+                                }
+                                btn
                             }),
                     )
                     .child(
@@ -3596,6 +3816,7 @@ impl JinraiApp {
             let grammar_for_menu = self.prompt.grammar_issues_shared.clone();
             let grammar_on = self.prompt.grammar_enabled;
             let grammar_mode_lbl = self.prompt.grammar_mode.label();
+            let has_ws_for_menu = self.workspace.dir.is_some();
             let mut ed = Editor::new(&self.prompt.input)
                 .aria_label("Zen writing canvas")
                 .text_size(px(doc_px))
@@ -3610,6 +3831,20 @@ impl JinraiApp {
                     let target_offset = ed.context_menu_offset().unwrap_or_else(|| ed.cursor());
                     let mis = ed.context_menu_misspelling(cx);
                     let mut menu = spelling_context_menu(menu, mis.as_ref());
+                    if let Some(ref m) = mis {
+                        if has_ws_for_menu {
+                            menu = menu.menu(
+                                format!("Add “{}” to Project Dict", m.word),
+                                Box::new(LearnWordProjectAtCursor),
+                            );
+                        }
+                        menu = menu
+                            .menu(
+                                format!("Ignore “{}” for Session", m.word),
+                                Box::new(IgnoreWordSessionAtCursor),
+                            )
+                            .separator();
+                    }
                     if grammar_on
                         && let Ok(issues) = grammar_for_menu.lock()
                         && let Some(issue) = issues.iter().find(|i| {
@@ -4187,343 +4422,9 @@ impl JinraiApp {
                             ),
                     ),
             )
-            .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
-                let total = self.workspace.pending_approvals.len();
-                let pos = self.workspace.pending_idx + 1;
-                let title_lbl = if total > 1 {
-                    format!(
-                        "Proposed AI edits ({pos} of {total}): {} (+{} / -{})",
-                        pending.rel_path, pending.diff.added, pending.diff.removed
-                    )
-                } else {
-                    format!(
-                        "Proposed AI edit: {} (+{} / -{})",
-                        pending.rel_path, pending.diff.added, pending.diff.removed
-                    )
-                };
-                el.child(
-                    div()
-                        .id("jinrai-zen-approval-bar")
-                        .test_support()
-                        .flex_shrink_0()
-                        .w_full()
-                        .px_4()
-                        .py_2()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .bg(theme.title_bar)
-                        .border_b_1()
-                        .border_color(primary)
-                        .child(
-                            div()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(fg)
-                                .child(title_lbl),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    Button::new("zen-reject-btn")
-                                        .outline()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::X))
-                                        .label(sc_hint("Reject (Alt+N)"))
-                                        .tooltip(sc_hint("Reject pending Workspace file edit (Alt+N)"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.resolve_pending_ws_approval(
-                                                false,
-                                                Some(window),
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new("zen-approve-btn")
-                                        .primary()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::Check))
-                                        .label(sc_hint("Approve (Alt+Y)"))
-                                        .tooltip(sc_hint("Apply pending Workspace file edit to disk (Alt+Y)"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.resolve_pending_ws_approval(
-                                                true,
-                                                Some(window),
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .when(total > 1, |row| {
-                                    row.child(
-                                        Button::new("zen-approve-all-btn")
-                                            .primary()
-                                            .large().h(px(28.)).px_2()
-                                            .label(format!("Approve All ({total})"))
-                                            .tooltip(sc_hint("Approve and apply all queued Workspace file edits (Alt+Shift+Y)"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.approve_all_pending_ws_approvals(
-                                                    Some(window),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                }),
-                        ),
-                )
-            })
+            .children(self.render_zen_strips(cx))
             .child(stage)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .min_h(px(32.))
-                    .px_4()
-                    .py_1()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_x_3()
-                    .gap_y_1()
-                    .bg(secondary.opacity(0.55))
-                    .border_t_1()
-                    .border_color(border.opacity(0.55))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(self.prompt.vim_enabled, |el| {
-                                el.child(if is_vim_cmd {
-                                    div()
-                                        .w(px(260.))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .font_bold()
-                                                .text_color(primary)
-                                                .child(":"),
-                                        )
-                                        .child(
-                                            div().flex_1().min_w_0().child(
-                                                Input::new(&self.prompt.vim_cmd_input)
-                                                    .id("zen-vim-cmd-input")
-                                                    .aria_label("Vim Ex command")
-                                                    .text_base(),
-                                            ),
-                                        )
-                                        .into_any_element()
-                                } else {
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .font_semibold()
-                                        .text_color(primary)
-                                        .child(vim_badge_text)
-                                        .into_any_element()
-                                })
-                            })
-                            .child(
-                                div()
-                                    .id("jinrai-zen-status")
-                                    .test_support()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_base()
-                                    .text_color(fg.opacity(0.84))
-                                    .truncate()
-                                    .child(sc_hint(&self.status_text)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .when(self.prompt.last_underline_count > 0, |row| {
-                                let total_notes = self.prompt.last_underline_count;
-                                let note_lbl = if total_notes == 1 {
-                                    "1 note".to_string()
-                                } else {
-                                    format!("{total_notes} notes")
-                                };
-                                row.child(
-                                    div()
-                                        .id("zen-issues-pill")
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .px_1p5()
-                                        .py(px(1.))
-                                        .rounded_sm()
-                                        .border_1()
-                                        .border_color(theme.warning.opacity(0.45))
-                                        .text_base()
-                                        .text_color(theme.warning)
-                                        .hover(|s| s.border_color(primary))
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Spelling & grammar notes — click or F8 next • right-click or Shift+F8 prev • Ctrl+Space fix (Vim: ]s / [s / z= / zg)"),
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, window, cx| {
-                                                this.jump_to_writing_issue(true, window, cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(|this, _, window, cx| {
-                                                this.jump_to_writing_issue(false, window, cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child(note_lbl),
-                                )
-                            })
-                            .when(self.prompt.grammar_enabled, |row| {
-                                let mode_lbl = self.prompt.grammar_mode.label().to_string();
-                                row.child(
-                                    div()
-                                        .id("zen-grammar-pill")
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .px_1p5()
-                                        .py(px(1.))
-                                        .rounded_sm()
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_base()
-                                        .text_color(muted_fg)
-                                        .hover(|s| s.border_color(primary))
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Grammar mode — click or Alt+Shift+M to cycle (Light • Standard • Strict)"),
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.cycle_grammar_mode(cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.cycle_grammar_mode(cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child(mode_lbl),
-                                )
-                            })
-                            .child({
-                                let btn = Button::new("zen-vim-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Terminal))
-                                    .tooltip(sc_hint("Toggle Prompt Vim mode (Alt+Shift+V • ]s/[s issues • z= fix • zg learn • K Lexicon)"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_vim_mode(window, cx);
-                                    }));
-                                if self.prompt.vim_enabled {
-                                    btn.primary()
-                                } else {
-                                    btn
-                                }
-                            })
-                            .child({
-                                let btn = Button::new("zen-spell-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::SpellCheck))
-                                    .tooltip(sc_hint("Toggle live Hunspell spellcheck (Alt+Shift+S • F8 jump • Ctrl+Space fix)"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_spellcheck(cx);
-                                    }));
-                                if self.prompt.spell_enabled {
-                                    btn.primary()
-                                } else {
-                                    btn
-                                }
-                            })
-                            .child({
-                                let g_tip = sc_hint(&if self.prompt.grammar_enabled {
-                                    format!(
-                                        "Grammar ON ({} • {}) — Alt+Shift+G toggle • Alt+Shift+M cycle mode",
-                                        self.prompt.grammar_mode.label(),
-                                        self.prompt.grammar_dialect.label()
-                                    )
-                                } else {
-                                    format!(
-                                        "Toggle quiet local Grammar check (OFF • mode: {} • Alt+Shift+G • Alt+Shift+M)",
-                                        self.prompt.grammar_mode.label()
-                                    )
-                                });
-                                let btn = Button::new("zen-grammar-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Feather))
-                                    .tooltip(g_tip)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_grammar(cx);
-                                    }));
-                                if self.prompt.grammar_enabled {
-                                    btn.primary()
-                                } else {
-                                    btn
-                                }
-                            })
-                            .child({
-                                let ac_tip = if self.prompt.autocorrect_enabled {
-                                    "Safe Auto-Correct ON — fixes unambiguous typos & double-caps on Space (Backspace immediately undoes)"
-                                } else {
-                                    "Toggle Safe Auto-Correct (OFF • fixes unambiguous typos & double-caps on Space • Backspace undoes)"
-                                };
-                                let btn = Button::new("zen-autocorrect-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Replace))
-                                    .tooltip(ac_tip)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_autocorrect(cx);
-                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-                                    }));
-                                if self.prompt.autocorrect_enabled {
-                                    btn.primary()
-                                } else {
-                                    btn
-                                }
-                            })
-                            .child(
-                                Button::new("app-help-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::CircleQuestionMark))
-                                    .tooltip(sc_hint("Help & Shortcuts (F1 • Ctrl+/)"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.show_shortcuts_doc(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
+            .child(self.render_zen_footer_bar(is_vim_cmd, vim_badge_text, cx))
             .when(
                 self.prompt.history_popup_open && !self.has_blocking_modal_overlay(),
                 |el| el.child(self.render_history_popup(cx)),
@@ -6026,6 +5927,11 @@ impl JinraiApp {
             GrammarSeverity::Style => theme.primary,
         };
         let badge = match issue.rule_name.as_str() {
+            RULE_PROJECT_TYPO => "Project Typo".to_string(),
+            RULE_STYLE_GUIDE => "Style Guide".to_string(),
+            RULE_ACRONYM_FIRST_USE => "Acronym".to_string(),
+            RULE_CLARITY_BLOAT => "Clarity".to_string(),
+            RULE_MARKDOWN_STRUCTURE => "Structure".to_string(),
             RULE_WORD_ECHO => "Echo (Lexicon)".to_string(),
             RULE_STYLE_CONSISTENCY => "Consistency".to_string(),
             RULE_CONFUSABLE_WORD => "Confusable Word".to_string(),
@@ -6112,6 +6018,796 @@ impl JinraiApp {
         )
         .with_priority(3)
         .into_any_element()
+    }
+
+    #[inline(never)]
+    pub(crate) fn render_zen_footer_bar(
+        &self,
+        is_vim_cmd: bool,
+        vim_badge_text: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let primary = theme.primary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        div()
+            .flex_shrink_0()
+            .min_h(px(32.))
+            .px_4()
+            .py_1()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x_3()
+            .gap_y_1()
+            .bg(secondary.opacity(0.55))
+            .border_t_1()
+            .border_color(border.opacity(0.55))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(self.prompt.vim_enabled, |el| {
+                        el.child(if is_vim_cmd {
+                            div()
+                                .w(px(260.))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .font_bold()
+                                        .text_color(primary)
+                                        .child(":"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.prompt.vim_cmd_input)
+                                            .id("zen-vim-cmd-input")
+                                            .aria_label("Vim Ex command")
+                                            .text_base(),
+                                    ),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_shrink_0()
+                                .text_base()
+                                .font_family(theme.mono_font_family.clone())
+                                .font_semibold()
+                                .text_color(primary)
+                                .child(vim_badge_text)
+                                .into_any_element()
+                        })
+                    })
+                    .child(
+                        div()
+                            .id("jinrai-zen-status")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .text_base()
+                            .text_color(fg.opacity(0.84))
+                            .truncate()
+                            .child(sc_hint(&self.status_text)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when(self.prompt.last_underline_count > 0, |row| {
+                        let total_notes = self.prompt.last_underline_count;
+                        let note_lbl = if total_notes == 1 {
+                            "1 note".to_string()
+                        } else {
+                            format!("{total_notes} notes")
+                        };
+                        row.child(
+                            div()
+                                .id("zen-issues-pill")
+                                .test_support()
+                                .cursor_pointer()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme.warning.opacity(0.45))
+                                .text_base()
+                                .text_color(theme.warning)
+                                .hover(|s| s.border_color(primary))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        sc_hint("Spelling & grammar notes — click or F8 next • right-click or Shift+F8 prev • Ctrl+Space fix (Vim: ]s / [s / z= / zg)"),
+                                    )
+                                    .build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.jump_to_writing_issue(true, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.jump_to_writing_issue(false, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(note_lbl),
+                        )
+                    })
+                    .when(self.prompt.grammar_enabled, |row| {
+                        let mode_lbl = self.prompt.grammar_mode.label().to_string();
+                        row.child(
+                            div()
+                                .id("zen-grammar-pill")
+                                .test_support()
+                                .cursor_pointer()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(border)
+                                .text_base()
+                                .text_color(muted_fg)
+                                .hover(|s| s.border_color(primary))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        sc_hint("Grammar mode — click or Alt+Shift+M to cycle (Light • Standard • Strict)"),
+                                    )
+                                    .build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.cycle_grammar_mode(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.cycle_grammar_mode(cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(mode_lbl),
+                        )
+                    })
+                    .child({
+                        let mut btn = Button::new("zen-preflight-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ShieldCheck))
+                            .tooltip("Pre-Flight Proofread Checklist (/preflight — 0-tk local audit)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.prompt.preflight_open {
+                                    this.prompt.preflight_open = false;
+                                    cx.notify();
+                                } else {
+                                    this.run_preflight_check(false, window, cx);
+                                }
+                            }));
+                        if self.prompt.preflight_open {
+                            btn = btn.primary();
+                        }
+                        btn
+                    })
+                    .child({
+                        let btn = Button::new("zen-vim-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Terminal))
+                            .tooltip(sc_hint("Toggle Prompt Vim mode (Alt+Shift+V • ]s/[s issues • z= fix • zg learn • K Lexicon)"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_vim_mode(window, cx);
+                            }));
+                        if self.prompt.vim_enabled {
+                            btn.primary()
+                        } else {
+                            btn
+                        }
+                    })
+                    .child({
+                        let btn = Button::new("zen-spell-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::SpellCheck))
+                            .tooltip(sc_hint("Toggle live Hunspell spellcheck (Alt+Shift+S • F8 jump • Ctrl+Space fix)"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_spellcheck(cx);
+                            }));
+                        if self.prompt.spell_enabled {
+                            btn.primary()
+                        } else {
+                            btn
+                        }
+                    })
+                    .child({
+                        let g_tip = sc_hint(&if self.prompt.grammar_enabled {
+                            format!(
+                                "Grammar ON ({} • {}) — Alt+Shift+G toggle • Alt+Shift+M cycle mode",
+                                self.prompt.grammar_mode.label(),
+                                self.prompt.grammar_dialect.label()
+                            )
+                        } else {
+                            format!(
+                                "Toggle quiet local Grammar check (OFF • mode: {} • Alt+Shift+G • Alt+Shift+M)",
+                                self.prompt.grammar_mode.label()
+                            )
+                        });
+                        let btn = Button::new("zen-grammar-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Feather))
+                            .tooltip(g_tip)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_grammar(cx);
+                            }));
+                        if self.prompt.grammar_enabled {
+                            btn.primary()
+                        } else {
+                            btn
+                        }
+                    })
+                    .child({
+                        let ac_tip = if self.prompt.autocorrect_enabled {
+                            "Safe Auto-Correct ON — fixes unambiguous typos & double-caps on Space (Backspace immediately undoes)"
+                        } else {
+                            "Toggle Safe Auto-Correct (OFF • fixes unambiguous typos & double-caps on Space • Backspace undoes)"
+                        };
+                        let btn = Button::new("zen-autocorrect-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Replace))
+                            .tooltip(ac_tip)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_autocorrect(cx);
+                                this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                            }));
+                        if self.prompt.autocorrect_enabled {
+                            btn.primary()
+                        } else {
+                            btn
+                        }
+                    })
+                    .child(
+                        Button::new("app-help-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::CircleQuestionMark))
+                            .tooltip(sc_hint("Help & Shortcuts (F1 • Ctrl+/)"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_shortcuts_doc(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    pub(crate) fn render_zen_strips(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut strips: Vec<AnyElement> = Vec::new();
+        if let Some(pending) = self.current_pending_ws_approval().cloned() {
+            let theme = cx.theme();
+            let primary = theme.primary;
+            let fg = theme.foreground;
+            let total = self.workspace.pending_approvals.len();
+            let pos = self.workspace.pending_idx + 1;
+            let title_lbl = if total > 1 {
+                format!(
+                    "Proposed AI edits ({pos} of {total}): {} (+{} / -{})",
+                    pending.rel_path, pending.diff.added, pending.diff.removed
+                )
+            } else {
+                format!(
+                    "Proposed AI edit: {} (+{} / -{})",
+                    pending.rel_path, pending.diff.added, pending.diff.removed
+                )
+            };
+            strips.push(
+                div()
+                    .id("jinrai-zen-approval-bar")
+                    .test_support()
+                    .flex_shrink_0()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .bg(theme.title_bar)
+                    .border_b_1()
+                    .border_color(primary)
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(title_lbl),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("zen-reject-btn")
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .icon(Icon::new(IconName::X))
+                                    .label(sc_hint("Reject (Alt+N)"))
+                                    .tooltip(sc_hint("Reject pending Workspace file edit (Alt+N)"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.resolve_pending_ws_approval(false, Some(window), cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("zen-approve-btn")
+                                    .primary()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .icon(Icon::new(IconName::Check))
+                                    .label(sc_hint("Approve (Alt+Y)"))
+                                    .tooltip(sc_hint(
+                                        "Apply pending Workspace file edit to disk (Alt+Y)",
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.resolve_pending_ws_approval(true, Some(window), cx);
+                                    })),
+                            )
+                            .when(total > 1, |row| {
+                                row.child(
+                                    Button::new("zen-approve-all-btn")
+                                        .primary()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label(format!("Approve All ({total})"))
+                                        .tooltip(sc_hint(
+                                            "Approve and apply all queued Workspace file edits (Alt+Shift+Y)",
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.approve_all_pending_ws_approvals(
+                                                Some(window),
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.prompt.triage_open {
+            strips.push(self.render_triage_walk_bar(cx));
+        }
+        if self.prompt.preflight_open {
+            strips.push(self.render_preflight_strip(cx));
+        }
+        strips
+    }
+
+    /// Phase 1.1A #15: Compact docked Triage Walk Bar (`F8` / `Shift+F8` / `]s` / `[s`).
+    #[inline(never)]
+    pub(crate) fn render_triage_walk_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let Some((idx, total, issue)) = self.current_triage_issue(cx) else {
+            return div().into_any_element();
+        };
+        let badge = match issue.rule_name.as_str() {
+            RULE_PROJECT_TYPO => "Project Typo",
+            RULE_STYLE_GUIDE => "Style Guide",
+            RULE_ACRONYM_FIRST_USE => "Acronym",
+            RULE_CLARITY_BLOAT => "Clarity",
+            RULE_MARKDOWN_STRUCTURE => "Structure",
+            RULE_WORD_ECHO => "Echo",
+            RULE_STYLE_CONSISTENCY => "Consistency",
+            RULE_CONFUSABLE_WORD => "Confusable",
+            "Spelling" => "Spelling",
+            _ => "Grammar",
+        };
+        let accent = if issue.is_project_typo || issue.is_spelling {
+            theme.danger
+        } else {
+            theme.warning
+        };
+        let has_ws = self.workspace.dir.is_some();
+        let show_mute = issue.rule_name != "Spelling";
+        let is_focused = self.prompt.triage_focused;
+
+        let mut actions = div().flex().flex_wrap().items_center().gap_1();
+        for (si, sug) in issue.suggestions.iter().take(3).enumerate() {
+            let lbl = if sug.is_empty() {
+                format!("[{}] Remove", si + 1)
+            } else {
+                format!("[{}] {sug}", si + 1)
+            };
+            actions = actions.child(
+                Button::new(SharedString::from(format!("triage-fix-{si}")))
+                    .outline()
+                    .small()
+                    .label(lbl)
+                    .tooltip(format!("Apply suggestion {} (press {} in Triage mode)", si + 1, si + 1))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.triage_apply_suggestion(si, window, cx);
+                    })),
+            );
+        }
+        if issue.is_spelling {
+            if has_ws {
+                actions = actions.child(
+                    Button::new("triage-dict-ws")
+                        .outline()
+                        .small()
+                        .label("[d] Proj Dict")
+                        .tooltip("Add to Workspace dictionary .jinrai/dictionary.txt (key d)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.triage_learn_workspace(window, cx);
+                        })),
+                );
+            }
+            actions = actions
+                .child(
+                    Button::new("triage-dict-global")
+                        .outline()
+                        .small()
+                        .label("[D] Global")
+                        .tooltip("Add to Global personal dictionary (key Shift+D)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.triage_learn_global(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("triage-ignore-session")
+                        .outline()
+                        .small()
+                        .label("[i] Ignore")
+                        .tooltip("Ignore for this session only (key i)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.triage_ignore_session(window, cx);
+                        })),
+                );
+        }
+        if show_mute {
+            actions = actions.child(
+                Button::new("triage-mute-rule")
+                    .outline()
+                    .small()
+                    .label("[r] Mute")
+                    .tooltip(format!("Mute rule `{}` (key r)", issue.rule_name))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.triage_mute_rule(window, cx);
+                    })),
+            );
+        }
+        actions = actions
+            .child(
+                Button::new("triage-lexicon")
+                    .outline()
+                    .small()
+                    .label("[l] Lexicon")
+                    .tooltip(sc_hint("Open word in Lexicon (Alt+L / key l)"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.triage_open_lexicon(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("triage-ask-ai")
+                    .outline()
+                    .small()
+                    .label("[a] Ask AI")
+                    .tooltip("Ask AI Companion to rewrite this sentence (key a)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.triage_ask_ai_sentence(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("triage-edit-btn")
+                    .outline()
+                    .small()
+                    .label("[e] Edit")
+                    .tooltip("Return cursor to editor to edit manually (key e / Enter / Esc)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_triage_bar(window, cx);
+                    })),
+            );
+
+        let bar_border = if is_focused {
+            theme.primary
+        } else {
+            accent.opacity(0.55)
+        };
+        let mut bar = div()
+            .id("jinrai-triage-bar")
+            .test_support()
+            .track_focus(&self.prompt.triage_focus)
+            .flex_shrink_0()
+            .w_full()
+            .px_2p5()
+            .py_1p5()
+            .rounded_sm()
+            .bg(if is_focused {
+                theme.primary.opacity(0.08)
+            } else {
+                theme.title_bar
+            })
+            .border_color(bar_border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.prompt.triage_focus, cx);
+                    cx.notify();
+                }),
+            );
+        bar = if is_focused { bar.border_2() } else { bar.border_1() };
+        bar.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .id("jinrai-triage-focus-pill")
+                                .test_support()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .bg(if is_focused {
+                                    theme.primary
+                                } else {
+                                    theme.secondary
+                                })
+                                .text_base()
+                                .font_semibold()
+                                .text_color(if is_focused {
+                                    theme.primary_foreground
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(if is_focused {
+                                    "TRIAGE KEYS"
+                                } else {
+                                    "F8 / Click for keys"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .bg(accent.opacity(0.16))
+                                .text_base()
+                                .font_semibold()
+                                .text_color(accent)
+                                .child(format!("[{}/{}] {badge}", idx + 1, total)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_base()
+                                .text_color(theme.foreground)
+                                .child(issue.message.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("triage-prev-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ChevronUp))
+                                .tooltip("Previous writing note (Shift+F8 / p / ←)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.triage_step(false, true, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("triage-next-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ChevronDown))
+                                .tooltip("Next writing note (F8 / n / →)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.triage_step(true, true, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("triage-close-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .tooltip("Close Triage Walk Bar & return to editor (Esc / e)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_triage_bar(window, cx);
+                                })),
+                        ),
+                ),
+        )
+        .child(actions)
+        .into_any_element()
+    }
+
+    /// Phase 1.1A #18: Compact instant 0-tk Pre-Flight Proofread Checklist strip (`/preflight`).
+    #[inline(never)]
+    pub(crate) fn render_preflight_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let Some(ref report) = self.prompt.preflight_report else {
+            return div().into_any_element();
+        };
+        let is_clean = report.counts.total() == 0;
+        let border_col = if is_clean {
+            theme.primary.opacity(0.6)
+        } else {
+            theme.warning.opacity(0.65)
+        };
+        let mut list = div()
+            .id("jinrai-preflight-items")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_h(px(148.))
+            .overflow_y_scroll();
+
+        if is_clean {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_base()
+                    .text_color(theme.primary)
+                    .child("All clear — 0 issues detected. Ready to publish or export!"),
+            );
+        } else {
+            for (idx, item) in report.items.iter().take(24).enumerate() {
+                let sug_txt = item
+                    .suggestion
+                    .as_deref()
+                    .map(|s| format!(" → {s}"))
+                    .unwrap_or_default();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("preflight-item-{idx}")))
+                        .test_support()
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border.opacity(0.65))
+                        .hover(|s| s.bg(theme.list_hover).border_color(theme.primary))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.jump_to_preflight_item(idx, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_base()
+                                .text_color(theme.foreground)
+                                .child(format!(
+                                    "L{} · [{}] {}{sug_txt}",
+                                    item.line, item.category, item.message
+                                )),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id("jinrai-preflight-strip")
+            .test_support()
+            .flex_shrink_0()
+            .w_full()
+            .px_2p5()
+            .py_1p5()
+            .rounded_sm()
+            .bg(theme.title_bar)
+            .border_1()
+            .border_color(border_col)
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child(format!(
+                                "Pre-Flight ({}): {}",
+                                report.doc_label,
+                                report.counts.summary_strip()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("preflight-refresh-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .tooltip("Re-run Pre-Flight Proofread Checklist")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_preflight_check(false, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("preflight-close-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close Pre-Flight Checklist (Esc)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.prompt.preflight_open = false;
+                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(list)
+            .into_any_element()
     }
 
 }
