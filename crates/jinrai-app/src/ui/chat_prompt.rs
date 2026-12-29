@@ -2306,21 +2306,11 @@ impl JinraiApp {
                                 if this.handle_lexicon_prompt_keydown(ev, window, cx) {
                                     return;
                                 }
-                                let is_completion_chord = (ks.modifiers.control
-                                    && !ks.modifiers.alt
-                                    && !ks.modifiers.platform
-                                    && !ks.modifiers.shift
-                                    && (ks.key == "space" || ks.key == " "))
-                                    || (cfg!(target_os = "macos")
-                                        && !ks.modifiers.control
-                                        && ((ks.modifiers.platform
-                                            && ks.modifiers.shift
-                                            && !ks.modifiers.alt
-                                            && (ks.key == "space" || ks.key == " "))
-                                            || (ks.modifiers.alt
-                                                && !ks.modifiers.platform
-                                                && !ks.modifiers.shift
-                                                && ks.key == "escape")));
+                                let is_completion_chord = crate::keybindings::keystroke_matches_action(
+                                    "open_predictive",
+                                    ks,
+                                    &this.config.keybindings,
+                                );
                                 if is_completion_chord {
                                     this.open_floating_completions(window, cx);
                                     cx.stop_propagation();
@@ -2585,7 +2575,7 @@ impl JinraiApp {
                             .gap_1()
                             .child({
                                 let vim_key = if cfg!(target_os = "macos") {
-                                    "⌃⌥V"
+                                    "⌃⇧V"
                                 } else {
                                     "Alt+Shift+V"
                                 };
@@ -5379,21 +5369,11 @@ impl JinraiApp {
                             .min_w_0()
                             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 let ks = &ev.keystroke;
-                                let is_completion_chord = (ks.modifiers.control
-                                    && !ks.modifiers.alt
-                                    && !ks.modifiers.platform
-                                    && !ks.modifiers.shift
-                                    && (ks.key == "space" || ks.key == " "))
-                                    || (cfg!(target_os = "macos")
-                                        && !ks.modifiers.control
-                                        && ((ks.modifiers.platform
-                                            && ks.modifiers.shift
-                                            && !ks.modifiers.alt
-                                            && (ks.key == "space" || ks.key == " "))
-                                            || (ks.modifiers.alt
-                                                && !ks.modifiers.platform
-                                                && !ks.modifiers.shift
-                                                && ks.key == "escape")));
+                                let is_completion_chord = crate::keybindings::keystroke_matches_action(
+                                    "open_predictive",
+                                    ks,
+                                    &this.config.keybindings,
+                                );
                                 if is_completion_chord {
                                     this.open_ai_drawer_completions(window, cx);
                                     cx.stop_propagation();

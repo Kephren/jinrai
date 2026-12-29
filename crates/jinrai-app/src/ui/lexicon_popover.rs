@@ -1357,51 +1357,42 @@ impl JinraiApp {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
                 if ks.key == "escape"
-                    || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "[")
+                    || crate::keybindings::keystroke_matches_action(
+                        "close_overlay_alt",
+                        ks,
+                        &this.config.keybindings,
+                    )
                 {
                     this.close_overlays(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                if ks.key == "f1"
-                    && !ks.modifiers.control
-                    && !ks.modifiers.alt
-                    && !ks.modifiers.platform
-                {
+                if crate::keybindings::keystroke_matches_action(
+                    "cycle_help",
+                    ks,
+                    &this.config.keybindings,
+                ) {
                     this.cycle_help_modal(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                let lex_alt_mod = if cfg!(target_os = "macos") {
-                    ks.modifiers.platform
-                        && ks.modifiers.alt
-                        && !ks.modifiers.control
-                        && !ks.modifiers.shift
-                } else {
-                    ks.modifiers.alt
-                        && !ks.modifiers.control
-                        && !ks.modifiers.platform
-                        && !ks.modifiers.shift
-                };
-                // Alt+R (macOS ⌘⌥R): Cycle Register inside Lexicon (frees Ctrl+Tab globally!)
-                if lex_alt_mod && ks.key == "r" {
+                // Cycle Register inside Lexicon (default Alt+R / ⌘⌥R; customizable via [keybindings])
+                if crate::keybindings::keystroke_matches_action(
+                    "lexicon_cycle_register",
+                    ks,
+                    &this.config.keybindings,
+                ) {
                     this.cycle_lexicon_register(cx);
                     this.refocus_lexicon_popover(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                // Ctrl+E (macOS ⌘E / ⌃E): Expand / collapse full definitions inside Lexicon
-                let expand_def_mod = if cfg!(target_os = "macos") {
-                    (ks.modifiers.platform || ks.modifiers.control)
-                        && !ks.modifiers.alt
-                        && !ks.modifiers.shift
-                } else {
-                    ks.modifiers.control
-                        && !ks.modifiers.alt
-                        && !ks.modifiers.platform
-                        && !ks.modifiers.shift
-                };
-                if expand_def_mod && ks.key == "e" {
+                // Expand / collapse full definitions inside Lexicon (default Ctrl+E / ⌘E; customizable)
+                if crate::keybindings::keystroke_matches_action(
+                    "lexicon_expand_defs",
+                    ks,
+                    &this.config.keybindings,
+                ) {
                     if this.lexicon.mode == LexiconMode::Synonyms {
                         this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
                         cx.notify();
@@ -1409,7 +1400,12 @@ impl JinraiApp {
                     cx.stop_propagation();
                     return;
                 }
-                if lex_alt_mod && ks.key == "left" && !this.lexicon.history.is_empty() {
+                if crate::keybindings::keystroke_matches_action(
+                    "lexicon_back",
+                    ks,
+                    &this.config.keybindings,
+                ) && !this.lexicon.history.is_empty()
+                {
                     this.lexicon_go_back(window, cx);
                     this.refocus_lexicon_popover(window, cx);
                     cx.stop_propagation();

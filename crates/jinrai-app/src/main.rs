@@ -205,7 +205,9 @@ mod tests;
 
 pub(crate) use helpers::*;
 pub(crate) use kbd_nav::*;
-pub(crate) use keybindings::{bind_keys, sc_hint};
+#[cfg(test)]
+pub(crate) use keybindings::bind_keys;
+pub(crate) use keybindings::{bind_keys_with_overrides, sc_hint};
 pub(crate) use slash_commands::SlashPromptPrep;
 pub(crate) use state::*;
 
@@ -484,6 +486,11 @@ impl Render for JinraiApp {
             .key_context("Jinrai")
             .track_focus(&self.root_focus_handle)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.overlays.swallow_next_keydown {
+                    this.overlays.swallow_next_keydown = false;
+                    cx.stop_propagation();
+                    return;
+                }
                 let ks = &ev.keystroke;
                 if (this.lexicon.open
                     || this.overlays.help_modal.is_some()
@@ -495,7 +502,11 @@ impl Render for JinraiApp {
                     || this.overlays.timeline_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some())
                     && (ks.key == "escape"
-                        || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
+                        || crate::keybindings::keystroke_matches_action(
+                            "close_overlay_alt",
+                            ks,
+                            &this.config.keybindings,
+                        ))
                 {
                     this.overlays.kbd_focus = None;
                     this.overlays.kbd_focus_return = None;
@@ -503,25 +514,23 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                     return;
                 }
-                // Lexicon scoped shortcuts (Alt+R Register, Ctrl+E Expand Definitions)
+                // Lexicon scoped shortcuts (customizable via [keybindings]: Alt+R Register, Ctrl+E Expand Definitions)
                 if this.lexicon.open && !this.lexicon.help_open {
-                    let lex_alt = if cfg!(target_os = "macos") {
-                        ks.modifiers.platform && ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.shift
-                    } else {
-                        ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.shift
-                    };
-                    if lex_alt && ks.key == "r" {
+                    if crate::keybindings::keystroke_matches_action(
+                        "lexicon_cycle_register",
+                        ks,
+                        &this.config.keybindings,
+                    ) {
                         this.cycle_lexicon_register(cx);
                         this.refocus_lexicon_popover(window, cx);
                         cx.stop_propagation();
                         return;
                     }
-                    let lex_ctrl = if cfg!(target_os = "macos") {
-                        (ks.modifiers.platform || ks.modifiers.control) && !ks.modifiers.alt && !ks.modifiers.shift
-                    } else {
-                        ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && !ks.modifiers.shift
-                    };
-                    if lex_ctrl && ks.key == "e" {
+                    if crate::keybindings::keystroke_matches_action(
+                        "lexicon_expand_defs",
+                        ks,
+                        &this.config.keybindings,
+                    ) {
                         if this.lexicon.mode == LexiconMode::Synonyms {
                             this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
                             cx.notify();
@@ -535,7 +544,11 @@ impl Render for JinraiApp {
                     && this.overlays.active_picker.is_none()
                     && !this.has_blocking_modal_overlay()
                     && (ks.key == "escape"
-                        || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
+                        || crate::keybindings::keystroke_matches_action(
+                            "close_overlay_alt",
+                            ks,
+                            &this.config.keybindings,
+                        ))
                 {
                     this.kbd_focus_clear_to_prompt(window, cx);
                     cx.stop_propagation();
@@ -2064,7 +2077,7 @@ fn main() {
                 None,
                 cx,
             );
-            bind_keys(cx);
+            bind_keys_with_overrides(&config.keybindings, cx);
 
             // Global Quit handler + native macOS Application menu + quit-on-last-window-close
             // so closing the window (red X), pressing Cmd+Q / Ctrl+Q, or clicking Quit in the

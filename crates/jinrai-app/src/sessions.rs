@@ -1432,63 +1432,65 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let ks = &ev.keystroke;
-        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
-            return false;
-        }
         let Some(lb_path) = self.overlays.image_lightbox.as_ref().map(|lb| lb.path.clone()) else {
             return false;
         };
-        match ks.key.as_str() {
-            "left" | "h" => self.step_lightbox_image(-1, cx),
-            "right" | "l" => self.step_lightbox_image(1, cx),
-            "=" | "+" => {
-                self.lightbox_zoom_at(1.25, None, cx);
-                true
-            }
-            "-" => {
-                self.lightbox_zoom_at(1.0 / 1.25, None, cx);
-                true
-            }
-            "0" => {
-                self.lightbox_reset_fit(cx);
-                true
-            }
-            "f" | "s" => {
-                let item = self.resolve_deck_item_for_path(&lb_path);
-                self.toggle_deck_star_by_key(&item.rel_key, cx);
-                true
-            }
-            "c" => {
-                self.copy_image_file_to_clipboard(&lb_path, cx);
-                true
-            }
-            "y" => {
-                let item = self.resolve_deck_item_for_path(&lb_path);
-                if !item.meta.prompt_text.trim().is_empty() {
-                    self.close_image_lightbox(window, cx);
-                    self.pull_deck_item_prompt(&item, window, cx);
-                }
-                true
-            }
-            "p" => {
-                let item = self.resolve_deck_item_for_path(&lb_path);
-                if !item.meta.prompt_text.trim().is_empty() {
-                    self.set_active_comfy_prompt(
-                        Some(item.meta.prompt_text),
-                        ActivePromptSource::User,
-                        cx,
-                    );
-                    self.status_text = SharedString::from("Set render as Active Image Prompt");
-                    cx.notify();
-                }
-                true
-            }
-            "i" => {
-                self.inspect_image_in_deck(lb_path, cx);
-                true
-            }
-            _ => false,
+        let matches = |id: &str| {
+            crate::keybindings::keystroke_matches_action(id, ks, &self.config.keybindings)
+        };
+        if matches("deck_prev") {
+            return self.step_lightbox_image(-1, cx);
         }
+        if matches("deck_next") {
+            return self.step_lightbox_image(1, cx);
+        }
+        if matches("deck_zoom_in") {
+            self.lightbox_zoom_at(1.25, None, cx);
+            return true;
+        }
+        if matches("deck_zoom_out") {
+            self.lightbox_zoom_at(1.0 / 1.25, None, cx);
+            return true;
+        }
+        if matches("deck_zoom_fit") {
+            self.lightbox_reset_fit(cx);
+            return true;
+        }
+        if matches("deck_favorite") {
+            let item = self.resolve_deck_item_for_path(&lb_path);
+            self.toggle_deck_star_by_key(&item.rel_key, cx);
+            return true;
+        }
+        if matches("deck_copy_image") {
+            self.copy_image_file_to_clipboard(&lb_path, cx);
+            return true;
+        }
+        if matches("deck_yank") {
+            let item = self.resolve_deck_item_for_path(&lb_path);
+            if !item.meta.prompt_text.trim().is_empty() {
+                self.close_image_lightbox(window, cx);
+                self.pull_deck_item_prompt(&item, window, cx);
+            }
+            return true;
+        }
+        if matches("deck_set_active") {
+            let item = self.resolve_deck_item_for_path(&lb_path);
+            if !item.meta.prompt_text.trim().is_empty() {
+                self.set_active_comfy_prompt(
+                    Some(item.meta.prompt_text),
+                    ActivePromptSource::User,
+                    cx,
+                );
+                self.status_text = SharedString::from("Set render as Active Image Prompt");
+                cx.notify();
+            }
+            return true;
+        }
+        if matches("deck_inspect") {
+            self.inspect_image_in_deck(lb_path, cx);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn handle_deck_keydown(
@@ -1498,9 +1500,6 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let ks = &ev.keystroke;
-        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
-            return false;
-        }
         // Never hijack typing inside Deck's own text inputs (Matrix prompt or Word-Web search)!
         if self.deck.matrix_prompt_input.read(cx).focus_handle(cx).is_focused(window)
             || self.deck.web_search_input.read(cx).focus_handle(cx).is_focused(window)
@@ -1512,41 +1511,59 @@ impl JinraiApp {
             cx.notify();
             return true;
         }
+        let matches = |id: &str| {
+            crate::keybindings::keystroke_matches_action(id, ks, &self.config.keybindings)
+        };
         match self.deck.view {
-            DeckViewMode::Spark => match ks.key.as_str() {
-                "r" => {
+            DeckViewMode::Spark => {
+                if matches("spark_reroll") {
                     self.roll_lexicon_spark_board(self.lexicon.spark_category, true, cx);
                     true
-                }
-                "1" | "2" | "3" | "4" => {
-                    let idx = (ks.key.as_bytes()[0] - b'1') as usize;
-                    self.toggle_lexicon_spark_pin(idx, cx);
+                } else if matches("spark_pin_1") {
+                    self.toggle_lexicon_spark_pin(0, cx);
                     true
-                }
-                "y" => {
+                } else if matches("spark_pin_2") {
+                    self.toggle_lexicon_spark_pin(1, cx);
+                    true
+                } else if matches("spark_pin_3") {
+                    self.toggle_lexicon_spark_pin(2, cx);
+                    true
+                } else if matches("spark_pin_4") {
+                    self.toggle_lexicon_spark_pin(3, cx);
+                    true
+                } else if matches("spark_yank") {
                     self.pull_lexicon_spark_selection(window, cx);
                     true
+                } else {
+                    false
                 }
-                _ => false,
-            },
-            DeckViewMode::WordWeb => match ks.key.as_str() {
-                "left" | "up" | "k" | "h" => {
+            }
+            DeckViewMode::WordWeb => {
+                if matches("deck_prev")
+                    || (!ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && matches!(ks.key.as_str(), "up" | "k"))
+                {
                     if !self.lexicon.web_nodes.is_empty() {
                         let len = self.lexicon.web_nodes.len();
                         self.lexicon.selected_idx = (self.lexicon.selected_idx + len - 1) % len;
                         cx.notify();
                     }
                     true
-                }
-                "right" | "down" | "j" | "l" => {
+                } else if matches("deck_next")
+                    || (!ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && matches!(ks.key.as_str(), "down" | "j"))
+                {
                     if !self.lexicon.web_nodes.is_empty() {
                         let len = self.lexicon.web_nodes.len();
                         self.lexicon.selected_idx = (self.lexicon.selected_idx + 1) % len;
                         cx.notify();
                     }
                     true
-                }
-                "enter" => {
+                } else if matches("deck_lightbox") {
                     if let Some(word) = self
                         .lexicon
                         .web_nodes
@@ -1557,11 +1574,12 @@ impl JinraiApp {
                         self.apply_lexicon_word(&word, window, cx);
                     }
                     true
+                } else {
+                    false
                 }
-                _ => false,
-            },
+            }
             DeckViewMode::Grid | DeckViewMode::Inspect | DeckViewMode::Compare | DeckViewMode::Matrix => {
-                if self.deck.view == DeckViewMode::Compare && ks.key == "x" {
+                if self.deck.view == DeckViewMode::Compare && matches("deck_compare_swap") {
                     std::mem::swap(&mut self.deck.compare_a, &mut self.deck.compare_b);
                     self.status_text = SharedString::from("Swapped Compare A ↔ B");
                     cx.notify();
@@ -1572,135 +1590,136 @@ impl JinraiApp {
                     .selected_idx
                     .filter(|&i| i < self.deck.items.len())
                     .or_else(|| (!self.deck.items.is_empty()).then_some(0));
-                match ks.key.as_str() {
-                    "left" | "h" | "up" | "k" => {
-                        if let Some(cur) = active_idx {
-                            let len = self.deck.items.len();
-                            let prev = (cur + len - 1) % len;
-                            self.deck.selected_idx = Some(prev);
-                            if self.deck.view == DeckViewMode::Inspect {
-                                self.select_deck_item_inspect(prev, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }
-                        true
-                    }
-                    "right" | "l" | "down" | "j" => {
-                        if let Some(cur) = active_idx {
-                            let len = self.deck.items.len();
-                            let next = (cur + 1) % len;
-                            self.deck.selected_idx = Some(next);
-                            if self.deck.view == DeckViewMode::Inspect {
-                                self.select_deck_item_inspect(next, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }
-                        true
-                    }
-                    "enter" | "space" | " " => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            self.open_image_lightbox(item.path, window, cx);
-                        }
-                        true
-                    }
-                    "i" => {
+                if matches("deck_prev")
+                    || (!ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && matches!(ks.key.as_str(), "up" | "k"))
+                {
+                    if let Some(cur) = active_idx {
+                        let len = self.deck.items.len();
+                        let prev = (cur + len - 1) % len;
+                        self.deck.selected_idx = Some(prev);
                         if self.deck.view == DeckViewMode::Inspect {
-                            self.set_deck_view(DeckViewMode::Grid, cx);
-                        } else if let Some(idx) = active_idx {
-                            self.select_deck_item_inspect(idx, cx);
-                        }
-                        true
-                    }
-                    "f" | "s" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            self.toggle_deck_star_by_key(&item.rel_key, cx);
-                        }
-                        true
-                    }
-                    "y" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
-                            && !item.meta.prompt_text.trim().is_empty()
-                        {
-                            self.pull_deck_item_prompt(&item, window, cx);
-                        }
-                        true
-                    }
-                    "p" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
-                            && !item.meta.prompt_text.trim().is_empty()
-                        {
-                            self.set_active_comfy_prompt(
-                                Some(item.meta.prompt_text),
-                                ActivePromptSource::User,
-                                cx,
-                            );
-                            self.status_text =
-                                SharedString::from("Set render as Active Image Prompt");
+                            self.select_deck_item_inspect(prev, cx);
+                        } else {
                             cx.notify();
                         }
-                        true
                     }
-                    "c" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            self.copy_image_file_to_clipboard(&item.path, cx);
+                    true
+                } else if matches("deck_next")
+                    || (!ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && matches!(ks.key.as_str(), "down" | "j"))
+                {
+                    if let Some(cur) = active_idx {
+                        let len = self.deck.items.len();
+                        let next = (cur + 1) % len;
+                        self.deck.selected_idx = Some(next);
+                        if self.deck.view == DeckViewMode::Inspect {
+                            self.select_deck_item_inspect(next, cx);
+                        } else {
+                            cx.notify();
                         }
-                        true
                     }
-                    "r" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
-                            && !item.in_trash
-                        {
-                            self.rerender_deck_item(&item, cx);
+                    true
+                } else if matches("deck_lightbox") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        self.open_image_lightbox(item.path, window, cx);
+                    }
+                    true
+                } else if matches("deck_inspect") {
+                    if self.deck.view == DeckViewMode::Inspect {
+                        self.set_deck_view(DeckViewMode::Grid, cx);
+                    } else if let Some(idx) = active_idx {
+                        self.select_deck_item_inspect(idx, cx);
+                    }
+                    true
+                } else if matches("deck_favorite") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        self.toggle_deck_star_by_key(&item.rel_key, cx);
+                    }
+                    true
+                } else if matches("deck_yank") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
+                        && !item.meta.prompt_text.trim().is_empty()
+                    {
+                        self.pull_deck_item_prompt(&item, window, cx);
+                    }
+                    true
+                } else if matches("deck_set_active") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
+                        && !item.meta.prompt_text.trim().is_empty()
+                    {
+                        self.set_active_comfy_prompt(
+                            Some(item.meta.prompt_text),
+                            ActivePromptSource::User,
+                            cx,
+                        );
+                        self.status_text =
+                            SharedString::from("Set render as Active Image Prompt");
+                        cx.notify();
+                    }
+                    true
+                } else if matches("deck_copy_image") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        self.copy_image_file_to_clipboard(&item.path, cx);
+                    }
+                    true
+                } else if matches("deck_rerender") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
+                        && !item.in_trash
+                    {
+                        self.rerender_deck_item(&item, cx);
+                    }
+                    true
+                } else if matches("deck_compare_a") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        self.set_deck_compare_slot(false, item.path, false, cx);
+                    }
+                    true
+                } else if matches("deck_compare_b") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        self.set_deck_compare_slot(true, item.path, true, cx);
+                    }
+                    true
+                } else if matches("deck_trash")
+                    || (!self.config.keybindings.contains_key("deck_trash")
+                        && !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && ks.key == "backspace")
+                {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        if item.in_trash {
+                            self.restore_deck_item_path(&item.path, cx);
+                        } else {
+                            self.trash_deck_item_path(&item.path, cx);
                         }
-                        true
                     }
-                    "a" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            self.set_deck_compare_slot(false, item.path, false, cx);
-                        }
-                        true
+                    true
+                } else if self.deck.view == DeckViewMode::Inspect && matches("deck_zoom_in") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        let nat = (item.meta.width > 0 && item.meta.height > 0)
+                            .then_some((item.meta.width, item.meta.height))
+                            .or_else(|| jinrai_core::thumbs::read_image_dimensions(&item.path));
+                        self.inspect_zoom_at(&item.path, nat, 1.25, None, cx);
                     }
-                    "b" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            self.set_deck_compare_slot(true, item.path, true, cx);
-                        }
-                        true
+                    true
+                } else if self.deck.view == DeckViewMode::Inspect && matches("deck_zoom_out") {
+                    if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                        let nat = (item.meta.width > 0 && item.meta.height > 0)
+                            .then_some((item.meta.width, item.meta.height))
+                            .or_else(|| jinrai_core::thumbs::read_image_dimensions(&item.path));
+                        self.inspect_zoom_at(&item.path, nat, 1.0 / 1.25, None, cx);
                     }
-                    "delete" | "backspace" => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            if item.in_trash {
-                                self.restore_deck_item_path(&item.path, cx);
-                            } else {
-                                self.trash_deck_item_path(&item.path, cx);
-                            }
-                        }
-                        true
-                    }
-                    "=" | "+" if self.deck.view == DeckViewMode::Inspect => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            let nat = (item.meta.width > 0 && item.meta.height > 0)
-                                .then_some((item.meta.width, item.meta.height))
-                                .or_else(|| jinrai_core::thumbs::read_image_dimensions(&item.path));
-                            self.inspect_zoom_at(&item.path, nat, 1.25, None, cx);
-                        }
-                        true
-                    }
-                    "-" if self.deck.view == DeckViewMode::Inspect => {
-                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                            let nat = (item.meta.width > 0 && item.meta.height > 0)
-                                .then_some((item.meta.width, item.meta.height))
-                                .or_else(|| jinrai_core::thumbs::read_image_dimensions(&item.path));
-                            self.inspect_zoom_at(&item.path, nat, 1.0 / 1.25, None, cx);
-                        }
-                        true
-                    }
-                    "0" if self.deck.view == DeckViewMode::Inspect => {
-                        self.reset_inspect_zoom(cx);
-                        true
-                    }
-                    _ => false,
+                    true
+                } else if self.deck.view == DeckViewMode::Inspect && matches("deck_zoom_fit") {
+                    self.reset_inspect_zoom(cx);
+                    true
+                } else {
+                    false
                 }
             }
         }
@@ -2868,6 +2887,7 @@ impl JinraiApp {
             changed = true;
         } else if self.overlays.help_modal.is_some() {
             self.overlays.help_modal = None;
+            self.clear_shortcut_recording_state();
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.prompt.triage_open && self.prompt.triage_focus.is_focused(window) {
@@ -3050,7 +3070,14 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn clear_shortcut_recording_state(&mut self) {
+        self.overlays.recording_shortcut = None;
+        self.overlays.shortcut_conflict = None;
+        self.overlays.shortcut_hint_note = None;
+    }
+
     pub(crate) fn show_shortcuts_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_shortcut_recording_state();
         if self.overlays.help_modal == Some(HelpModalKind::Shortcuts) {
             self.overlays.help_modal = None;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -3071,7 +3098,288 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn handle_shortcut_recording_keystroke(
+        &mut self,
+        ks: &gpui_kit::gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(
+            self.overlays.help_modal,
+            Some(HelpModalKind::Shortcuts | HelpModalKind::Vim | HelpModalKind::Lexicon)
+        ) {
+            return false;
+        }
+        let Some(action_id) = self.overlays.recording_shortcut.clone() else {
+            return false;
+        };
+        let no_mods = !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+            && !ks.modifiers.shift;
+        if no_mods && ks.key == "escape" {
+            self.clear_shortcut_recording_state();
+            self.status_text = SharedString::from("Shortcut rebind cancelled");
+            cx.notify();
+        } else if no_mods && ks.key == "backspace" {
+            self.reset_custom_keybinding(&action_id, cx);
+        } else if no_mods
+            && ks.key == "delete"
+            && crate::keybindings::find_customizable_action(&action_id)
+                .is_none_or(|s| !s.scope.allows_single_key())
+        {
+            self.reset_custom_keybinding(&action_id, cx);
+        } else if let Some(binding) =
+            crate::keybindings::keystroke_to_binding_for_action(&action_id, ks)
+        {
+            self.set_custom_keybinding(&action_id, binding, cx);
+        } else {
+            let raw = ks.key.trim().to_ascii_lowercase();
+            let is_bare_mod = matches!(
+                raw.as_str(),
+                "control"
+                    | "shift"
+                    | "alt"
+                    | "platform"
+                    | "meta"
+                    | "super"
+                    | "command"
+                    | "option"
+                    | ""
+            );
+            if !is_bare_mod {
+                self.overlays.shortcut_hint_note = Some(SharedString::from(
+                    "Include Ctrl, Alt, Cmd, or an F-key — Backspace resets • Esc cancels",
+                ));
+                cx.notify();
+            }
+        }
+        self.overlays.swallow_next_keydown = true;
+        true
+    }
+
+    fn apply_action_keybinding_to_config(&mut self, action_id: &str, keystroke: &str) {
+        let is_macos = cfg!(target_os = "macos");
+        if let Some(spec) = crate::keybindings::find_customizable_action(action_id) {
+            let defaults = if is_macos { spec.macos } else { spec.linux_win };
+            let trimmed = keystroke.trim();
+            let matches_default = defaults.first().is_some_and(|d| {
+                if spec.scope.is_case_sensitive() {
+                    *d == trimmed
+                } else {
+                    d.eq_ignore_ascii_case(trimmed)
+                }
+            });
+            if matches_default {
+                self.config.keybindings.remove(action_id);
+                return;
+            }
+            let stored = if spec.scope.is_case_sensitive() {
+                trimmed.to_string()
+            } else {
+                trimmed.to_ascii_lowercase()
+            };
+            self.config.keybindings.insert(action_id.to_string(), stored);
+            return;
+        }
+        self.config
+            .keybindings
+            .insert(action_id.to_string(), keystroke.trim().to_ascii_lowercase());
+    }
+
+    pub(crate) fn set_custom_keybinding(
+        &mut self,
+        action_id: &str,
+        keystroke: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = crate::keybindings::find_customizable_action(action_id) else {
+            self.clear_shortcut_recording_state();
+            cx.notify();
+            return;
+        };
+        let is_macos = cfg!(target_os = "macos");
+        let previous_override = self.config.keybindings.get(action_id).cloned();
+        let previous_effective_key = crate::keybindings::effective_primary_keystroke(
+            action_id,
+            &self.config.keybindings,
+            is_macos,
+        );
+        let conflicts = crate::keybindings::find_binding_conflicts(
+            action_id,
+            &keystroke,
+            &self.config.keybindings,
+            is_macos,
+        );
+        self.apply_action_keybinding_to_config(action_id, &keystroke);
+        self.persist_config();
+        bind_keys_with_overrides(&self.config.keybindings, cx);
+        self.overlays.recording_shortcut = None;
+        self.overlays.shortcut_hint_note = None;
+        let pretty = crate::keybindings::format_action_binding_for_platform(
+            &keystroke,
+            spec.scope,
+            is_macos,
+        );
+        if !conflicts.is_empty() {
+            let other_names = conflicts
+                .iter()
+                .map(|c| format!("\"{}\"", c.label))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let note = format!(
+                "Conflict: {pretty} is also bound to {other_names} — swap, rebind, or undo"
+            );
+            self.overlays.shortcut_conflict = Some(ShortcutConflictState {
+                action_id: action_id.to_string(),
+                new_key: keystroke,
+                previous_override,
+                previous_effective_key,
+                conflicting_ids: conflicts.iter().map(|c| c.id).collect(),
+                message: SharedString::from(note.clone()),
+            });
+            self.status_text = SharedString::from(note);
+        } else {
+            self.overlays.shortcut_conflict = None;
+            self.status_text = SharedString::from(format!(
+                "Shortcut updated: {} → {pretty} (saved in config.toml)",
+                spec.label
+            ));
+        }
+        cx.notify();
+    }
+
+    /// 1-click conflict resolution: swaps the newly bound action with the first conflicting
+    /// action, handing the vacated keystroke cleanly to the other action.
+    pub(crate) fn swap_conflicting_keybinding(&mut self, cx: &mut Context<Self>) {
+        let Some(conflict) = self.overlays.shortcut_conflict.take() else {
+            return;
+        };
+        let Some(&other_id) = conflict.conflicting_ids.first() else {
+            cx.notify();
+            return;
+        };
+        if !conflict.previous_effective_key.is_empty() {
+            self.apply_action_keybinding_to_config(other_id, &conflict.previous_effective_key);
+        }
+        self.persist_config();
+        bind_keys_with_overrides(&self.config.keybindings, cx);
+        let is_macos = cfg!(target_os = "macos");
+        let a_spec = crate::keybindings::find_customizable_action(&conflict.action_id);
+        let b_spec = crate::keybindings::find_customizable_action(other_id);
+        let a_lbl = a_spec.map(|s| s.label).unwrap_or(conflict.action_id.as_str());
+        let b_lbl = b_spec.map(|s| s.label).unwrap_or(other_id);
+        let a_scope = a_spec
+            .map(|s| s.scope)
+            .unwrap_or(crate::keybindings::KeybindingScope::Global);
+        let b_scope = b_spec
+            .map(|s| s.scope)
+            .unwrap_or(crate::keybindings::KeybindingScope::Global);
+        let a_key = crate::keybindings::format_action_binding_for_platform(
+            &conflict.new_key,
+            a_scope,
+            is_macos,
+        );
+        let b_key = crate::keybindings::format_action_binding_for_platform(
+            &conflict.previous_effective_key,
+            b_scope,
+            is_macos,
+        );
+        self.status_text = SharedString::from(format!(
+            "Swapped shortcuts: {a_lbl} → {a_key} • {b_lbl} → {b_key}"
+        ));
+        cx.notify();
+    }
+
+    /// 1-click conflict resolution: reverts the just-bound action back to its previous shortcut.
+    pub(crate) fn undo_conflicting_keybinding(&mut self, cx: &mut Context<Self>) {
+        let Some(conflict) = self.overlays.shortcut_conflict.take() else {
+            return;
+        };
+        match conflict.previous_override {
+            Some(prev) => {
+                self.config.keybindings.insert(conflict.action_id.clone(), prev);
+            }
+            None => {
+                self.config.keybindings.remove(&conflict.action_id);
+            }
+        }
+        self.persist_config();
+        bind_keys_with_overrides(&self.config.keybindings, cx);
+        self.status_text = SharedString::from("Reverted conflicting shortcut change");
+        cx.notify();
+    }
+
+    /// 1-click conflict resolution: starts recording a new shortcut for the conflicting action.
+    pub(crate) fn rebind_conflicting_other(&mut self, cx: &mut Context<Self>) {
+        let Some(conflict) = self.overlays.shortcut_conflict.take() else {
+            return;
+        };
+        if let Some(&other_id) = conflict.conflicting_ids.first() {
+            self.overlays.recording_shortcut = Some(other_id.to_string());
+            self.overlays.shortcut_hint_note = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reset_custom_keybinding(&mut self, action_id: &str, cx: &mut Context<Self>) {
+        self.config.keybindings.remove(action_id);
+        self.persist_config();
+        bind_keys_with_overrides(&self.config.keybindings, cx);
+        self.clear_shortcut_recording_state();
+        if let Some(spec) = crate::keybindings::find_customizable_action(action_id) {
+            let badge = crate::keybindings::effective_action_badge(
+                action_id,
+                &self.config.keybindings,
+                cfg!(target_os = "macos"),
+            );
+            self.status_text = SharedString::from(format!(
+                "Shortcut reset to default: {} → {badge}",
+                spec.label
+            ));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reset_tab_custom_keybindings(
+        &mut self,
+        kind: HelpModalKind,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = crate::keybindings::action_ids_for_help_tab(kind);
+        let mut removed = 0usize;
+        for id in ids {
+            if self.config.keybindings.remove(id).is_some() {
+                removed += 1;
+            }
+        }
+        self.persist_config();
+        bind_keys_with_overrides(&self.config.keybindings, cx);
+        self.clear_shortcut_recording_state();
+        let tab_label = match kind {
+            HelpModalKind::Shortcuts => "Shortcuts",
+            HelpModalKind::Vim => "Prompt Vim",
+            HelpModalKind::Lexicon => "Lexicon",
+            HelpModalKind::Guides => "Guides",
+            HelpModalKind::WhatsNew => "What's New",
+        };
+        self.status_text = SharedString::from(format!(
+            "Reset {removed} custom shortcut{} in {tab_label} to defaults",
+            if removed == 1 { "" } else { "s" }
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_all_custom_keybindings(&mut self, cx: &mut Context<Self>) {
+        self.config.keybindings.clear();
+        self.persist_config();
+        bind_keys_with_overrides(&self.config.keybindings, cx);
+        self.clear_shortcut_recording_state();
+        self.status_text = SharedString::from("All keyboard shortcuts reset to defaults");
+        cx.notify();
+    }
+
     pub(crate) fn show_whats_new_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_shortcut_recording_state();
         self.overlays.help_modal = Some(HelpModalKind::WhatsNew);
         self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
         self.overlays.about_modal_open = false;
@@ -3105,6 +3413,7 @@ impl JinraiApp {
             }
             Some(cur) => cur.next(),
         };
+        self.clear_shortcut_recording_state();
         self.overlays.help_modal = Some(next);
         self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
         self.overlays.about_modal_open = false;

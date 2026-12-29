@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.2.267] — 2026-12-29
+
+### Highlights
+- **Full User-Customizable Keyboard Shortcuts Across Shortcuts, Prompt Vim & Lexicon (`Ctrl+/` / `⌘/`) & Rectangle-Safe macOS Defaults:** Click any shortcut pill across all three reference tabs (**165 actions** — global chords, case-sensitive Prompt Vim Normal/Visual keys, Lexicon popover chords, and Deck/Lightbox/Spark keys) to rebind live with zero restart, persistent `[keybindings]` in `config.toml`, scope-aware `⚠` conflict detection with 1-click **Swap / Rebind Other / Undo**, and per-shortcut, per-tab (**`Reset <Tab>`**), and **`Reset All`** controls. Moved colliding macOS defaults off Rectangle's `⌃⌥` namespace onto **`⌃⇧D`** (Document panel), **`⌃⇧V`** (Prompt Vim), and **`⌃⇧P`/`⌃⇧N`** (Prompt History) while leaving Linux and Windows untouched.
+- **Semantic Search Overhaul — 100% Offline, 0-VRAM Pure-Rust CPU Engine (`Model2Vec` + `Candle CPU` + Hybrid Cascade):** Built a strictly offline, zero-VRAM, pure-Rust CPU semantic search engine (`Alt+A → Semantic Search`) with independent dual-model SQLite + RAM caches, zero mid-session Ollama VRAM eviction, zero-freeze throttled background indexing, cleaner **`Smart`** / **`Companion`** terminology, and `Alt+Enter` (`⌥Enter`) keyboard **Smart Lookup** inside Lexicon (`Alt+L`).
+- **Phase 1.2 — Typed Command IDE, Dataspace v2 Prose Depth & Scoped Global Search:** Live typed slash-command signature strip with semantic badges (`[document]`, `[section]`, `[paragraph]`, `[sentence]`, `[word]`, `[column]`, `[row]`, `[cell]`) across Prompt, `Alt+I`, and Zen Companion, Rust-validated ```` ```jinrai-action ```` blocks, full-word Dataspace v2 prose navigation & range slicing, and **`All` | `Guides` | `Workspace` | `Sessions` | `Meta`** scope filter tabs in Global Search (`Ctrl+Shift+F`).
+
+### Added
+- **Full User-Customizable Keyboard Shortcuts Across Shortcuts, Prompt Vim & Lexicon (`Ctrl+/` / `⌘/` & `[keybindings]` in `config.toml`):**
+  - Click any shortcut badge across all three reference tabs — **Shortcuts** (all 92 global chords including readline `Ctrl+W`/`Ctrl+U`, popup navigation `Ctrl+J`/`K`, paste, and `Ctrl+[`), **Prompt Vim** (all 48 case-sensitive Normal/Visual keys & writing-ladder commands, respecting literal targets like `fa`/`rx`/`ciw`), and **Lexicon** (Lexicon popover chords plus all 22 Deck, Lightbox & Spark single-key controls) — to record a new key or combo live with instant hot-reload (no restart required) and automatic persistence to `[keybindings]` in `config.toml`.
+  - **Scope-Aware Conflict Detection & 1-Click Resolution:** Collisions are checked strictly per scope (`Global`, `Lexicon`, case-sensitive `VimNormal`, `Deck`, `Spark`), highlighting colliding pills persistently with amber **`⚠`** badges and a live header conflict counter, plus an interactive banner with 1-click **`⇄ Swap`**, **`Rebind <Other>`**, and **`↺ Undo`**.
+  - **Granular Reset Controls:** Press `Esc` to cancel recording without closing the modal, `Backspace` or per-row `↺` to reset a single shortcut, **`Reset <Tab> (N)`** to reset only the active tab, or **`Reset All (N)`** to restore every tab to defaults.
+- **Included from `1.2.x` Minor Series:** Offline 0-VRAM pure-Rust CPU Semantic Search (`Model2Vec` Fast, `Candle CPU` Precision, and two-stage Hybrid Cascade with dual-model caches), `Alt+Enter` (`⌥Enter`) Lexicon Smart Lookup, Typed Command IDE & Rust-validated ```` ```jinrai-action ```` blocks, Dataspace v2 (`paragraph`/`sentence`/`word`/`column` depth & ranges), and Global Search scope tabs (`Ctrl+Shift+F`).
+
+### Changed
+- **Rectangle-Safe macOS Default Shortcuts (`⌃⇧` instead of `⌃⌥`):** Moved the colliding macOS defaults off Rectangle's Default `⌃⌥` namespace — **Toggle Document panel** (`⌃⇧D`), **Toggle Prompt Vim mode** (`⌃⇧V`), and **Prompt History Prev/Next** (`⌃⇧P` / `⌃⇧N`) — leaving Linux and Windows shortcuts 100% unchanged.
+- **Included from `1.2.x` Minor Series:** Removed Ollama/OpenAI/Gemini semantic backends in favor of 100% offline CPU indexing, widened `Alt+A` Providers modal to `820px` with dedicated `Semantic Search` tab, and standardized everyday in-app labels to **`Smart`** / **`Companion`** terminology.
+
+### Fixed
+- **Included from `1.2.x` Minor Series:** Eliminated UI lockups during CPU indexing via capped thread pools & SQLite `busy_timeout`, fixed honest Hybrid mode index status badges, fixed `Enter` acceptance & live debounced reverse search inside `Alt+L` Lexicon, and switched GitHub Actions macOS CI from deprecated `macos-15-intel` to `macos-15`.
+
 ## [1.2.266] — 2026-12-29
 
 ### Highlights

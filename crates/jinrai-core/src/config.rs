@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::embeddings::EmbeddingsConfig;
@@ -17,6 +18,10 @@ pub struct JinraiConfig {
     pub editor: EditorConfig,
     pub comfyui: ComfyUiConfig,
     pub workspace: WorkspaceConfig,
+    /// Optional per-action keyboard shortcut overrides (`action_id = "ctrl-shift-d"`).
+    /// Empty = platform defaults (Linux/Windows Alt-tier; macOS Rectangle-safe ⌘ / ⌘⌥ / ⌃⇧).
+    #[serde(default)]
+    pub keybindings: BTreeMap<String, String>,
 }
 
 impl Default for JinraiConfig {
@@ -29,6 +34,7 @@ impl Default for JinraiConfig {
             editor: EditorConfig::default(),
             comfyui: ComfyUiConfig::default(),
             workspace: WorkspaceConfig::default(),
+            keybindings: BTreeMap::new(),
         }
     }
 }

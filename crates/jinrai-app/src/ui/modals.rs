@@ -4761,14 +4761,56 @@ impl JinraiApp {
 
         let query = self.overlays.help_search_input.read(cx).value().trim().to_string();
         let has_query = !query.is_empty();
+        let is_macos = cfg!(target_os = "macos");
+        let custom_keybindings = self.config.keybindings.clone();
+        let recording_action = self.overlays.recording_shortcut.clone();
+        let active_conflict = self.overlays.shortcut_conflict.clone();
+        let hint_note = self.overlays.shortcut_hint_note.clone();
+        let is_rebindable_tab = matches!(
+            kind,
+            HelpModalKind::Shortcuts | HelpModalKind::Vim | HelpModalKind::Lexicon
+        );
+        let all_conflicts =
+            crate::keybindings::compute_all_conflicts(&custom_keybindings, is_macos);
+        let conflict_action_count = all_conflicts.len();
+
+        let action_ids_for_tab_row = |tab: HelpModalKind, combo: &str| -> &'static [&'static str] {
+            match tab {
+                HelpModalKind::Shortcuts => crate::keybindings::action_ids_for_shortcut_row(combo),
+                HelpModalKind::Vim => crate::keybindings::action_ids_for_vim_row(combo),
+                HelpModalKind::Lexicon => crate::keybindings::action_ids_for_lexicon_row(combo),
+                _ => &[],
+            }
+        };
 
         let row_matches = |card_title: &str, combo: &str, desc: &str| -> bool {
             if !has_query {
                 return true;
             }
             let platform_combo = crate::keybindings::format_platform_combo(combo);
-            help_row_matches_fuzzy(card_title, combo, desc, &query)
+            if help_row_matches_fuzzy(card_title, combo, desc, &query)
                 || help_row_matches_fuzzy(card_title, &platform_combo, desc, &query)
+            {
+                return true;
+            }
+            let action_ids = action_ids_for_tab_row(kind, combo);
+            if !action_ids.is_empty() {
+                let live_combo = action_ids
+                    .iter()
+                    .map(|id| {
+                        crate::keybindings::effective_action_badge(
+                            id,
+                            &custom_keybindings,
+                            is_macos,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                if help_row_matches_fuzzy(card_title, &live_combo, desc, &query) {
+                    return true;
+                }
+            }
+            false
         };
 
         let count_cols = |cols: &[&[HelpCardSpec]; 3]| -> (usize, usize) {
@@ -4794,14 +4836,18 @@ impl JinraiApp {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let accent = theme.primary;
+        let primary_fg = theme.primary_foreground;
+        let warning = theme.warning;
         let danger = theme.danger;
 
         let mono_font = theme.mono_font_family.clone();
         let help_row_px = self.config.ui.font_size;
         let help_row_lh = (help_row_px + 3.5).round();
-        let badge_w = (help_row_px * 13.2).round().max(178.0);
+        let badge_w = (help_row_px * 13.8).round().max(186.0);
 
-        let render_card = |card_title: &'static str, rows: &[(&'static str, &'static str)]| {
+        let render_card = |card_title: &'static str,
+                           rows: &[(&'static str, &'static str)],
+                           cx: &mut Context<Self>| {
             let filtered: Vec<(usize, (&'static str, &'static str))> = rows
                 .iter()
                 .copied()
@@ -4813,8 +4859,194 @@ impl JinraiApp {
             }
             let mut body = div().flex().flex_col().gap(px(1.5));
             for (row_idx, (combo, desc)) in filtered {
-                let display_combo = crate::keybindings::format_platform_combo(combo);
+                let action_ids = action_ids_for_tab_row(kind, combo);
+                let display_combo = if !action_ids.is_empty() {
+                    action_ids
+                        .iter()
+                        .map(|id| {
+                            crate::keybindings::effective_action_badge(
+                                id,
+                                &custom_keybindings,
+                                is_macos,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                } else {
+                    crate::keybindings::format_platform_combo(combo)
+                };
                 let tip = SharedString::from(format!("{display_combo} — {desc}"));
+                let badge_col = if !action_ids.is_empty() {
+                    let is_multi = action_ids.len() > 1;
+                    let mut badges = div()
+                        .w(px(badge_w))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(is_multi, |el| el.flex_wrap());
+                    for &action_id in action_ids {
+                        let is_rec = recording_action.as_deref() == Some(action_id);
+                        let is_custom = custom_keybindings.contains_key(action_id);
+                        let conflict_labels = all_conflicts.get(action_id);
+                        let has_conflict = conflict_labels.is_some();
+                        let raw_badge = crate::keybindings::effective_action_badge(
+                            action_id,
+                            &custom_keybindings,
+                            is_macos,
+                        );
+                        let badge_txt = if is_rec {
+                            "Press keys…".to_string()
+                        } else if has_conflict {
+                            format!("⚠ {raw_badge}")
+                        } else {
+                            raw_badge.clone()
+                        };
+                        let action_label = crate::keybindings::find_customizable_action(action_id)
+                            .map(|s| s.label)
+                            .unwrap_or(desc);
+                        let pill_tip = if is_rec {
+                            SharedString::from(format!(
+                                "Recording {action_label} — press new key combo (Backspace resets • Esc cancels)"
+                            ))
+                        } else if let Some(others) = conflict_labels {
+                            SharedString::from(format!(
+                                "⚠ {action_label}: {raw_badge} conflicts with {} — click to rebind",
+                                others.join(", ")
+                            ))
+                        } else if is_custom {
+                            SharedString::from(format!(
+                                "{action_label}: {raw_badge} (custom) — click to rebind"
+                            ))
+                        } else {
+                            SharedString::from(format!(
+                                "{action_label}: {raw_badge} — click to rebind"
+                            ))
+                        };
+                        let pill = div()
+                            .id(SharedString::from(format!("help-rebind-{action_id}")))
+                            .test_support()
+                            .cursor_pointer()
+                            .when(!is_multi, |el| el.flex_1().min_w_0())
+                            .px_1p5()
+                            .py(px(0.5))
+                            .rounded_sm()
+                            .border_1()
+                            .when(is_rec, |el| {
+                                el.bg(accent)
+                                    .border_color(accent)
+                                    .text_color(primary_fg)
+                            })
+                            .when(!is_rec && has_conflict, |el| {
+                                el.bg(warning.opacity(0.18))
+                                    .border_color(warning)
+                                    .text_color(warning)
+                                    .hover(|s| s.bg(warning.opacity(0.28)))
+                            })
+                            .when(!is_rec && !has_conflict && is_custom, |el| {
+                                el.bg(accent.opacity(0.14))
+                                    .border_color(accent)
+                                    .text_color(accent)
+                                    .hover(|s| s.bg(accent.opacity(0.22)))
+                            })
+                            .when(!is_rec && !has_conflict && !is_custom, |el| {
+                                el.bg(bg)
+                                    .border_color(if has_query {
+                                        accent.opacity(0.55)
+                                    } else {
+                                        border
+                                    })
+                                    .text_color(fg)
+                                    .hover(|s| s.border_color(accent).bg(accent.opacity(0.08)))
+                            })
+                            .text_size(px(help_row_px))
+                            .line_height(px(help_row_lh))
+                            .font_family(mono_font.clone())
+                            .font_semibold()
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(pill_tip.clone())
+                                    .build(window, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.overlays.recording_shortcut.as_deref()
+                                        == Some(action_id)
+                                    {
+                                        this.overlays.recording_shortcut = None;
+                                    } else {
+                                        this.overlays.recording_shortcut =
+                                            Some(action_id.to_string());
+                                    }
+                                    this.overlays.shortcut_hint_note = None;
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(badge_txt);
+
+                        badges = badges.child(pill);
+                        if is_custom && !is_rec {
+                            let reset_tip = SharedString::from(format!(
+                                "Reset {action_label} back to default shortcut"
+                            ));
+                            badges = badges.child(
+                                div()
+                                    .id(SharedString::from(format!("help-reset-{action_id}")))
+                                    .test_support()
+                                    .cursor_pointer()
+                                    .flex_shrink_0()
+                                    .px_1()
+                                    .py(px(0.5))
+                                    .rounded_sm()
+                                    .bg(bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_size(px(help_row_px))
+                                    .line_height(px(help_row_lh))
+                                    .text_color(muted_fg)
+                                    .hover(|s| s.border_color(accent).text_color(accent))
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            reset_tip.clone(),
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.reset_custom_keybinding(action_id, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child("↺"),
+                            );
+                        }
+                    }
+                    badges.into_any_element()
+                } else {
+                    div()
+                        .w(px(badge_w))
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py(px(0.5))
+                        .rounded_sm()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(if has_query {
+                            accent.opacity(0.55)
+                        } else {
+                            border
+                        })
+                        .text_size(px(help_row_px))
+                        .line_height(px(help_row_lh))
+                        .font_family(mono_font.clone())
+                        .font_semibold()
+                        .text_color(fg)
+                        .child(display_combo)
+                        .into_any_element()
+                };
                 body = body.child(
                     div()
                         .id(SharedString::from(format!("help-row-{card_title}-{row_idx}")))
@@ -4829,27 +5061,7 @@ impl JinraiApp {
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(
-                            div()
-                                .w(px(badge_w))
-                                .flex_shrink_0()
-                                .px_1p5()
-                                .py(px(0.5))
-                                .rounded_sm()
-                                .bg(bg)
-                                .border_1()
-                                .border_color(if has_query {
-                                    accent.opacity(0.55)
-                                } else {
-                                    border
-                                })
-                                .text_size(px(help_row_px))
-                                .line_height(px(help_row_lh))
-                                .font_family(mono_font.clone())
-                                .font_semibold()
-                                .text_color(fg)
-                                .child(display_combo),
-                        )
+                        .child(badge_col)
                         .child(
                             div()
                                 .flex_1()
@@ -4915,17 +5127,17 @@ impl JinraiApp {
         let (title, subtitle, icon) = match kind {
             HelpModalKind::Shortcuts => (
                 "Keyboard Shortcuts",
-                "Tab / Shift+Tab switches tabs • Type to filter • Esc closes",
+                "Click any shortcut to rebind • Backspace resets • Esc cancels • Saved in config.toml",
                 None,
             ),
             HelpModalKind::Vim => (
                 "Prompt Vim Reference",
-                "Block cursor = Normal • Bar cursor = Insert • Tab / Shift+Tab switches tabs",
+                "Click any shortcut to rebind • Block = Normal • Bar = Insert • Backspace resets • Esc cancels",
                 Some(IconName::Terminal),
             ),
             HelpModalKind::Lexicon => (
                 "Lexicon Guide",
-                "Search-first lookup • 2D Constellation & 2×2 Spark Board • Tab / Shift+Tab switches tabs",
+                "Click any shortcut to rebind • Search-first lookup • 2D Constellation & 2×2 Spark Board",
                 Some(IconName::BookOpen),
             ),
             HelpModalKind::Guides => (
@@ -5087,6 +5299,7 @@ impl JinraiApp {
                                     if other_matched == 1 { "" } else { "es" }
                                 ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.clear_shortcut_recording_state();
                                     this.overlays.help_modal = Some(switch_target);
                                     this.overlays.help_search_input
                                         .update(cx, |inp, cx| inp.focus(window, cx));
@@ -5789,7 +6002,7 @@ impl JinraiApp {
             for col_cards in active_cols {
                 let cards: Vec<_> = col_cards
                     .iter()
-                    .filter_map(|&(card_title, rows)| render_card(card_title, rows))
+                    .filter_map(|&(card_title, rows)| render_card(card_title, rows, cx))
                     .collect();
                 if !cards.is_empty() {
                     let mut col_div = div()
@@ -5833,6 +6046,7 @@ impl JinraiApp {
                                     if other_matched == 1 { "" } else { "es" }
                                 ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.clear_shortcut_recording_state();
                                     this.overlays.help_modal = Some(switch_target);
                                     this.overlays.help_search_input
                                         .update(cx, |inp, cx| inp.focus(window, cx));
@@ -5869,6 +6083,7 @@ impl JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.overlays.help_modal = None;
+                    this.clear_shortcut_recording_state();
                     this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }),
@@ -6029,6 +6244,28 @@ impl JinraiApp {
                                             })
                                             .child(count_badge),
                                     )
+                                    .when(is_rebindable_tab && conflict_action_count > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .id("jinrai-help-conflict-count")
+                                                .test_support()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py(px(2.))
+                                                .rounded_sm()
+                                                .bg(warning.opacity(0.16))
+                                                .border_1()
+                                                .border_color(warning)
+                                                .text_base()
+                                                .font_family(mono_font.clone())
+                                                .font_semibold()
+                                                .text_color(warning)
+                                                .child(format!(
+                                                    "⚠ {conflict_action_count} conflict{}",
+                                                    if conflict_action_count == 1 { "" } else { "s" }
+                                                )),
+                                        )
+                                    })
                                     .child(
                                         Button::new("help-modal-close")
                                             .outline()
@@ -6037,12 +6274,143 @@ impl JinraiApp {
                                             .tooltip("Close (Esc)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.overlays.help_modal = None;
+                                                this.clear_shortcut_recording_state();
                                                 this.prompt.input
                                                     .update(cx, |ed, cx| ed.focus(window, cx));
                                                 cx.notify();
                                             })),
                                     ),
                             ),
+                    )
+                    .when(
+                        is_rebindable_tab
+                            && (recording_action.is_some()
+                                || active_conflict.is_some()
+                                || hint_note.is_some()),
+                        |el| {
+                            let is_rec = recording_action.is_some();
+                            let show_conflict_actions = !is_rec && active_conflict.is_some();
+                            let other_label = active_conflict
+                                .as_ref()
+                                .and_then(|c| c.conflicting_ids.first().copied())
+                                .and_then(crate::keybindings::find_customizable_action)
+                                .map(|s| s.label)
+                                .unwrap_or("Other");
+                            let msg = if let Some(ref act_id) = recording_action {
+                                let spec = crate::keybindings::find_customizable_action(act_id);
+                                let lbl = spec.map(|s| s.label).unwrap_or(act_id.as_str());
+                                let allows_single =
+                                    spec.is_some_and(|s| s.scope.allows_single_key());
+                                if let Some(ref hint) = hint_note {
+                                    format!("Recording \"{lbl}\" — {hint}")
+                                } else if allows_single {
+                                    format!(
+                                        "Recording shortcut for \"{lbl}\" — press any key or combo • Backspace resets • Esc cancels"
+                                    )
+                                } else {
+                                    format!(
+                                        "Recording shortcut for \"{lbl}\" — press new key combo (Ctrl/Alt/Cmd + key or F-key) • Backspace resets • Esc cancels"
+                                    )
+                                }
+                            } else if let Some(ref c) = active_conflict {
+                                format!("⚠ {}", c.message)
+                            } else {
+                                hint_note.clone().unwrap_or_default().to_string()
+                            };
+                            let bar_col = if is_rec { accent } else { warning };
+                            el.child(
+                                div()
+                                    .id("jinrai-help-rebind-banner")
+                                    .test_support()
+                                    .flex_shrink_0()
+                                    .w_full()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(bar_col.opacity(0.14))
+                                    .border_1()
+                                    .border_color(bar_col.opacity(0.65))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child(msg),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .when(show_conflict_actions, |row| {
+                                                row.child(
+                                                    Button::new("help-conflict-swap")
+                                                        .primary()
+                                                        .large()
+                                                        .h(px(26.))
+                                                        .px_2()
+                                                        .icon(Icon::new(IconName::ArrowLeftRight))
+                                                        .label("Swap")
+                                                        .tooltip(format!(
+                                                            "Swap shortcuts cleanly with \"{other_label}\""
+                                                        ))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.swap_conflicting_keybinding(cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("help-conflict-rebind-other")
+                                                        .outline()
+                                                        .large()
+                                                        .h(px(26.))
+                                                        .px_2()
+                                                        .label(format!("Rebind {other_label}"))
+                                                        .tooltip(format!(
+                                                            "Pick a new shortcut for \"{other_label}\""
+                                                        ))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.rebind_conflicting_other(cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("help-conflict-undo")
+                                                        .outline()
+                                                        .large()
+                                                        .h(px(26.))
+                                                        .px_2()
+                                                        .icon(Icon::new(IconName::RotateCcw))
+                                                        .label("Undo")
+                                                        .tooltip("Revert this shortcut change")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.undo_conflicting_keybinding(cx);
+                                                        })),
+                                                )
+                                            })
+                                            .child(
+                                                Button::new("help-rebind-banner-dismiss")
+                                                    .outline()
+                                                    .xsmall()
+                                                    .icon(Icon::new(IconName::X))
+                                                    .tooltip(if is_rec {
+                                                        "Cancel shortcut recording (Esc)"
+                                                    } else {
+                                                        "Dismiss notice"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.clear_shortcut_recording_state();
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                        },
                     )
                     .child(
                         div()
@@ -6089,10 +6457,66 @@ impl JinraiApp {
                                             .tooltip("Close Help (Esc)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.overlays.help_modal = None;
+                                                this.clear_shortcut_recording_state();
                                                 this.prompt.input
                                                     .update(cx, |ed, cx| ed.focus(window, cx));
                                                 cx.notify();
                                             })),
+                                    )
+                                    .when(
+                                        is_rebindable_tab && !custom_keybindings.is_empty(),
+                                        |el| {
+                                            let tab_ids =
+                                                crate::keybindings::action_ids_for_help_tab(kind);
+                                            let tab_custom_count = tab_ids
+                                                .iter()
+                                                .filter(|id| custom_keybindings.contains_key(**id))
+                                                .count();
+                                            let total_custom_count = custom_keybindings.len();
+                                            let tab_lbl = short_tab_label(kind);
+                                            el.when(tab_custom_count > 0, |row| {
+                                                row.child(
+                                                    Button::new("help-reset-tab-keybindings")
+                                                        .outline()
+                                                        .large()
+                                                        .h(px(28.))
+                                                        .px_2()
+                                                        .icon(Icon::new(IconName::RotateCcw))
+                                                        .label(format!(
+                                                            "Reset {tab_lbl} ({tab_custom_count})"
+                                                        ))
+                                                        .tooltip(format!(
+                                                            "Reset custom shortcuts on the {tab_lbl} tab back to defaults"
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.reset_tab_custom_keybindings(
+                                                                    kind, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                            })
+                                            .when(total_custom_count > tab_custom_count, |row| {
+                                                row.child(
+                                                    Button::new("help-reset-all-keybindings")
+                                                        .outline()
+                                                        .large()
+                                                        .h(px(28.))
+                                                        .px_2()
+                                                        .icon(Icon::new(IconName::RotateCcw))
+                                                        .label(format!(
+                                                            "Reset All ({total_custom_count})"
+                                                        ))
+                                                        .tooltip(
+                                                            "Reset all custom keyboard shortcuts across every tab back to defaults",
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.reset_all_custom_keybindings(cx);
+                                                        })),
+                                                )
+                                            })
+                                        },
                                     )
                                     .child(
                                         Button::new("help-footer-switch")
@@ -6102,6 +6526,7 @@ impl JinraiApp {
                                             .label(switch_label)
                                             .tooltip("Cycle to the next Help tab (Tab / F1 • Shift+Tab goes back)")
                                             .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.clear_shortcut_recording_state();
                                                 this.overlays.help_modal = Some(next_tab);
                                                 this.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
                                                 this.overlays.help_search_input
@@ -6148,6 +6573,7 @@ impl JinraiApp {
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, window, cx| {
+                                                        this.clear_shortcut_recording_state();
                                                         this.overlays.help_modal = Some(tab_k);
                                                         this.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
                                                         this.overlays.help_search_input.update(

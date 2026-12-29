@@ -2612,7 +2612,7 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             "Toggle Document (Alt+D) • Collage (Alt+Shift+D) • Zen (Ctrl+Shift+Z) • Vim (Alt+Shift+V) • Yank (Ctrl+Shift+Y)",
             true
         ),
-        "Toggle Document (⌃⌥D) • Collage (⌘⌥⇧D) • Zen (⌘⌥Z) • Vim (⌃⌥V) • Yank (⌃⇧Y)"
+        "Toggle Document (⌃⇧D) • Collage (⌘⌥⇧D) • Zen (⌘⌥Z) • Vim (⌃⇧V) • Yank (⌃⇧Y)"
     );
     assert_eq!(
         crate::keybindings::localize_shortcut_hint_for_platform(
@@ -2630,7 +2630,15 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
     );
     assert_eq!(
         crate::keybindings::format_combo_for_platform("Alt + D", true),
-        "⌃⌥D"
+        "⌃⇧D"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Alt + Shift + V", true),
+        "⌃⇧V"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + ↑ / ↓", true),
+        "⌃⇧P / ⌃⇧N"
     );
     assert_eq!(
         crate::keybindings::format_combo_for_platform("Ctrl + Space", true),
@@ -3433,5 +3441,436 @@ fn inline_markdown_help_parser_and_fenced_markdown_results_unwrapping() {
     let live = format_streaming_markdown_for_display(partial);
     assert!(live.starts_with("## Streaming Title"));
     assert!(!live.contains("```markdown"));
+}
+
+#[gpui_kit::test]
+fn customizable_keybindings_live_rebind_conflict_persist_and_reset(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-custom-keys-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Open Keyboard Shortcuts modal via real Ctrl+/ keystroke
+        window.press("ctrl-/", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Shortcuts)
+        );
+
+        // 2. Click the Toggle Document panel shortcut badge to start recording
+        window.click("help-rebind-toggle_doc_panel", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-help-rebind-banner").visible());
+        assert_eq!(
+            app_entity.read(cx).overlays.recording_shortcut.as_deref(),
+            Some("toggle_doc_panel")
+        );
+
+        // 3. Negative invariants during recording:
+        //    - Bare letter 'a' must NOT leak into help_search_input and keeps recording active
+        //    - Esc cancels recording WITHOUT closing the Help modal!
+        window.press("a", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.overlays.help_search_input.read(cx).value(), "");
+            assert_eq!(
+                app.overlays.recording_shortcut.as_deref(),
+                Some("toggle_doc_panel")
+            );
+            assert!(app.overlays.shortcut_hint_note.is_some());
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.overlays.recording_shortcut.is_none());
+            assert_eq!(
+                app.overlays.help_modal,
+                Some(HelpModalKind::Shortcuts),
+                "Esc while recording must cancel recording without closing Shortcuts modal"
+            );
+        }
+
+        // 4. Rebind toggle_doc_panel to F9 via click + real keystroke
+        window.click("help-rebind-toggle_doc_panel", cx);
+        window.render_frame(cx);
+        window.press("f9", cx);
+        window.render_frame(cx);
+        assert!(window.find("help-reset-toggle_doc_panel").visible());
+        assert!(window.find("help-reset-tab-keybindings").visible());
+        assert!(
+            window.try_find("help-reset-all-keybindings").is_none(),
+            "When only the active tab has overrides, only per-tab Reset should be shown"
+        );
+        assert!(
+            window.try_find("jinrai-help-conflict-count").is_none(),
+            "Non-conflicting F9 rebind must show zero conflicts"
+        );
+        {
+            let app = app_entity.read(cx);
+            assert!(app.overlays.recording_shortcut.is_none());
+            assert_eq!(
+                app.config
+                    .keybindings
+                    .get("toggle_doc_panel")
+                    .map(String::as_str),
+                Some("f9")
+            );
+        }
+        // Verify persisted to config.toml on disk
+        let reloaded = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        assert_eq!(
+            reloaded
+                .keybindings
+                .get("toggle_doc_panel")
+                .map(String::as_str),
+            Some("f9")
+        );
+
+        // 5. Verify formerly fixed chord rows (Ctrl+W, Ctrl+J, Ctrl+[) are now rebindable
+        //    and Lexicon-scoped Alt+R does NOT false-positive conflict with global Alt+R!
+        assert!(window.find("help-rebind-delete_word_backward").visible());
+        assert!(window.find("help-rebind-popup_nav_down").visible());
+        assert!(window.find("help-rebind-close_overlay_alt").visible());
+        assert!(
+            crate::keybindings::compute_all_conflicts(&std::collections::BTreeMap::new(), false)
+                .is_empty(),
+            "Default Linux/Win bindings (including scoped Lexicon Alt+R) must have 0 conflicts"
+        );
+        assert!(
+            crate::keybindings::compute_all_conflicts(&std::collections::BTreeMap::new(), true)
+                .is_empty(),
+            "Default macOS Rectangle-safe bindings must have 0 conflicts"
+        );
+
+        // 6. Close Help modal and verify LIVE hot-reload:
+        //    - Old default keystroke no longer toggles Document panel
+        //    - New F9 keystroke immediately toggles Document panel!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let doc_initial = app_entity.read(cx).layout.doc_col_open;
+        let default_doc_key = if cfg!(target_os = "macos") {
+            "ctrl-shift-d"
+        } else {
+            "alt-d"
+        };
+        window.press(default_doc_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.doc_col_open,
+            doc_initial,
+            "Old default keystroke must be freed after rebinding"
+        );
+        window.press("f9", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.doc_col_open,
+            !doc_initial,
+            "New custom F9 keystroke must fire ToggleDocColumn live without restart"
+        );
+
+        // 7. Full conflict detection + 1-click Undo + 1-click Swap + live swapped execution:
+        let sidebar_before = app_entity.read(cx).layout.sidebar_open;
+        window.press("ctrl-/", cx);
+        window.render_frame(cx);
+        window.click("help-rebind-toggle_doc_panel", cx);
+        window.render_frame(cx);
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-help-conflict-count").visible());
+        assert!(window.find("help-conflict-swap").visible());
+        assert!(window.find("help-conflict-rebind-other").visible());
+        assert!(window.find("help-conflict-undo").visible());
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(
+                app.layout.sidebar_open, sidebar_before,
+                "Pressing ctrl-b while recording must not fire ToggleSidebar"
+            );
+            let conflict = app
+                .overlays
+                .shortcut_conflict
+                .as_ref()
+                .expect("Conflict state must be populated");
+            assert!(
+                conflict.message.contains("Toggle Sessions sidebar"),
+                "Expected conflict warning naming Toggle Sessions sidebar, got: {}",
+                conflict.message
+            );
+        }
+
+        // 7a. Click Undo -> reverts toggle_doc_panel back to F9 and clears conflicts!
+        window.click("help-conflict-undo", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-help-conflict-count").is_none());
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .config
+                .keybindings
+                .get("toggle_doc_panel")
+                .map(String::as_str),
+            Some("f9")
+        );
+
+        // 7b. Re-trigger ctrl-b conflict and click Swap -> doc gets ctrl-b, sidebar gets F9!
+        window.click("help-rebind-toggle_doc_panel", cx);
+        window.render_frame(cx);
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        window.click("help-conflict-swap", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-help-conflict-count").is_none());
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(
+                app.config
+                    .keybindings
+                    .get("toggle_doc_panel")
+                    .map(String::as_str),
+                Some("ctrl-b")
+            );
+            assert_eq!(
+                app.config
+                    .keybindings
+                    .get("toggle_sidebar")
+                    .map(String::as_str),
+                Some("f9")
+            );
+        }
+
+        // Close Help and verify BOTH swapped shortcuts work live via real keystrokes!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let doc_before_swap_test = app_entity.read(cx).layout.doc_col_open;
+        let sb_before_swap_test = app_entity.read(cx).layout.sidebar_open;
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.doc_col_open,
+            !doc_before_swap_test,
+            "Swapped ctrl-b must now toggle Document panel"
+        );
+        assert_eq!(
+            app_entity.read(cx).layout.sidebar_open,
+            sb_before_swap_test,
+            "Swapped ctrl-b must no longer toggle Sessions sidebar"
+        );
+        window.press("f9", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.sidebar_open,
+            !sb_before_swap_test,
+            "Swapped F9 must now toggle Sessions sidebar"
+        );
+
+        // 7c. Reopen Ctrl+/, trigger conflict, verify Rebind Other jumps straight to recording it
+        window.press("ctrl-/", cx);
+        window.render_frame(cx);
+        window.click("help-rebind-toggle_doc_panel", cx);
+        window.render_frame(cx);
+        window.press("f9", cx);
+        window.render_frame(cx);
+        window.click("help-conflict-rebind-other", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.recording_shortcut.as_deref(),
+            Some("toggle_sidebar")
+        );
+        // Bind toggle_sidebar to F10 so the global conflict resolves cleanly!
+        window.press("f10", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-help-conflict-count").is_none());
+
+        // 8. Prompt Vim tab: click-to-rebind single-key Vim Normal commands + case-sensitive
+        //    conflict detection + 1-click Swap + live remapped Vim navigation in Prompt!
+        window.click("help-tab-Prompt Vim", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Vim)
+        );
+        assert!(window.find("help-rebind-vim_move_right").visible());
+        assert!(window.find("help-rebind-vim_move_left").visible());
+        assert!(window.find("help-rebind-vim_insert_before").visible());
+        // Rebind vim_move_right ('l') to 'h' -> collides with vim_move_left ('h'), then click Swap!
+        window.click("help-rebind-vim_move_right", cx);
+        window.render_frame(cx);
+        window.press("h", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-help-conflict-count").visible());
+        assert!(window.find("help-conflict-swap").visible());
+        window.click("help-conflict-swap", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-help-conflict-count").is_none());
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(
+                app.config
+                    .keybindings
+                    .get("vim_move_right")
+                    .map(String::as_str),
+                Some("h")
+            );
+            assert_eq!(
+                app.config
+                    .keybindings
+                    .get("vim_move_left")
+                    .map(String::as_str),
+                Some("l")
+            );
+        }
+        // Close Help, enable Prompt Vim Normal mode on "abcd" at cursor 1, and verify swapped h/l!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.prompt.vim_enabled = true;
+            app.prompt.vim.mode = VimMode::Normal;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("abcd", window, cx);
+                ed.set_selections(vec![(1..1, false)], cx);
+                ed.focus(window, cx);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        // Swapped 'h' now moves RIGHT (1 -> 2)
+        window.press("h", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).selected_range().start,
+            2,
+            "Swapped Vim 'h' must move cursor right from 1 to 2"
+        );
+        // Swapped 'l' now moves LEFT (2 -> 1)
+        window.press("l", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).selected_range().start,
+            1,
+            "Swapped Vim 'l' must move cursor left from 2 to 1"
+        );
+
+        // 9. Lexicon tab: click-to-rebind Lexicon, Deck, Lightbox, and Spark shortcuts + conflict!
+        window.press("ctrl-/", cx);
+        window.render_frame(cx);
+        window.click("help-tab-Lexicon", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Lexicon)
+        );
+        assert!(window.find("help-rebind-lexicon_cycle_register").visible());
+        assert!(window.find("help-rebind-lexicon_expand_defs").visible());
+        assert!(window.find("help-rebind-deck_favorite").visible());
+        assert!(window.find("help-rebind-spark_reroll").visible());
+        // Rebind deck_favorite ('f') to 'i' -> collides with deck_inspect ('i'), then Undo!
+        window.click("help-rebind-deck_favorite", cx);
+        window.render_frame(cx);
+        window.press("i", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-help-conflict-count").visible());
+        assert!(window.find("help-conflict-undo").visible());
+        window.click("help-conflict-undo", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-help-conflict-count").is_none());
+
+        // 9b. Per-tab reset vs Reset All: with overrides in BOTH Shortcuts (f9/f10) and Prompt Vim (h/l),
+        //     switching to Prompt Vim shows BOTH "Reset Prompt Vim (2)" AND "Reset All (4)".
+        //     Clicking per-tab reset clears ONLY Prompt Vim overrides while preserving Shortcuts overrides!
+        window.click("help-tab-Prompt Vim", cx);
+        window.render_frame(cx);
+        assert!(window.find("help-reset-tab-keybindings").visible());
+        assert!(window.find("help-reset-all-keybindings").visible());
+        window.click("help-reset-tab-keybindings", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(
+                !app.config.keybindings.contains_key("vim_move_right")
+                    && !app.config.keybindings.contains_key("vim_move_left"),
+                "Per-tab reset on Prompt Vim must clear Prompt Vim overrides"
+            );
+            assert_eq!(
+                app.config
+                    .keybindings
+                    .get("toggle_doc_panel")
+                    .map(String::as_str),
+                Some("f9"),
+                "Per-tab reset on Prompt Vim must NOT wipe Shortcuts tab overrides"
+            );
+        }
+        assert!(
+            window.try_find("help-reset-tab-keybindings").is_none(),
+            "Per-tab reset button hides once active tab has 0 overrides"
+        );
+        assert!(
+            window.find("help-reset-all-keybindings").visible(),
+            "Reset All remains visible while other tabs still have overrides"
+        );
+
+        // 10. Reset All restores every remaining default cleanly and frees F9
+        window.click("help-reset-all-keybindings", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).config.keybindings.is_empty());
+        assert!(window.try_find("jinrai-help-conflict-count").is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let doc_after_reset = app_entity.read(cx).layout.doc_col_open;
+        window.press("f9", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.doc_col_open,
+            doc_after_reset,
+            "F9 must no longer toggle Document panel after Reset All"
+        );
+        window.press(default_doc_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.doc_col_open,
+            !doc_after_reset,
+            "Default keystroke must work immediately after Reset All"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 

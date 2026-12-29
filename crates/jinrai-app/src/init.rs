@@ -1845,6 +1845,10 @@ impl JinraiApp {
                 help_guide_journey: GuideJourney::All,
                 help_search_input,
                 help_scroll: ScrollHandle::new(),
+                recording_shortcut: None,
+                shortcut_conflict: None,
+                shortcut_hint_note: None,
+                swallow_next_keydown: false,
                 about_modal_open: false,
                 pending_delete_turn: None,
                 pending_delete_session: None,
@@ -1853,6 +1857,20 @@ impl JinraiApp {
                 kbd_focus_return: None,
             },
         };
+
+        let weak_for_rebind = cx.entity().downgrade();
+        app._subscriptions
+            .push(cx.intercept_keystrokes(move |ev, _window, cx| {
+                let Some(entity) = weak_for_rebind.upgrade() else {
+                    return;
+                };
+                let handled = entity.update(cx, |this, cx| {
+                    this.handle_shortcut_recording_keystroke(&ev.keystroke, cx)
+                });
+                if handled {
+                    cx.stop_propagation();
+                }
+            }));
 
         app.sync_thinking_to_active_model();
         app.refresh_workspace_files();

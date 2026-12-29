@@ -1759,6 +1759,16 @@ pub(crate) struct ImageContextMenuState {
     pub(crate) from_inspect: bool,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ShortcutConflictState {
+    pub(crate) action_id: String,
+    pub(crate) new_key: String,
+    pub(crate) previous_override: Option<String>,
+    pub(crate) previous_effective_key: String,
+    pub(crate) conflicting_ids: Vec<&'static str>,
+    pub(crate) message: SharedString,
+}
+
 pub(crate) struct OverlaysState {
     pub(crate) active_picker: Option<PickerKind>,
     pub(crate) picker_search_input: Entity<InputState>,
@@ -1792,6 +1802,10 @@ pub(crate) struct OverlaysState {
     pub(crate) help_guide_journey: GuideJourney,
     pub(crate) help_search_input: Entity<InputState>,
     pub(crate) help_scroll: ScrollHandle,
+    pub(crate) recording_shortcut: Option<String>,
+    pub(crate) shortcut_conflict: Option<ShortcutConflictState>,
+    pub(crate) shortcut_hint_note: Option<SharedString>,
+    pub(crate) swallow_next_keydown: bool,
     pub(crate) about_modal_open: bool,
     pub(crate) pending_delete_turn: Option<(String, usize, String)>,
     pub(crate) pending_delete_session: Option<(String, String, usize)>,

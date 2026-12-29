@@ -275,6 +275,18 @@ impl VimEngine {
         s
     }
 
+    /// True when the engine is mid-sequence waiting for a literal target character (e.g. `f{c}`,
+    /// `t{c}`, `r{c}`, text object `iw`/`i"`, or second char of `gg`/`z=`/`zg`/`]s`/`[s`) so custom
+    /// Normal-mode single-key remaps never alter literal target characters.
+    pub fn is_awaiting_literal_char(&self) -> bool {
+        self.pending_replace
+            || self.pending_find.is_some()
+            || self.pending_text_obj.is_some()
+            || self.pending_g
+            || self.pending_z
+            || self.pending_bracket.is_some()
+    }
+
     pub fn reset_pending(&mut self) {
         self.count_buf.clear();
         self.pending_op = None;

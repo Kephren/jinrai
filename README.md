@@ -271,10 +271,10 @@ Type `/` in Prompt (or `Alt+I` Smart Command Popup) for categorized live autocom
 
 ### Keyboard Shortcuts
 
-Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/` on macOS) anytime for platform-native badges:
+Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/` on macOS) anytime for platform-native badges, and **click any shortcut pill across `Shortcuts`, `Prompt Vim`, or `Lexicon` (including Deck, Lightbox & Spark) to rebind it live** (saved automatically under `[keybindings]` in `config.toml`, with scope-aware `⚠` conflict detection, 1-click **Swap / Rebind / Undo**, per-row `↺` reset, `Backspace` reset, per-tab **Reset `<Tab>`**, and **Reset All**):
 
 - **`Ctrl` (`⌘` on macOS)** — Prompt, Search, Panels & App basics
-- **`Ctrl+Shift` (`⌘⇧` on macOS)** — View/AI Toggles, Sessions & Latest-Result actions
+- **`Ctrl+Shift` (`⌘⇧` on macOS)** — View/AI Toggles, Sessions & Latest-Result actions (`⌃⇧D` Document panel, `⌃⇧V` Vim mode, `⌃⇧P`/`⌃⇧N` Prompt history on macOS to stay 100% clear of macOS Dock & Rectangle's Default `⌃⌥` bindings)
 - **`Alt` (`⌘⌥` on macOS)** — Model Bar, ComfyUI, Modals, Workspace & 2D Dataspace (`Alt+Shift` / `⌘⌥⇧` resets to Auto or secondary action; `⌥Enter` / `⌥⇧Enter` for ComfyUI on macOS)
 - **Home-row Vim/Linux (`⌃` on macOS too)** — `Ctrl+J`/`Ctrl+K` in all popups & pickers, `Ctrl+[` = `Esc`, `Ctrl+W`/`Ctrl+U`/`Ctrl+R`/`Ctrl+Space` stay on `Ctrl` everywhere
 
@@ -290,7 +290,7 @@ Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/`
 | `Ctrl+L` | Clear prompt (press twice to restore; `:q!` in file editor) |
 | `Ctrl+W` / `Ctrl+U` | Delete previous word / delete to start of line (Insert mode) |
 | `Ctrl+R` | Reverse prompt history (Insert • macOS: `⌘R`) / Redo (Vim Normal) |
-| `Ctrl+↑` / `Ctrl+↓` | Recall previous / next prompt in session history (macOS: `⌃⌥↑` / `⌃⌥↓`) |
+| `Ctrl+↑` / `Ctrl+↓` | Recall previous / next prompt in session history (macOS: `⌃⇧P` / `⌃⇧N`) |
 | `Ctrl+Space` | Typed command/Dataspace autocomplete & Spelling/Grammar Quick-Fix in Prompt & `Alt+I` (macOS: `⌘⇧Space` / `⌃Space`) |
 | `F8` / `Shift+F8` | Open Triage Walk Bar & step next / previous Spelling or Grammar note |
 | `Ctrl+J` / `Ctrl+K` | Next / previous item in active popup, picker, or search |
@@ -333,8 +333,8 @@ Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/`
 | `Alt+M` / `Alt+P` / `F5` | Open Model dropdown / Preload model into VRAM / Refresh models & VRAM |
 | `Alt+C` / `T` / `R` | Cycle Ctx / Temp / Rep (`Alt+Shift+C/T/R` resets to Auto `✦`) |
 | `Alt+K` / `Alt+L` / `Alt+I` | Skills Manager / Offline Dictionary & Thesaurus (Vim `K`) / Smart Companion Popup |
-| `Alt+Shift+V` / `S` / `G` / `M` | Toggle Prompt Vim / Spellcheck / Quiet Grammar / Cycle Grammar strictness |
-| `Alt+D` / `Alt+Shift+D` / `Alt+F` | Toggle Document panel / Toggle Collage layout / Expand or restore active pane |
+| `Alt+Shift+V` / `S` / `G` / `M` | Toggle Prompt Vim (macOS: `⌃⇧V`) / Spellcheck / Quiet Grammar / Cycle Grammar strictness |
+| `Alt+D` / `Alt+Shift+D` / `Alt+F` | Toggle Document panel (macOS: `⌃⇧D`) / Toggle Collage layout / Expand or restore active pane |
 | `Alt+[` / `Alt+]` | Cycle Workspace documents |
 | `Alt+Shift+[` / `Alt+Shift+]` | Cycle Deck views (`Gallery` · `Inspect` · `Compare` · `Matrix` · `Web` · `Spark`) |
 | `Alt+W` / `Ctrl+P` / `Alt+Shift+P` | Workspace Manager / File switcher / Zen Reference document picker |
@@ -366,7 +366,7 @@ Jinrai uses standard OS directories (`directories::ProjectDirs` & `directories::
 
 | Location | Purpose |
 | --- | --- |
-| `<config>/config.toml` | Global `Online` setting, non-secret LLM & ComfyUI profiles, workflow profiles, theme, fonts & editor settings |
+| `<config>/config.toml` | Global `Online` setting, `[keybindings]` custom shortcuts, non-secret LLM & ComfyUI profiles, workflow profiles, theme, fonts & editor settings |
 | `<config>/secrets.toml` | Mode `0600` credential store for LLM API keys, OAuth tokens & ComfyUI tokens (`env:VAR_NAME` supported) |
 | `<config>/comfy-workflows/*.json` | API-format ComfyUI workflow presets (importable via 1-click **Import…** button) |
 | `<config>/skills/<name>/SKILL.md` | Custom user skills (also scans `~/.agents/skills/`, merged with bundled skills) |

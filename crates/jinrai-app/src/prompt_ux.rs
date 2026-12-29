@@ -472,6 +472,7 @@ impl JinraiApp {
             }
             ActivePopover::HelpModal => {
                 if let Some(cur) = self.overlays.help_modal {
+                    self.clear_shortcut_recording_state();
                     self.overlays.help_modal = Some(cur.next());
                     self.overlays.help_search_input.update(cx, |inp, cx| {
                         inp.focus(window, cx);
@@ -539,6 +540,7 @@ impl JinraiApp {
         match self.active_keyboard_popover(window, cx) {
             Some(ActivePopover::HelpModal) => {
                 if let Some(cur) = self.overlays.help_modal {
+                    self.clear_shortcut_recording_state();
                     self.overlays.help_modal = Some(cur.prev());
                     self.overlays.help_search_input.update(cx, |inp, cx| {
                         inp.focus(window, cx);
@@ -3687,13 +3689,6 @@ impl JinraiApp {
         if !self.prompt.vim_enabled || self.prompt.vim.mode == VimMode::Command {
             return;
         }
-        // Never intercept Ctrl/Alt/Super chords (Ctrl+Enter, Ctrl+R, Ctrl+L, Ctrl+Space, Alt+E, etc.)
-        if ev.keystroke.modifiers.control
-            || ev.keystroke.modifiers.alt
-            || ev.keystroke.modifiers.platform
-        {
-            return;
-        }
         let key = ev.keystroke.key.as_str();
         let key_char = ev.keystroke.key_char.as_deref();
         // Never let Vim swallow Esc when Lexicon or another transient popover is open!
@@ -3709,6 +3704,69 @@ impl JinraiApp {
             return;
         }
 
+        // Translate Prompt Vim Normal/Visual keys through user [keybindings] overrides
+        // (skipped while mid-sequence awaiting a literal char like `fa`, `t)`, `rx`, `ciw`, `gg`)
+        let mut mapped_key_owned: Option<String> = None;
+        if self.prompt.vim.mode != VimMode::Insert
+            && key != "escape"
+            && !self.prompt.vim.is_awaiting_literal_char()
+        {
+            match crate::keybindings::remap_vim_normal_key(&ev.keystroke, &self.config.keybindings) {
+                crate::keybindings::VimNormalRemap::DirectEffect(direct) => {
+                    let text = self.prompt.input.read(cx).value().to_string();
+                    let cursor = if self.prompt.vim.mode == VimMode::Normal {
+                        self.prompt.input.read(cx).selected_range().start
+                    } else {
+                        self.prompt.input.read(cx).cursor()
+                    };
+                    let eff = match direct {
+                        crate::keybindings::VimDirectOverride::NextWritingIssue => {
+                            VimEffect::NextWritingIssue
+                        }
+                        crate::keybindings::VimDirectOverride::PrevWritingIssue => {
+                            VimEffect::PrevWritingIssue
+                        }
+                        crate::keybindings::VimDirectOverride::QuickFixSpelling => {
+                            VimEffect::QuickFixSpelling
+                        }
+                        crate::keybindings::VimDirectOverride::LearnWordAtCursor => {
+                            VimEffect::LearnWordAtCursor
+                        }
+                        crate::keybindings::VimDirectOverride::GotoTop => VimEffect::MoveCursor(0),
+                    };
+                    cx.stop_propagation();
+                    self.prompt.vim.reset_pending();
+                    self.apply_vim_effects(vec![eff], &text, cursor, window, cx);
+                    cx.notify();
+                    return;
+                }
+                crate::keybindings::VimNormalRemap::Remapped(canonical) => {
+                    mapped_key_owned = Some(canonical);
+                }
+                crate::keybindings::VimNormalRemap::Suppressed => {
+                    // Vacated original Vim key no longer triggers the moved command
+                    cx.stop_propagation();
+                    return;
+                }
+                crate::keybindings::VimNormalRemap::PassThrough => {}
+            }
+        }
+
+        // Never intercept un-remapped Ctrl/Alt/Super chords (Ctrl+Enter, Ctrl+R, Ctrl+L, Alt+E, etc.)
+        if mapped_key_owned.is_none()
+            && (ev.keystroke.modifiers.control
+                || ev.keystroke.modifiers.alt
+                || ev.keystroke.modifiers.platform)
+        {
+            return;
+        }
+
+        let (eff_key, eff_char): (&str, Option<&str>) = if let Some(ref mk) = mapped_key_owned {
+            (mk.as_str(), Some(mk.as_str()))
+        } else {
+            (key, key_char)
+        };
+
         let was_mode = self.prompt.vim.mode;
         let text = self.prompt.input.read(cx).value().to_string();
         let cursor = if self.prompt.vim.mode == VimMode::Normal {
@@ -3719,7 +3777,7 @@ impl JinraiApp {
         let clip = cx.read_from_clipboard().and_then(|c| c.text());
         let (consumed, effects) =
             self.prompt.vim
-                .handle_key(key, key_char, &text, cursor, clip.as_deref());
+                .handle_key(eff_key, eff_char, &text, cursor, clip.as_deref());
         if !consumed {
             return;
         }
