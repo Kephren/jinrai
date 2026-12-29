@@ -1937,8 +1937,8 @@ impl JinraiApp {
                                             .h(px(26.))
                                             .px_2()
                                             .icon(Icon::new(IconName::Wand))
-                                            .label("Ask AI to Fix")
-                                            .tooltip("Send your draft and this syntax error to the active AI model to propose a clean diff")
+                                            .label("Smart Fix")
+                                            .tooltip("Send your draft and this syntax error to propose a clean diff")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.ask_ai_to_fix_ws_snippet_edit(window, cx);
                                             })),
@@ -3078,7 +3078,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Compass))
-                                            .tooltip(sc_hint("Direct web search + AI summary (Ctrl+Shift+Enter)"))
+                                            .tooltip(sc_hint("Direct web search + Smart summary (Ctrl+Shift+Enter)"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.send_direct_search_from_prompt(window, cx);
                                             })),
@@ -4141,7 +4141,7 @@ impl JinraiApp {
                 .outline()
                 .xsmall()
                 .icon(Icon::new(IconName::MessageSquareText))
-                .tooltip(sc_hint("Toggle docked AI Writing Companion & Creative tools (Alt+I)"))
+                .tooltip(sc_hint("Toggle docked Smart Writing Companion & Creative tools (Alt+I)"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_ai_drawer(window, cx);
                 }));
@@ -4561,9 +4561,9 @@ impl JinraiApp {
                                     IconName::PinOff
                                 }))
                                 .tooltip(if pinned {
-                                    "Pinned to AI Assistant as read-only reference — click to unpin"
+                                    "Pinned to Companion as read-only reference — click to unpin"
                                 } else {
-                                    "Not sent to AI Assistant — click to pin as read-only reference"
+                                    "Not sent to Companion — click to pin as read-only reference"
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_zen_reference_ai_pin(idx, cx);
@@ -4690,7 +4690,7 @@ impl JinraiApp {
                     "{} (read-only reference — {})",
                     tab.source.display_path(),
                     if tab.include_in_ai {
-                        "pinned to AI"
+                        "pinned"
                     } else {
                         "visual only"
                     }
@@ -5159,7 +5159,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::CornerDownLeft))
-                                            .tooltip("Insert latest AI reply at writing cursor")
+                                            .tooltip("Insert latest reply at writing cursor")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.insert_ai_drawer_at_cursor(window, cx);
                                             })),
@@ -5171,7 +5171,7 @@ impl JinraiApp {
                                                 .primary()
                                                 .xsmall()
                                                 .icon(Icon::new(IconName::Replace))
-                                                .tooltip("Replace selected passage in draft with latest AI reply")
+                                                .tooltip("Replace selected passage in draft with latest reply")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.replace_selection_with_ai_drawer(
                                                         window, cx,
@@ -5184,7 +5184,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Copy))
-                                            .tooltip("Copy latest AI reply to clipboard")
+                                            .tooltip("Copy latest reply to clipboard")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.copy_ai_drawer_reply(cx);
                                             })),
@@ -5446,7 +5446,7 @@ impl JinraiApp {
                     .map(|t| t.source.short_label())
                     .collect();
                 let pinned_refs_strip = if !pinned_ref_names.is_empty() {
-                    let summary = format!("AI Refs (read-only): {}", pinned_ref_names.join(", "));
+                    let summary = format!("Pinned Refs (read-only): {}", pinned_ref_names.join(", "));
                     Some(
                         div()
                             .id("zen-comp-refs-strip")
@@ -6540,12 +6540,12 @@ impl JinraiApp {
             let pos = self.workspace.pending_idx + 1;
             let title_lbl = if total > 1 {
                 format!(
-                    "Proposed AI edits ({pos} of {total}): {} (+{} / -{})",
+                    "Proposed edits ({pos} of {total}): {} (+{} / -{})",
                     pending.rel_path, pending.diff.added, pending.diff.removed
                 )
             } else {
                 format!(
-                    "Proposed AI edit: {} (+{} / -{})",
+                    "Proposed edit: {} (+{} / -{})",
                     pending.rel_path, pending.diff.added, pending.diff.removed
                 )
             };
@@ -6745,8 +6745,8 @@ impl JinraiApp {
                 Button::new("triage-ask-ai")
                     .outline()
                     .small()
-                    .label("[a] Ask AI")
-                    .tooltip("Ask AI Companion to rewrite this sentence (key a)")
+                    .label("[a] Smart Rewrite")
+                    .tooltip("Open Companion to rewrite this sentence (key a)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.triage_ask_ai_sentence(window, cx);
                     })),
@@ -7209,7 +7209,7 @@ impl JinraiApp {
                     .text_base()
                     .font_semibold()
                     .text_color(primary)
-                    .child("AI Action:"),
+                    .child("Smart Action:"),
             )
             .child(actions_row)
             .child(
@@ -7217,7 +7217,7 @@ impl JinraiApp {
                     .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Dismiss suggested AI actions")
+                    .tooltip("Dismiss suggested actions")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.results.pending_llm_actions.clear();
                         cx.notify();

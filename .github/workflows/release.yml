@@ -35,7 +35,7 @@ on:
         required: false
         default: false
       macos_hosted_fallback:
-        description: "Fallback to GitHub macos-15-intel instead of self-hosted Apple Silicon Mac runner"
+        description: "Fallback to GitHub macos-15 (Apple Silicon) instead of self-hosted Apple Silicon Mac runner"
         type: boolean
         required: false
         default: false
@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -72,7 +72,7 @@ jobs:
   check-macos-app:
     name: macOS GUI Compile Check (Metal / GPUI)
     if: "github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.event.head_commit.message, 'Release jinrai-v')"
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -146,8 +146,8 @@ jobs:
             targets: x86_64-unknown-linux-gnu
             kind: linux
           - label: macos
-            runs_on: ${{ inputs.macos_hosted_fallback == true && '["macos-15-intel"]' || '["self-hosted", "macOS", "ARM64", "jinrai"]' }}
-            cache_os: macos-15-intel
+            runs_on: ${{ inputs.macos_hosted_fallback == true && '["macos-15"]' || '["self-hosted", "macOS", "ARM64", "jinrai"]' }}
+            cache_os: macos-15
             is_hosted: ${{ inputs.macos_hosted_fallback == true }}
             targets: aarch64-apple-darwin
             kind: macos

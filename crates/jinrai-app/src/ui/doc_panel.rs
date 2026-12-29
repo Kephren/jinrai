@@ -435,7 +435,7 @@ impl JinraiApp {
                     .child(if is_filtered {
                         "No rows match the active filter. Clear the filter to view all rows."
                     } else {
-                        "No data rows in this sheet yet. Ask AI to populate it with `/write`."
+                        "No data rows in this sheet yet. Populate it with `/write`."
                     }),
             );
         } else {
@@ -1009,8 +1009,8 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .outline()
                             .icon(Icon::new(IconName::MessageSquareText))
-                            .label(sc_hint("AI (Alt+I)"))
-                            .tooltip(sc_hint("Open Command & AI Popup while keeping your table grid open (Alt+I)"))
+                            .label(sc_hint("Smart (Alt+I)"))
+                            .tooltip(sc_hint("Open Smart Command Popup while keeping your table grid open (Alt+I)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_ai_drawer(window, cx);
                             })),
@@ -1572,7 +1572,7 @@ impl JinraiApp {
                         .h(px(26.))
                         .px_2()
                         .icon(Icon::new(IconName::Wand))
-                        .label("Ask AI to Fix")
+                        .label("Smart Fix")
                         .tooltip("Send exact syntax error location to the active LLM to propose a surgical repair")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.ask_ai_to_fix_active_doc_syntax(window, cx);
@@ -2884,7 +2884,7 @@ impl JinraiApp {
                                                 .h(px(28.))
                                                 .px_2()
                                                 .icon(Icon::new(IconName::Wand))
-                                                .label("Ask AI to Fix Syntax")
+                                                .label("Smart Fix Syntax")
                                                 .tooltip("Send the parser error to the active LLM to propose a repair")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.ask_ai_to_fix_active_doc_syntax(window, cx);

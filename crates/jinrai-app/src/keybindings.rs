@@ -197,7 +197,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Alt + R / Alt + Shift + R", "Cycle Repeat penalty (Rep) / Reset to Auto"),
                 ("Alt + K", "Open Skills Manager modal"),
                 ("Alt + L", "Dictionary & Thesaurus (Vim Normal: K)"),
-                ("Alt + I", "Toggle AI Companion / Command Drawer"),
+                ("Alt + I", "Toggle Smart Companion / Command Popup"),
                 ("Alt + Shift + V", "Toggle Prompt Vim mode ON / OFF"),
                 ("Alt + Shift + S", "Toggle live Hunspell Spellcheck ON / OFF"),
                 ("Alt + Shift + G", "Toggle quiet local Grammar check ON / OFF"),
@@ -324,7 +324,7 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
         &[
             ("Alt + L", "Open / close Dictionary, Synonyms & Reverse Lookup on word under cursor"),
             ("Type / ?:", "Search a word directly, or type a description ('sound a frog makes') for <5 ms offline Reverse Lookup"),
-            ("Alt + Enter", "Trigger AI Reverse: ask active model for fuzzy reverse matches cross-verified against lexicon.db (AI ✓)"),
+            ("Alt + Enter", "Trigger Smart Lookup: find fuzzy reverse matches cross-verified against lexicon.db (Smart ✓)"),
             ("Enter", "Look up typed word, or insert selected synonym"),
             ("↑ / ↓", "Move selection through synonyms"),
             ("Ctrl + J / K", "Next / previous synonym (home-row navigation)"),
@@ -359,7 +359,7 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
             ("2× Click node", "Insert or replace that word directly in Prompt"),
             ("Hover node", "Preview definition & bridge path below constellation"),
             ("Drag Top / Right", "Resize Lexicon popover (bottom-left stays locked)"),
-            ("Rank / Nuance", "AI sentence ranking & usage nuance inside Lexicon footer"),
+            ("Rank / Nuance", "Smart sentence ranking & usage nuance inside Lexicon footer"),
         ],
     )],
 ];

@@ -306,12 +306,12 @@ impl JinraiApp {
                             .px_2()
                             .disabled(ai_busy)
                             .label(if ai_busy {
-                                "AI searching…"
+                                "Searching…"
                             } else {
-                                "AI Reverse"
+                                "Smart Lookup"
                             })
                             .tooltip(sc_hint(
-                                "Ask the active LLM for tip-of-the-tongue matches and verify them against your local dictionary (Alt+Enter)",
+                                "Run Smart Lookup for tip-of-the-tongue matches verified against your local dictionary (Alt+Enter)",
                             ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.run_lexicon_ai_reverse(cx);
@@ -329,7 +329,7 @@ impl JinraiApp {
                 let empty_msg = if self.semantic.lex_query_busy {
                     "Searching meaning index…"
                 } else {
-                    "No exact offline gloss match — click AI Reverse above to ask your active model."
+                    "No exact offline gloss match — press Alt+Enter or click Smart Lookup above."
                 };
                 body = body.child(
                     div()
@@ -448,7 +448,7 @@ impl JinraiApp {
                                                         .text_base()
                                                         .font_semibold()
                                                         .text_color(theme.primary)
-                                                        .child("AI ✓"),
+                                                        .child("Smart ✓"),
                                                 )
                                             })
                                             .when(is_ai_only, |row| {
@@ -460,7 +460,7 @@ impl JinraiApp {
                                                         .text_base()
                                                         .font_semibold()
                                                         .text_color(theme.warning)
-                                                        .child("AI"),
+                                                        .child("Smart"),
                                                 )
                                             }),
                                     )
@@ -742,7 +742,7 @@ impl JinraiApp {
                                     .text_base()
                                     .font_semibold()
                                     .text_color(theme.warning)
-                                    .child("AI Nuance & Usage"),
+                                    .child("Smart Nuance & Usage"),
                             )
                             .child(
                                 TextView::new(&self.lexicon.ai_note_md)
@@ -1170,7 +1170,7 @@ impl JinraiApp {
                                     }),
                                 )
                                 .child(if ai_busy {
-                                    "AI ranking…"
+                                    "Smart ranking…"
                                 } else {
                                     "Rank for sentence"
                                 }),

@@ -95,7 +95,7 @@ impl JinraiApp {
         });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Ask AI or run any /command (Enter to run • Tab completes /cmd)…")
+                .placeholder("Ask or run any /command (Enter to run • Tab completes /cmd)…")
         });
         let table_editor_cell_input = cx.new(|cx| {
             InputState::new(window, cx)

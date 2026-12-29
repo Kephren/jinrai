@@ -1189,7 +1189,7 @@ impl JinraiApp {
         }
         if !auto_ran.is_empty() {
             self.status_text = SharedString::from(format!(
-                "AI action ran: {}",
+                "Smart action ran: {}",
                 auto_ran.join(" • ")
             ));
         }
@@ -7437,7 +7437,7 @@ impl JinraiApp {
         };
         let clean_desc = strip_reverse_query_prefix(&raw).trim().to_string();
         if clean_desc.is_empty() {
-            self.status_text = SharedString::from("Type a description first for AI Reverse (Alt+Enter)");
+            self.status_text = SharedString::from("Type a description first for Smart Lookup (Alt+Enter)");
             cx.notify();
             return;
         }
@@ -7474,7 +7474,7 @@ impl JinraiApp {
         }
         let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
-            self.status_text = SharedString::from("Select a model first for AI Reverse");
+            self.status_text = SharedString::from("Select a model first for Smart Lookup");
             cx.notify();
             return;
         }
@@ -7503,7 +7503,7 @@ impl JinraiApp {
             None
         };
         self.lexicon.ai_busy = true;
-        self.status_text = SharedString::from(format!("AI Reverse ({model}): finding words for “{desc}”…"));
+        self.status_text = SharedString::from(format!("Smart Lookup ({model}): finding words for “{desc}”…"));
         cx.notify();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
@@ -7549,12 +7549,12 @@ impl JinraiApp {
             let _ = this.update(cx, |app, cx| {
                 app.lexicon.ai_busy = false;
                 if let Some(err) = err_msg {
-                    app.status_text = SharedString::from(format!("AI Reverse error: {err}"));
+                    app.status_text = SharedString::from(format!("Smart Lookup error: {err}"));
                 } else {
                     let pairs = parse_ai_reverse_response(&acc);
                     if pairs.is_empty() {
                         app.status_text =
-                            SharedString::from("AI Reverse returned no word candidates");
+                            SharedString::from("Smart Lookup returned no word candidates");
                     } else {
                         let verified = if let Some(st) = app.lexicon.store.as_ref() {
                             st.verify_ai_reverse_candidates(&pairs, app.lexicon.register)
@@ -7586,7 +7586,7 @@ impl JinraiApp {
                         app.lexicon.selected_idx = 0;
                         app.lexicon.scroll.scroll_to_item(0);
                         app.status_text = SharedString::from(format!(
-                            "AI Reverse found {ai_count} candidate{} for “{desc}”",
+                            "Smart Lookup found {ai_count} candidate{} for “{desc}”",
                             if ai_count == 1 { "" } else { "s" }
                         ));
                     }
@@ -7613,13 +7613,13 @@ impl JinraiApp {
             .map(|s| s.word)
             .collect();
         if allowed.is_empty() {
-            self.status_text = SharedString::from("No synonyms available for AI Fit reranking");
+            self.status_text = SharedString::from("No synonyms available for Smart Rank");
             cx.notify();
             return;
         }
         let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
-            self.status_text = SharedString::from("Select a model first for AI Fit");
+            self.status_text = SharedString::from("Select a model first for Smart Rank");
             cx.notify();
             return;
         }
@@ -7636,7 +7636,7 @@ impl JinraiApp {
         let ctx_override = self.llm.ctx_override;
         let rt = self.rt.clone();
         self.lexicon.ai_busy = true;
-        self.status_text = SharedString::from(format!("AI Fit ({model}): ranking synonyms for '{word}'…"));
+        self.status_text = SharedString::from(format!("Smart Rank ({model}): ranking synonyms for '{word}'…"));
         cx.notify();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
@@ -7682,20 +7682,20 @@ impl JinraiApp {
             let _ = this.update(cx, |app, cx| {
                 app.lexicon.ai_busy = false;
                 if let Some(err) = err_msg {
-                    app.status_text = SharedString::from(format!("AI Fit error: {err}"));
+                    app.status_text = SharedString::from(format!("Smart Rank error: {err}"));
                 } else {
                     let cleaned = normalize_assistant_output(&acc, "").content;
                     let picks = parse_ai_fit_response(&cleaned, &allowed);
                     if picks.is_empty() {
                         app.status_text =
-                            SharedString::from("AI Fit returned no matching candidates");
+                            SharedString::from("Smart Rank returned no matching candidates");
                     } else {
                         let count = picks.len();
                         app.lexicon.ai_picks = picks;
                         app.lexicon.tab_full_def = false;
                         app.refresh_lexicon_lookup(cx);
                         app.status_text = SharedString::from(format!(
-                            "AI Fit ranked top {count} synonyms for '{word}'"
+                            "Smart Rank ordered top {count} synonyms for '{word}'"
                         ));
                     }
                 }
@@ -7719,13 +7719,13 @@ impl JinraiApp {
             return;
         }
         let Some(entry) = self.lexicon.entry.as_ref().cloned() else {
-            self.status_text = SharedString::from("Look up a word first to Ask AI");
+            self.status_text = SharedString::from("Look up a word first for Smart Nuance");
             cx.notify();
             return;
         };
         let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
-            self.status_text = SharedString::from("Select a model first for Ask AI");
+            self.status_text = SharedString::from("Select a model first for Smart Nuance");
             cx.notify();
             return;
         }
@@ -7750,7 +7750,7 @@ impl JinraiApp {
         let rt = self.rt.clone();
         self.lexicon.ai_busy = true;
         self.set_lexicon_ai_note(Some(format!("*Asking {model} about '{word}'…*")), cx);
-        self.status_text = SharedString::from(format!("Lexicon Ask AI ({model}): '{word}'…"));
+        self.status_text = SharedString::from(format!("Smart Nuance ({model}): '{word}'…"));
         cx.notify();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
@@ -7802,8 +7802,8 @@ impl JinraiApp {
             let _ = this.update(cx, |app, cx| {
                 app.lexicon.ai_busy = false;
                 if let Some(err) = err_msg {
-                    app.set_lexicon_ai_note(Some(format!("**Ask AI error:** {err}")), cx);
-                    app.status_text = SharedString::from(format!("Ask AI error: {err}"));
+                    app.set_lexicon_ai_note(Some(format!("**Smart Nuance error:** {err}")), cx);
+                    app.status_text = SharedString::from(format!("Smart Nuance error: {err}"));
                 } else {
                     let final_note = normalize_lexicon_ai_markdown(&acc);
                     if final_note.is_empty() {
@@ -7815,7 +7815,7 @@ impl JinraiApp {
                         app.set_lexicon_ai_note(Some(final_note), cx);
                     }
                     app.status_text =
-                        SharedString::from(format!("Lexicon Ask AI ready for '{word}'"));
+                        SharedString::from(format!("Smart Nuance ready for '{word}'"));
                 }
                 cx.notify();
             });
@@ -8273,9 +8273,9 @@ impl JinraiApp {
         if let Some(tab) = self.workspace.zen_ref_tabs.get_mut(idx) {
             tab.include_in_ai = !tab.include_in_ai;
             let state = if tab.include_in_ai {
-                "pinned to AI Assistant (read-only)"
+                "pinned to Companion (read-only)"
             } else {
-                "unpinned from AI Assistant"
+                "unpinned from Companion"
             };
             self.status_text =
                 SharedString::from(format!("Reference `{}` {state}", tab.source.short_label()));
@@ -8465,7 +8465,7 @@ impl JinraiApp {
             flag.store(true, Ordering::Relaxed);
         }
         self.ai_drawer.busy = false;
-        self.status_text = SharedString::from("Stopped AI Assistant generation");
+        self.status_text = SharedString::from("Stopped Companion generation");
         cx.notify();
     }
 
@@ -8544,7 +8544,7 @@ impl JinraiApp {
         if !self.layout.zen_mode {
             self.ai_drawer.open = false;
         }
-        self.status_text = SharedString::from("Replaced selection with AI reply");
+        self.status_text = SharedString::from("Replaced selection with reply");
         cx.notify();
     }
 
@@ -8589,7 +8589,7 @@ impl JinraiApp {
         if !self.layout.zen_mode {
             self.ai_drawer.open = false;
         }
-        self.status_text = SharedString::from("Inserted AI reply at cursor");
+        self.status_text = SharedString::from("Inserted reply at cursor");
         cx.notify();
     }
 
@@ -8600,7 +8600,7 @@ impl JinraiApp {
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.status_text = SharedString::from("Copied AI Drawer reply");
+        self.status_text = SharedString::from("Copied reply");
         cx.notify();
     }
 
@@ -9304,7 +9304,7 @@ impl JinraiApp {
         let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
             self.set_ai_drawer_reply(
-                "*Select a model (`Alt+M`) first to run AI commands.*".to_string(),
+                "*Select a model (`Alt+M`) first to run Smart commands.*".to_string(),
                 cx,
             );
             return;
@@ -9660,7 +9660,7 @@ impl JinraiApp {
         self.ai_drawer.cancel = Some(cancel.clone());
         self.ai_drawer.busy = true;
         self.set_ai_drawer_reply("*Thinking…*".to_string(), cx);
-        self.status_text = SharedString::from(format!("AI Drawer ({model}) streaming…"));
+        self.status_text = SharedString::from(format!("Companion ({model}) streaming…"));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let cancel_bg = cancel.clone();
@@ -9715,7 +9715,7 @@ impl JinraiApp {
                 app.ai_drawer.cancel = None;
                 if let Some(err) = err_msg {
                     app.commit_ai_drawer_turn(format!("**Error:** {err}"), cx);
-                    app.status_text = SharedString::from(format!("AI Assistant error: {err}"));
+                    app.status_text = SharedString::from(format!("Companion error: {err}"));
                 } else if cancelled {
                     let norm = normalize_assistant_output(&acc, "");
                     if norm.content.trim().is_empty() {
@@ -9723,7 +9723,7 @@ impl JinraiApp {
                     } else {
                         app.commit_ai_drawer_turn(norm.content, cx);
                     }
-                    app.status_text = SharedString::from("AI Assistant cancelled");
+                    app.status_text = SharedString::from("Companion cancelled");
                 } else if targeting_prompt_buffer {
                     let norm = normalize_assistant_output(&acc, "");
                     let final_text = norm.content;
@@ -9851,7 +9851,7 @@ impl JinraiApp {
                             Some(window),
                             cx,
                         );
-                        app.status_text = SharedString::from("AI Assistant ready — Insert, Replace, or Copy");
+                        app.status_text = SharedString::from("Companion ready — Insert, Replace, or Copy");
                     }
                 } else {
                     let norm = normalize_assistant_output(&acc, "");
@@ -10029,7 +10029,7 @@ impl JinraiApp {
                             Some(window),
                             cx,
                         );
-                        app.status_text = SharedString::from("AI Assistant ready — Insert, Replace, or Copy");
+                        app.status_text = SharedString::from("Companion ready — Insert, Replace, or Copy");
                     }
                 }
                 cx.notify();

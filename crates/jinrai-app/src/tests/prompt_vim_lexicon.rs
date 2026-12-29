@@ -2794,7 +2794,7 @@ fn lexicon_reverse_lookup_fts5_drill_in_back_and_insert(cx: &mut TestAppContext)
             "The pond echoed with a "
         );
 
-        // 1b. Pressing real Alt+Enter inside Lexicon triggers AI Reverse (never ComfyUI render!)
+        // 1b. Pressing real Alt+Enter inside Lexicon triggers Smart Lookup (never ComfyUI render!)
         //     and leaves underlying Prompt text untouched.
         window.press("alt-enter", cx);
         window.render_frame(cx);
@@ -2804,8 +2804,8 @@ fn lexicon_reverse_lookup_fts5_drill_in_back_and_insert(cx: &mut TestAppContext)
                     .read(cx)
                     .status_text
                     .to_ascii_lowercase()
-                    .contains("ai reverse"),
-            "Alt+Enter inside Lexicon must invoke AI Reverse, status={}",
+                    .contains("smart lookup"),
+            "Alt+Enter inside Lexicon must invoke Smart Lookup, status={}",
             app_entity.read(cx).status_text
         );
         assert!(

@@ -1004,7 +1004,7 @@ impl JinraiApp {
         }
         if is_readonly_doc_path(std::path::Path::new(&rel)) {
             self.status_text = SharedString::from(
-                "PDF, HTML & Slide Deck files are read-only — ask AI to summarize, critique, cite pages/slides, or extract into a new .md/.csv file",
+                "PDF, HTML & Slide Deck files are read-only — use prompts to summarize, critique, cite pages/slides, or extract into a new .md/.csv file",
             );
             cx.notify();
             return;
@@ -1481,7 +1481,7 @@ impl JinraiApp {
                             let msg = format!("{err}");
                             self.workspace.edit_commit_error = Some(msg.clone());
                             self.status_text = SharedString::from(format!(
-                                "Snippet splice blocked: {msg} — use Ask AI to Fix, Open Full File, or Revert above"
+                                "Snippet splice blocked: {msg} — use Smart Fix, Open Full File, or Revert above"
                             ));
                             cx.notify();
                             return;
@@ -1754,7 +1754,7 @@ impl JinraiApp {
                                 let msg = format!("{err}");
                                 self.workspace.edit_commit_error = Some(msg.clone());
                                 self.status_text = SharedString::from(format!(
-                                    "Table snippet blocked: {msg} — use Ask AI to Fix, Open Full File, or Revert above"
+                                    "Table snippet blocked: {msg} — use Smart Fix, Open Full File, or Revert above"
                                 ));
                                 cx.notify();
                                 return;
@@ -3583,7 +3583,7 @@ impl JinraiApp {
             }
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             self.status_text = SharedString::from(
-                "Zen Mode — Alt+I AI Companion • Ctrl+S Save • Alt+D Reference/Preview • Ctrl+Shift+Z Exit",
+                "Zen Mode — Alt+I Smart Companion • Ctrl+S Save • Alt+D Reference/Preview • Ctrl+Shift+Z Exit",
             );
         } else {
             self.ai_drawer.open = false;
@@ -4443,7 +4443,7 @@ impl JinraiApp {
         };
         if is_binary_workspace_path(std::path::Path::new(&rel)) {
             self.status_text = SharedString::from(format!(
-                "`{rel}` is a binary file — use Restore Last Backup instead of AI syntax repair"
+                "`{rel}` is a binary file — use Restore Last Backup instead of Smart Fix"
             ));
             cx.notify();
             return;

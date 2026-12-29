@@ -5580,7 +5580,7 @@ impl JinraiApp {
                                     .text_color(muted_fg)
                                     .child(render_inline_markdown_text(
                                         &format!(
-                                            "No matching guides for \"{query}\". Try `/guide {query}` in Prompt for an AI walkthrough."
+                                            "No matching guides for \"{query}\". Try `/guide {query}` in Prompt for a guided walkthrough."
                                         ),
                                         accent,
                                         fg,
@@ -6574,7 +6574,7 @@ impl JinraiApp {
                                                         .font_semibold()
                                                         .text_color(theme.foreground)
                                                         .truncate()
-                                                        .child("Command & AI Popup"),
+                                                        .child("Smart Command Popup"),
                                                 ),
                                         )
                                         .child(if can_cycle_target {
@@ -6706,7 +6706,7 @@ impl JinraiApp {
                                     .child(
                                         Input::new(&self.ai_drawer.input)
                                             .id("ai-drawer-input")
-                                            .aria_label("AI Drawer instruction")
+                                            .aria_label("Smart command or instruction")
                                             .text_base(),
                                     ),
                             )
@@ -6716,7 +6716,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Square))
                                     .label("Stop")
-                                    .tooltip(sc_hint("Stop AI Drawer generation (Ctrl+. • Esc)"))
+                                    .tooltip(sc_hint("Stop generation (Ctrl+. • Esc)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stop_ai_drawer(cx);
                                     }))
@@ -6726,7 +6726,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Send))
                                     .label(if is_session_mode { "Send" } else { "Run" })
-                                    .tooltip("Run AI Drawer command or prompt (Enter)")
+                                    .tooltip("Run command or prompt (Enter)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_ai_drawer(window, cx);
                                     }))
@@ -7003,7 +7003,7 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::Copy))
                                                 .label("Copy")
-                                                .tooltip("Copy AI Drawer reply to clipboard")
+                                                .tooltip("Copy reply to clipboard")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.copy_ai_drawer_reply(cx);
                                                 })),
@@ -7014,7 +7014,7 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::CornerDownLeft))
                                                 .label("Insert at Cursor")
-                                                .tooltip("Insert AI Drawer reply at cursor in Prompt")
+                                                .tooltip("Insert reply at cursor in Prompt")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.insert_ai_drawer_at_cursor(window, cx);
                                                 })),

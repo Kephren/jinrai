@@ -2763,7 +2763,7 @@ impl JinraiApp {
                 inp.focus(window, cx);
             });
             self.on_ai_drawer_changed(cx);
-            self.status_text = SharedString::from(format!("Inserted `{addr}` into AI Drawer"));
+            self.status_text = SharedString::from(format!("Inserted `{addr}` into Smart Popup"));
             cx.notify();
             return;
         }
