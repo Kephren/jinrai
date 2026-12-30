@@ -10,6 +10,7 @@ pub(crate) struct SlashPromptPrep {
     pub(crate) lock_online_off_for_turn: bool,
     pub(crate) guide_footer: Option<String>,
     pub(crate) reply_turn_kind: TurnKind,
+    pub(crate) consume_vision_images: bool,
 }
 
 impl JinraiApp {
@@ -32,6 +33,7 @@ impl JinraiApp {
         let mut lock_online_off_for_turn = false;
         let mut guide_footer: Option<String> = None;
         let mut reply_turn_kind = TurnKind::Chat;
+        let mut consume_vision_images = false;
 
         // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
         // re-execute directly through their original engine instead of being sent to Ollama LLM!
@@ -64,18 +66,51 @@ impl JinraiApp {
                         cx.notify();
                         return None;
                     }
-                    if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /comfy <exact image prompt>");
-                        cx.notify();
-                        return None;
-                    }
+                    let parsed = match parse_comfy_multiline_command(
+                        prompt,
+                        "/comfy",
+                        &self.comfy.workflows,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                            return None;
+                        }
+                    };
                     if clear_main_prompt {
                         self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
+                        self.clear_prompt_transient_ui();
+                    }
+                    if let Some(edit_src) = self.comfy.editing_source_image.clone() {
+                        let session_id = self.active_session_id.clone();
+                        let fname = edit_src
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("image");
+                        let stored_user = format!("/edit-image\n{fname}: {}", parsed.body);
+                        self.record_prompt_history_entry(&parsed.body);
+                        if let Ok(turn) =
+                            self.store
+                                .append_turn(&session_id, "user", &stored_user, "", "")
+                        {
+                            self.turns.push(turn);
+                            self.sync_results_views(Some(window), cx);
+                        }
+                        self.edit_image_in_comfy(
+                            edit_src,
+                            parsed.body,
+                            None,
+                            None,
+                            parsed.overrides.batch_count,
+                            cx,
+                        );
+                        return None;
                     }
                     let session_id = self.active_session_id.clone();
-                    let stored_user = format!("/comfy {arg}");
+                    let stored_user = prompt.trim().to_string();
                     self.record_prompt_history_entry(&stored_user);
                     let in_place_uid = if let Some((edit_tid, _, _)) = self.prompt.editing_turn.take() {
                         self.prompt.edit_saved_draft.clear();
@@ -93,7 +128,113 @@ impl JinraiApp {
                         }
                         None
                     };
-                    self.render_in_comfy(arg, RenderOverrides::default(), in_place_uid, cx);
+                    self.render_in_comfy(parsed.body, parsed.overrides, in_place_uid, cx);
+                    return None;
+                }
+                "/edit-image" => {
+                    if !self.comfy.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /edit-image",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    let parsed = match parse_comfy_multiline_command(
+                        prompt,
+                        "/edit-image",
+                        &self.comfy.workflows,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                            return None;
+                        }
+                    };
+                    let Some(target_img) = self.resolve_target_active_image() else {
+                        self.status_text = SharedString::from(
+                            "No Active Image yet — render an image or right-click one → Set as Active Image",
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    let session_id = self.active_session_id.clone();
+                    let fname = target_img
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("image");
+                    let stored_user = format!("/edit-image ({fname})\n{}", parsed.body);
+                    self.record_prompt_history_entry(&prompt);
+                    if let Ok(turn) =
+                        self.store
+                            .append_turn(&session_id, "user", &stored_user, "", "")
+                    {
+                        self.turns.push(turn);
+                        self.sync_results_views(Some(window), cx);
+                    }
+                    self.edit_image_in_comfy(
+                        target_img,
+                        parsed.body,
+                        parsed.overrides.workflow,
+                        parsed.edit_resolution,
+                        parsed.overrides.batch_count,
+                        cx,
+                    );
+                    return None;
+                }
+                "/upscale-image" => {
+                    if !self.comfy.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /upscale-image",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    let Some(target_img) = self.resolve_target_active_image() else {
+                        self.status_text = SharedString::from(
+                            "No Active Image yet — render an image or right-click one → Set as Active Image",
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    let mut wf_override: Option<String> = None;
+                    let mut scale_override: Option<f64> = None;
+                    let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
+                    for tok in arg.split_whitespace() {
+                        if wf_override.is_none()
+                            && let Some(w) = up_wfs
+                                .iter()
+                                .find(|w| w.stem.eq_ignore_ascii_case(tok))
+                        {
+                            wf_override = Some(w.stem.clone());
+                            continue;
+                        }
+                        let low = tok.to_ascii_lowercase();
+                        if scale_override.is_none()
+                            && (low.ends_with('x') || low.ends_with('×'))
+                            && let Ok(v) = low
+                                .trim_end_matches('×')
+                                .trim_end_matches('x')
+                                .parse::<f64>()
+                            && (1.0..=8.0).contains(&v)
+                        {
+                            scale_override = Some(v);
+                        }
+                    }
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    self.record_prompt_history_entry(&prompt);
+                    self.upscale_image_in_comfy(target_img, wf_override, scale_override, cx);
                     return None;
                 }
                 "/render" => {
@@ -108,6 +249,7 @@ impl JinraiApp {
                         self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
+                        self.clear_prompt_transient_ui();
                     }
                     let in_place_uid = self.prompt.editing_turn.take().map(|(id, _, _)| {
                         self.prompt.edit_saved_draft.clear();
@@ -132,6 +274,7 @@ impl JinraiApp {
                         self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
+                        self.clear_prompt_transient_ui();
                     }
                     let in_place_uid = self.prompt.editing_turn.take().map(|(id, _, _)| {
                         self.prompt.edit_saved_draft.clear();
@@ -148,17 +291,105 @@ impl JinraiApp {
                         cx.notify();
                         return None;
                     }
-                    if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /draw <describe the image>");
-                        cx.notify();
-                        return None;
-                    }
+                    let parsed = match parse_comfy_multiline_command(
+                        prompt,
+                        "/draw",
+                        &self.comfy.workflows,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                            return None;
+                        }
+                    };
                     auto_render_after_draw = true;
-                    draw_render_overrides = parse_render_overrides(&arg, &self.comfy.workflows);
+                    draw_render_overrides = parsed.overrides;
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(self.build_live_draw_system_prompt());
                     reply_turn_kind = TurnKind::DrawPrompt;
-                    *prompt = arg;
+                    *prompt = parsed.body;
+                }
+                "/describe" | "/critique" | "/reverse-prompt" => {
+                    let kind = match spec.cmd {
+                        "/describe" => VisionActionKind::Describe,
+                        "/critique" => VisionActionKind::Critique,
+                        _ => VisionActionKind::ReversePrompt,
+                    };
+                    if self.prompt.vision_images.is_empty() {
+                        if let Some(active_img) = self.resolve_target_active_image() {
+                            self.prompt.vision_images.push(active_img);
+                        } else {
+                            self.status_text = SharedString::from(format!(
+                                "Attach an image (Ctrl+V / drop / 👁) or set an Active Image first to use {}",
+                                spec.cmd
+                            ));
+                            cx.notify();
+                            return None;
+                        }
+                    }
+                    let active_wf = self.active_comfy_workflow_stem();
+                    let (sys, usr) = build_vision_action_prompts(kind, &arg, active_wf.as_deref());
+                    extra_system_prompt = Some(sys);
+                    lock_online_off_for_turn = true;
+                    consume_vision_images = true;
+                    if kind == VisionActionKind::ReversePrompt {
+                        reply_turn_kind = TurnKind::DrawPrompt;
+                    }
+                    *prompt = usr;
+                }
+                "/compare" => {
+                    if self.prompt.vision_images.len() < 2 {
+                        let pair = match (
+                            self.deck.compare_a.as_ref().filter(|p| p.is_file()),
+                            self.deck.compare_b.as_ref().filter(|p| p.is_file()),
+                        ) {
+                            (Some(a), Some(b)) => Some((a.clone(), b.clone())),
+                            _ => None,
+                        };
+                        let Some((path_a, path_b)) = pair else {
+                            self.status_text = SharedString::from(
+                                "Set A & B in Deck Compare (or attach 2+ images in Vision strip) to use /compare",
+                            );
+                            cx.notify();
+                            return None;
+                        };
+                        self.prompt.vision_images.clear();
+                        self.prompt.vision_images.push(path_a);
+                        self.prompt.vision_images.push(path_b);
+                    }
+                    let mut meta_diff_note = String::new();
+                    if self.prompt.vision_images.len() == 2
+                        && let (Some(ia), Some(ib)) = (
+                            self.resolve_deck_item_by_path(&self.prompt.vision_images[0]),
+                            self.resolve_deck_item_by_path(&self.prompt.vision_images[1]),
+                        )
+                    {
+                        let diffs = diff_deck_items(&ia, &ib);
+                        if !diffs.is_empty() {
+                            meta_diff_note.push_str(
+                                "\n\nKNOWN GENERATION PARAMETER DIFFERENCES (Image A vs Image B):\n",
+                            );
+                            for d in diffs.iter().take(8) {
+                                meta_diff_note.push_str(&format!(
+                                    "- {}: A = `{}` | B = `{}`\n",
+                                    d.field, d.left, d.right
+                                ));
+                            }
+                        }
+                    }
+                    let (mut sys, usr) = build_vision_action_prompts(
+                        VisionActionKind::Compare,
+                        &arg,
+                        self.active_comfy_workflow_stem().as_deref(),
+                    );
+                    if !meta_diff_note.is_empty() {
+                        sys.push_str(&meta_diff_note);
+                    }
+                    extra_system_prompt = Some(sys);
+                    lock_online_off_for_turn = true;
+                    consume_vision_images = true;
+                    *prompt = usr;
                 }
                 "/diverge" => {
                     let req = parse_diverge_args(&arg);
@@ -203,15 +434,22 @@ impl JinraiApp {
                     };
                 }
                 "/draft" => {
-                    if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /draft <describe or refine image snippet>");
-                        cx.notify();
-                        return None;
-                    }
+                    let parsed = match parse_comfy_multiline_command(
+                        prompt,
+                        "/draft",
+                        &self.comfy.workflows,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                            return None;
+                        }
+                    };
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(build_prompt_draft_system_prompt().to_string());
                     reply_turn_kind = TurnKind::DrawPrompt;
-                    *prompt = arg;
+                    *prompt = parsed.body;
                 }
                 "/web" => {
                     if !self.llm.online_enabled {
@@ -249,6 +487,7 @@ impl JinraiApp {
                         self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
+                        self.clear_prompt_transient_ui();
                     }
                     match spec.cmd {
                         "/compact" => {
@@ -909,6 +1148,15 @@ impl JinraiApp {
                             self.undo_last_doc_edit(Some(window), cx);
                             return None;
                         }
+                        "/help" | "/commands" => {
+                            let filter = arg.trim();
+                            self.show_slash_commands_help(
+                                (!filter.is_empty()).then_some(filter),
+                                window,
+                                cx,
+                            );
+                            return None;
+                        }
                         "/guide" => {
                             let trimmed = arg.trim();
                             let (fast_mode, question) =
@@ -976,6 +1224,7 @@ impl JinraiApp {
                                 lock_online_off_for_turn,
                                 guide_footer,
                                 reply_turn_kind: TurnKind::Report,
+                                consume_vision_images: false,
                             });
                         }
                         "/vim" => {
@@ -1069,6 +1318,7 @@ impl JinraiApp {
                                         lock_online_off_for_turn: true,
                                         guide_footer: None,
                                         reply_turn_kind: TurnKind::Report,
+                                        consume_vision_images: false,
                                     });
                                 }
                                 GrammarCommand::CheckDefault => {
@@ -1204,6 +1454,7 @@ impl JinraiApp {
                                 lock_online_off_for_turn: true,
                                 guide_footer: None,
                                 reply_turn_kind: TurnKind::Report,
+                                consume_vision_images: false,
                             });
                         }
                         "/font" => {
@@ -1335,8 +1586,8 @@ impl JinraiApp {
                             .cloned()
                     });
                 let in_place_uid = if let Some(u_turn) = paired_user_turn {
-                    let stored = if u_turn.content.trim_start().starts_with("/comfy ") {
-                        format!("/comfy {new_img_prompt}")
+                    let stored = if u_turn.content.trim_start().starts_with("/comfy") {
+                        format!("/comfy\n{new_img_prompt}")
                     } else {
                         new_img_prompt.clone()
                     };
@@ -1348,7 +1599,7 @@ impl JinraiApp {
                     if let Ok(turn) = self.store.append_turn(
                         &session_id,
                         "user",
-                        &format!("/comfy {new_img_prompt}"),
+                        &format!("/comfy\n{new_img_prompt}"),
                         "",
                         "",
                     ) {
@@ -1371,6 +1622,7 @@ impl JinraiApp {
             lock_online_off_for_turn,
             guide_footer,
             reply_turn_kind,
+            consume_vision_images,
         })
     }
 }

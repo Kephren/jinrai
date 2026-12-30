@@ -2305,6 +2305,7 @@ fn xlsx_history_purges_poisoned_and_hollow_turns_and_missing_patch_triggers_repa
         thinking: String::new(),
         model: "qwen3.6".to_string(),
         kind: TurnKind::Chat,
+        images: Vec::new(),
         created_at: String::new(),
     };
 

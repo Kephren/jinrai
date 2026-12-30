@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use crate::command_schema::{command_schema_signature, find_command_schema};
+use crate::command_schema::{command_examples, command_schema_signature, find_command_schema};
 use crate::prompt_engine::SLASH_COMMANDS;
 
 /// Kind of entry stored in Jinrai's unified App Knowledge Index (`app_guide_fts`).
@@ -122,9 +122,9 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
         id: "ws-doc-zen-btn",
         display_name: "Focus / Zen Mode",
         ui_location: "Top Header (between Theme & About)",
-        shortcut: "Ctrl+Shift+Z / F11",
+        shortcut: "Ctrl+Alt+Z / F11",
         command: "/zen",
-        tooltip: "Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)",
+        tooltip: "Focus / Zen Writing Mode (Ctrl+Alt+Z / F11)",
         aliases: "zen distraction free writing manuscript fullscreen focus",
         open_action: "zen",
     },
@@ -300,13 +300,53 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
     },
     ControlMeta {
         id: "model-bar-mode-btn",
-        display_name: "LLM ↔ ComfyUI Config Bar Swap",
-        ui_location: "Model Bar (swap icon)",
+        display_name: "Top Bar Mode Switcher (LLM / Create / Edit / Upscale)",
+        ui_location: "Model Bar (far left)",
         shortcut: "Alt+X",
         command: "",
-        tooltip: "Swap top configuration bar between LLM Model controls and ComfyUI render controls (Alt+X)",
-        aliases: "comfy bar swap workflow steps cfg sampler scheduler resolution aspect ratio",
+        tooltip: "Cycle top configuration bar between LLM, ComfyUI Create, ComfyUI Image Edit, and ComfyUI Image Upscale controls (Alt+X)",
+        aliases: "comfy bar swap mode switcher llm create edit upscale workflow steps cfg sampler scheduler resolution aspect ratio scale",
         open_action: "comfy_bar",
+    },
+    ControlMeta {
+        id: "jinrai-vision-attach-bar",
+        display_name: "Multimodal Vision Attachment Strip & Quick Actions",
+        ui_location: "Strip above Prompt (when image(s) attached)",
+        shortcut: "Ctrl+V",
+        command: "/describe",
+        tooltip: "Attach up to 4 images via Ctrl+V paste, drag & drop, Prompt rail, or Active Image 👁; run 1-click Describe (/describe), Critique (/critique), Reverse-Prompt (/reverse-prompt), Compare (/compare), or flip ✎ into ComfyUI Image Edit",
+        aliases: "vision multimodal image attach paste screenshot describe critique reverse prompt reverse-prompt compare ab diff ocr flip edit",
+        open_action: "",
+    },
+    ControlMeta {
+        id: "rail-attach-image-btn",
+        display_name: "Attach Image(s) for Vision Chat",
+        ui_location: "Prompt Rail (bottom button)",
+        shortcut: "Ctrl+V",
+        command: "/describe",
+        tooltip: "Pick up to 4 image files for Multimodal Vision chat, or paste screenshots with Ctrl+V / drag & drop onto Prompt",
+        aliases: "attach image photo screenshot vision multimodal paste upload drop prompt rail",
+        open_action: "",
+    },
+    ControlMeta {
+        id: "jinrai-edit-image-bar",
+        display_name: "Chained ComfyUI Image Edit Strip",
+        ui_location: "Strip above Prompt (when editing an image)",
+        shortcut: "",
+        command: "/edit-image",
+        tooltip: "Shows the active source image, Edit workflow, and MP resolution for chained ComfyUI Image Edit, plus 1-click 👁 flip back to Vision LLM chat",
+        aliases: "edit image comfyui qwen-edit chained source flip vision resolution mp",
+        open_action: "comfy_bar",
+    },
+    ControlMeta {
+        id: "deck-import-btn",
+        display_name: "Import External Images into Gallery",
+        ui_location: "Deck Gallery Header & Empty State",
+        shortcut: "",
+        command: "/deck",
+        tooltip: "Multi-file import external images into the session Gallery (or drag & drop files/folders straight onto Deck, Prompt, Document, or ComfyUI Providers)",
+        aliases: "import images gallery drag drop external files folder deck photos",
+        open_action: "collage",
     },
     ControlMeta {
         id: "jinrai-active-prompt-bar",
@@ -367,6 +407,16 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
         tooltip: "Browse searchable Keyboard Shortcuts cheatsheet across every pane and mode (Ctrl+/ • F1)",
         aliases: "shortcuts keybindings hotkeys keys cheatsheet help reference meta",
         open_action: "help:shortcuts",
+    },
+    ControlMeta {
+        id: "help-commands",
+        display_name: "Slash Commands & Examples Reference",
+        ui_location: "Help Modal (F1 → Commands) & Prompt `/` Popup (?)",
+        shortcut: "F1",
+        command: "",
+        tooltip: "Browse every slash command by category with live search and 1-click Yank multiline examples (F1 → Commands • /commands • /help)",
+        aliases: "slash commands reference help examples syntax parameters usage /commands /help popover cheatsheet meta",
+        open_action: "help:commands",
     },
     ControlMeta {
         id: "help-vim",
@@ -643,15 +693,17 @@ pub const PLAYBOOKS: &[Playbook] = &[
         category: "Core · Command IDE",
         goal: "Discover every slash command parameter live as you type—with zero memorization—and let assistants trigger safe view or confirmed export actions.",
         steps: &[
-            "Type any slash command followed by a space (e.g. `/export `, `/chart bar `, `/render 16:9 `, `/go `) in the main Prompt, the floating `Alt+I` Smart Popup, or the Zen Companion to reveal the live Signature Help Strip highlighting the active parameter slot and checking off already-set options.",
+            "Type any slash command followed by a space (e.g. `/export `, `/chart bar `, `/render 16:9 `, `/reverse-prompt `, `/go `) in the main Prompt, the floating `Alt+I` Smart Popup, or the Zen Companion to reveal the live Signature Help Strip highlighting the active parameter slot and checking off already-set options.",
+            "Click `?` inside the `/` popup (or run `/commands` / open `F1 → Commands`) to browse every slash command by category with searchable, 1-click Yank multiline examples.",
             "Press `Ctrl+Space` (or click a quick chip on the signature strip) to insert live workspace files, Dataspace paths, CSV/Excel columns, sheets, or ComfyUI workflows—every item carries a full-word semantic badge (`[document]`, `[section]`, `[paragraph]`, `[sentence]`, `[word]`, `[column]`, `[row]`, `[cell]`, `[option]`).",
             "Ask the assistant to plot, filter, jump, pin, or export—Rust-validated `jinrai-action` blocks auto-run read-only view commands (`/chart`, `/filter`, `/go`, `/pin`, `/deck`) and show a 1-click confirmation button for file-writing commands (`/export`, `/board`).",
         ],
         next_step: "Combine typed `/go` & `/yank` commands with 2D Dataspace breadcrumbs.",
         commands: &["/go", "/yank", "/export", "/chart", "/filter", "/render"],
-        shortcuts: &["/", "Ctrl+Space", "Alt+I", "Tab"],
-        aliases: "typed command schema signature help autocomplete badges parameter strip jinrai-action safe ai actions popover drawer",
+        shortcuts: &["/", "Ctrl+Space", "Alt+I", "F1", "Tab"],
+        aliases: "typed command schema signature help autocomplete badges parameter strip slash commands examples popover jinrai-action safe ai actions popover drawer",
         actions: &[
+            PlaybookAction { label: "Open Slash Commands", target: "open:help:commands" },
             PlaybookAction { label: "Yank /export", target: "yank:/export " },
             PlaybookAction { label: "Yank /chart", target: "yank:/chart " },
         ],
@@ -821,12 +873,12 @@ pub const PLAYBOOKS: &[Playbook] = &[
         goal: "Scaffold a structured book or story with KV-cache Context Pack and write distraction-free alongside a Reference Pane and in-place editorial redlines.",
         steps: &[
             "Run `/scaffold novel` or `/scaffold story` (auto-creates a session workspace if needed) to set up `bible/`, `outline/`, and `chapters/` with automatic KV-cache Context Pack.",
-            "Press `Ctrl+Shift+Z` (`F11` / Zen leaf icon) to enter Zen Mode; toggle a live Preview or side-by-side Reference doc with `Alt+D` / `Alt+Shift+P` and save in place with `Ctrl+S`.",
+            "Press `Ctrl+Alt+Z` (`F11` / Zen leaf icon) to enter Zen Mode; toggle a live Preview or side-by-side Reference doc with `Alt+D` / `Alt+Shift+P` and save in place with `Ctrl+S`.",
             "Press `Alt+I` to open the docked Smart Companion (with live `Selection / Draft / File` target awareness) for zero-token `/radar` prose checks, `/continuity <name>`, `/summarize`, or `/proofread` & rewrite passes reviewed as cherry-pickable word-level redlines (`Alt+Y` / `Alt+Shift+Y`) across both workspace files and Zen scratchpads.",
         ],
         next_step: "Compile your finished manuscript to submission PDF or Word via `/export pdf manuscript`.",
         commands: &["/scaffold", "/zen", "/radar", "/continuity", "/summarize"],
-        shortcuts: &["Ctrl+Shift+Z", "Alt+I", "Alt+D", "Alt+Shift+P", "Ctrl+S", "Alt+Y"],
+        shortcuts: &["Ctrl+Alt+Z", "Alt+I", "Alt+D", "Alt+Shift+P", "Ctrl+S", "Alt+Y"],
         aliases: "power novel book story manuscript writing zen focus companion reference redline prose radar continuity summarize chapter",
         actions: &[
             PlaybookAction { label: "Toggle Zen Mode", target: "open:zen" },
@@ -856,6 +908,51 @@ pub const PLAYBOOKS: &[Playbook] = &[
             PlaybookAction { label: "Swap to Comfy Bar", target: "open:comfy_bar" },
             PlaybookAction { label: "Edit Negative Prompt", target: "open:negative_prompt" },
             PlaybookAction { label: "Open ComfyUI Settings", target: "open:comfy" },
+        ],
+    },
+    Playbook {
+        id: "playbook-vision-multimodal",
+        title: "Multimodal Vision Chat: Paste, Describe, Critique & Reverse-Prompt",
+        journey: GuideJourney::Visual,
+        stage: GuideStage::Intermediate,
+        category: "Visual · Multimodal Vision",
+        goal: "Attach screenshots or renders into Vision-capable LLMs (Ollama, OpenAI, Anthropic, Gemini) to describe, critique, OCR, or reverse-engineer ready-to-render ComfyUI prompts.",
+        steps: &[
+            "Attach up to 4 images via `Ctrl+V` paste in Prompt, drag & drop onto Prompt (in LLM mode), the Prompt rail Image button, the `👁` button on Active Image / Lightbox, or right-click → **Ask Vision**. The Vision strip shows a live capability badge (`👁 Vision` vs `No Vision` warning without swapping your model).",
+            "Type any question, or trigger 1-click quick actions / slash commands: `/describe [focus]` for detailed visual analysis or OCR, `/critique [focus]` for flaw detection & concrete edit advice, `/compare [focus]` to compare Deck A/B (or 2+ staged images) with Vision, or `/reverse-prompt [qwen|moss|flux|sdxl|general]` to craft a ```` ```prompt ```` card that auto-syncs straight into your Living Active Prompt.",
+            "Click the `✎` flip button on the Vision strip to move a single image straight into ComfyUI Image Edit (or `👁` on the Edit strip to flip back), or click `👁` in Deck Compare to compare A & B in one click. Images auto-downscale to `1536px` max edge and stay visually in context for the last 2 vision turns, with up to `256k` context support.",
+        ],
+        next_step: "Flip a critiqued image into ComfyUI Image Edit (`✎`) or hit `Alt+Enter` on a reverse-engineered prompt.",
+        commands: &["/describe", "/critique", "/reverse-prompt", "/compare", "/edit-image"],
+        shortcuts: &["Ctrl+V", "Alt+Enter", "Alt+X"],
+        aliases: "vision multimodal image chat paste screenshot describe critique reverse prompt reverse-prompt compare ab diff ocr active image eye flip edit qwen3.5 256k context",
+        actions: &[
+            PlaybookAction { label: "Yank /describe", target: "yank:/describe" },
+            PlaybookAction { label: "Yank /critique", target: "yank:/critique" },
+            PlaybookAction { label: "Yank /compare", target: "yank:/compare" },
+            PlaybookAction { label: "Yank /reverse-prompt", target: "yank:/reverse-prompt qwen" },
+        ],
+    },
+    Playbook {
+        id: "playbook-comfy-edit-upscale",
+        title: "ComfyUI Image Edit, Upscale, Multi-File Import & Prompt Linter",
+        journey: GuideJourney::Visual,
+        stage: GuideStage::Intermediate,
+        category: "Visual · Edit & Upscale",
+        goal: "Run chained ComfyUI Image Edits and Upscales from the Active Image or Gallery, import external image batches, and lint prompts before rendering.",
+        steps: &[
+            "Press `Alt+X` (or click the far-left top bar mode button) to cycle **LLM → Create → Edit → Upscale** controls, and configure per-role workflows under Providers (`Alt+G` → Image Create / Image Edit / Image Upscale).",
+            "Import external images via Deck's **Import** button or drag & drop files/folders onto Deck or Prompt (dropping 1 image onto Prompt while top bar is on **Edit** arms chained Image Edit directly). Right-click any image or use the Active Image chip to Edit, Upscale, or Ask Vision.",
+            "Use multiline `/edit-image [workflow] [mp] [batch]` (Line 2+: edit instruction) and `/upscale-image [workflow] [scale]` directly from Prompt, while the offline ComfyUI Prompt Linter flags syntax issues in Qwen-Image and MOSS prompts before sending.",
+        ],
+        next_step: "Pair Image Edit with `/critique` Vision reviews to iterate rapidly.",
+        commands: &["/edit-image", "/upscale-image", "/comfy", "/render"],
+        shortcuts: &["Alt+X", "Alt+G", "Ctrl+Shift+G"],
+        aliases: "edit image upscale seedvr2 hybrid qwen-edit active image import gallery drag drop linter comfyui studio",
+        actions: &[
+            PlaybookAction { label: "Open ComfyUI Settings", target: "open:comfy" },
+            PlaybookAction { label: "Yank /edit-image", target: "yank:/edit-image\n" },
+            PlaybookAction { label: "Yank /upscale-image", target: "yank:/upscale-image" },
         ],
     },
     Playbook {
@@ -1135,7 +1232,7 @@ pub fn build_app_guide_catalog(shortcuts: &[HarvestedShortcut]) -> (String, Vec<
         });
     }
 
-    // 3. Live Slash Commands (harvested directly from SLASH_COMMANDS + COMMAND_SCHEMAS)
+    // 3. Live Slash Commands (harvested directly from SLASH_COMMANDS + COMMAND_SCHEMAS + command_examples)
     for spec in SLASH_COMMANDS {
         let sig = command_schema_signature(spec.cmd).unwrap_or_else(|| spec.cmd.to_string());
         let param_details = find_command_schema(spec.cmd)
@@ -1151,19 +1248,36 @@ pub fn build_app_guide_catalog(shortcuts: &[HarvestedShortcut]) -> (String, Vec<
                 detail
             })
             .unwrap_or_default();
+        let examples = command_examples(spec.cmd);
+        let mut example_body = String::new();
+        let mut example_aliases = String::new();
+        if !examples.is_empty() {
+            example_body.push_str("\nExamples:");
+            for ex in examples {
+                let flat_snip = ex.snippet.replace('\n', " ↵ ");
+                let _ = write!(example_body, "\n- `{}` — {}", flat_snip, ex.note);
+                let _ = write!(example_aliases, " {} {}", flat_snip, ex.note);
+            }
+        }
         entries.push(GuideIndexEntry {
             id: format!("cmd:{}", spec.cmd),
             kind: GuideEntryKind::Command,
             title: sig.clone(),
-            ui_location: "Prompt / Smart Popup (Alt+I)".to_string(),
+            ui_location: format!("Prompt / Smart Popup (Alt+I) • F1 → Commands ({})", spec.category),
             shortcut: String::new(),
             command: spec.cmd.to_string(),
             summary: format!("{} — {}", sig, spec.description),
             body: format!(
-                "Slash command `{}`: {}{}",
-                sig, spec.description, param_details
+                "Slash command `{}` [{}]: {}{}{}",
+                sig, spec.category, spec.description, param_details, example_body
             ),
-            aliases: format!("slash command {} {}", spec.cmd.trim_start_matches('/'), sig),
+            aliases: format!(
+                "slash command {} {} {}{}",
+                spec.cmd.trim_start_matches('/'),
+                spec.category.to_ascii_lowercase(),
+                sig,
+                example_aliases
+            ),
             open_action: format!(
                 "yank:{}{}",
                 spec.cmd,
@@ -1203,7 +1317,9 @@ pub fn build_app_guide_catalog(shortcuts: &[HarvestedShortcut]) -> (String, Vec<
             e.shortcut.as_str(),
             e.command.as_str(),
             e.summary.as_str(),
+            e.body.as_str(),
             e.aliases.as_str(),
+            e.open_action.as_str(),
         ] {
             for b in part.as_bytes() {
                 h ^= *b as u64;

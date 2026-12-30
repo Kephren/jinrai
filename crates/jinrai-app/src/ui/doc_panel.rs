@@ -66,24 +66,24 @@ impl JinraiApp {
         // Delimited Configuration Toolbar (CSV / TSV only): Delimiter Dropdown + Symbol Toggles with Hover Tooltips
         let delim_bar = wb.delimited.map(|cfg| {
             let header_tip = if cfg.has_header {
-                "First row is header: ON — click to treat row 1 as data (auto keys: col_1, col_2, …)"
+                "First row is header: ON\nClick to treat row 1 as data (col_1, col_2, …)"
             } else {
-                "First row is header: OFF (auto keys: col_1, col_2, …) — click to use row 1 as headers"
+                "First row is header: OFF (col_1, col_2, …)\nClick to use row 1 as headers"
             };
             let quotes_tip = if cfg.double_quoted {
-                "Double-quoted strings (\"): ON — parses \"...\" as quoted fields"
+                "Double-quoted strings (\"): ON\nParses \"...\" as quoted fields"
             } else {
-                "Double-quoted strings (\"): OFF — treats \" literally"
+                "Double-quoted strings (\"): OFF\nTreats \" literally"
             };
             let write_quote_tip = match cfg.quote_on_write {
                 QuoteWritePolicy::Minimal => {
-                    "Quote on write: Minimal — quotes fields only when needed (All / Minimal / Never)"
+                    "Quote on write: Minimal\nQuotes fields only when needed (All / Minimal / Never)"
                 }
                 QuoteWritePolicy::Always => {
-                    "Quote on write: All — double-quotes every field on write (All / Minimal / Never)"
+                    "Quote on write: All\nDouble-quotes every field (All / Minimal / Never)"
                 }
                 QuoteWritePolicy::Never => {
-                    "Quote on write: Never — writes fields unquoted (All / Minimal / Never)"
+                    "Quote on write: Never\nWrites fields unquoted (All / Minimal / Never)"
                 }
             };
 
@@ -113,8 +113,7 @@ impl JinraiApp {
                         .gap_1()
                         .cursor_pointer()
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(header_tip)
-                                .build(window, cx)
+                            build_tooltip(header_tip, window, cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.update_active_table_delim_config(
@@ -162,8 +161,7 @@ impl JinraiApp {
                         .gap_1()
                         .cursor_pointer()
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(quotes_tip)
-                                .build(window, cx)
+                            build_tooltip(quotes_tip, window, cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.update_active_table_delim_config(
@@ -193,8 +191,7 @@ impl JinraiApp {
                     div()
                         .id("table-write-quote-icon-tip")
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(write_quote_tip)
-                                .build(window, cx)
+                            build_tooltip(write_quote_tip, window, cx)
                         })
                         .child(
                             Icon::new(IconName::TextQuote)
@@ -331,12 +328,12 @@ impl JinraiApp {
             let can_yank_table = wb.kind.is_writable();
             let hdr_tip = if can_yank_table {
                 format!(
-                    "Click to select & sort by {} (Asc ▲ / Desc ▼ / Reset) • Double-click to yank column into Prompt",
+                    "Click to sort by {} (▲ / ▼ / Reset)\nDouble-click to yank column into Prompt",
                     col.header
                 )
             } else {
                 format!(
-                    "Click to sort by {} (Asc ▲ / Desc ▼ / Reset) & inspect stats",
+                    "Click to sort by {} (▲ / ▼ / Reset) & inspect stats",
                     col.header
                 )
             };
@@ -364,8 +361,7 @@ impl JinraiApp {
                     .flex_col()
                     .gap(px(0.5))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(hdr_tip.clone())
-                            .build(window, cx)
+                        build_tooltip(&hdr_tip, window, cx)
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -974,7 +970,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .outline()
                             .label("Paste")
-                            .tooltip(sc_hint("Paste any delimited data (TSV, CSV, |, ;, Markdown table) starting at active cell (Ctrl+V)"))
+                            .tooltip(sc_hint("Paste delimited data at active cell (Ctrl+V)\nSupports TSV, CSV, |, ;, Markdown tables"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.table_editor_paste_delimited(window, cx);
                             })),
@@ -1010,7 +1006,7 @@ impl JinraiApp {
                             .outline()
                             .icon(Icon::new(IconName::MessageSquareText))
                             .label(sc_hint("Smart (Alt+I)"))
-                            .tooltip(sc_hint("Open Smart Command Popup while keeping your table grid open (Alt+I)"))
+                            .tooltip(sc_hint("Open Smart Command Popup (Alt+I)\nKeeps your table grid open"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_ai_drawer(window, cx);
                             })),
@@ -1022,9 +1018,9 @@ impl JinraiApp {
                                 .large().h(px(28.)).px_2()
                                 .outline()
                                 .label(format!("← {stashed_rel} ●"))
-                                .tooltip(format!(
-                                    "Stash current table edits and return to unsaved draft: {stashed_rel}"
-                                ))
+                                .tooltip(compact_tooltip(format!(
+                                    "Stash table edits & return to draft:\n{stashed_rel}"
+                                )))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.restore_stashed_draft(&back_rel, window, cx);
                                 })),
@@ -1036,7 +1032,7 @@ impl JinraiApp {
                             .primary()
                             .icon(Icon::new(IconName::Save))
                             .label("Save")
-                            .tooltip(sc_hint("Commit table edits to disk & return to chat (Ctrl+Enter • Ctrl+S saves in place)"))
+                            .tooltip(sc_hint("Commit table edits to disk & return (Ctrl+Enter)\nCtrl+S saves in place"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_table_editor_to_disk(true, Some(window), cx);
                             })),
@@ -1545,8 +1541,7 @@ impl JinraiApp {
                             )
                         };
                         move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                .build(window, cx)
+                            build_tooltip(&tip, window, cx)
                         }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1573,7 +1568,7 @@ impl JinraiApp {
                         .px_2()
                         .icon(Icon::new(IconName::Wand))
                         .label("Smart Fix")
-                        .tooltip("Send exact syntax error location to the active LLM to propose a surgical repair")
+                        .tooltip("Send syntax error location to active LLM\nto propose a surgical repair")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.ask_ai_to_fix_active_doc_syntax(window, cx);
                         })),
@@ -1587,7 +1582,7 @@ impl JinraiApp {
                             .px_2()
                             .icon(Icon::new(IconName::RotateCcw))
                             .label("Restore Backup")
-                            .tooltip("Roll back to the latest snapshot in .jinrai-backups/ (/history undo)")
+                            .tooltip("Roll back to latest backup (/history undo)\nFrom .jinrai-backups/")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.undo_last_doc_edit(Some(window), cx);
                             })),
@@ -1663,7 +1658,7 @@ impl JinraiApp {
                     .outline()
                     .icon(Icon::new(IconName::Code))
                     .label("Format")
-                    .tooltip("Pretty-format active structured file (/format — respects Approval/YOLO)")
+                    .tooltip("Pretty-format active structured file (/format)\nRespects Approval / YOLO mode")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.format_active_structured_doc(cx);
                     })),
@@ -2370,6 +2365,7 @@ impl JinraiApp {
                 .into_any_element()
         };
 
+        let drop_primary = primary;
         div()
             .id("jinrai-doc-column")
             .test_support()
@@ -2380,6 +2376,15 @@ impl JinraiApp {
             .bg(bg)
             .border_l_1()
             .border_color(border)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style
+                    .border_2()
+                    .border_color(drop_primary)
+                    .bg(drop_primary.opacity(0.08))
+            })
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_drop_on_doc(paths.paths(), window, cx);
+            }))
             .when(self.layout.collage_mode, |el| {
                 el.child(
                     div()
@@ -2541,7 +2546,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::FolderPlus))
-                                            .tooltip(create_tip)
+                                            .tooltip(compact_tooltip(&create_tip))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.create_default_session_workspace(window, cx);
                                             })),
@@ -2653,9 +2658,9 @@ impl JinraiApp {
                                                 .outline()
                                                 .large().h(px(28.)).px_2()
                                                 .label(format!("Edit {target_rel}"))
-                                                .tooltip(format!(
-                                                    "Stash unsaved draft ({ret_rel} ●) and switch editor to {target_rel}"
-                                                ))
+                                                .tooltip(compact_tooltip(format!(
+                                                    "Stash draft ({ret_rel} ●) & switch to {target_rel}"
+                                                )))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.clear_pending_ws_approvals();
@@ -2758,7 +2763,7 @@ impl JinraiApp {
                                         .primary()
                                         .large().h(px(28.)).px_2()
                                         .label("Reload from Disk")
-                                        .tooltip("Discard unsaved in-app edits and reload the latest file from disk")
+                                        .tooltip("Discard unsaved edits & reload from disk")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.reload_disk_conflict_file(window, cx);
                                         })),
@@ -2768,7 +2773,7 @@ impl JinraiApp {
                                         .outline()
                                         .large().h(px(28.)).px_2()
                                         .label("Keep My Edits")
-                                        .tooltip("Keep your current in-app edits and ignore the external disk change")
+                                        .tooltip("Keep current in-app edits & ignore disk change")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.keep_my_edits_for_disk_conflict(cx);
                                         })),
@@ -2858,7 +2863,7 @@ impl JinraiApp {
                                                 .px_2()
                                                 .icon(Icon::new(IconName::RotateCcw))
                                                 .label("Restore Last Backup")
-                                                .tooltip("Restore the latest intact snapshot from .jinrai-backups/ (/history undo)")
+                                                .tooltip("Restore latest backup (/history undo)\nFrom .jinrai-backups/")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.undo_last_doc_edit(Some(window), cx);
                                                 })),
@@ -3672,9 +3677,9 @@ impl JinraiApp {
                                     .px_2()
                                     .disabled(!can_restore)
                                     .label("Restore")
-                                    .tooltip(format!(
-                                        "Restore {rel} to selected snapshot (saves current state first so Restore is undoable)"
-                                    ))
+                                    .tooltip(compact_tooltip(format!(
+                                        "Restore {rel} to selected snapshot\nSaves current state first (undoable)"
+                                    )))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.restore_selected_doc_history(Some(window), cx);
                                     })),

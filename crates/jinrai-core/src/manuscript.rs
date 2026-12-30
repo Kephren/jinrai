@@ -1022,14 +1022,14 @@ pub fn build_manuscript_context_pack(
 pub fn build_chapter_summary_prompt(chapter_rel: &str, content: &str) -> Vec<ChatMessage> {
     let trimmed = truncate_chars_budget(content.trim(), 24_000);
     vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: "You are a continuity editor. Summarize the provided chapter in 90–140 words using plain Markdown: 1 short paragraph of key plot beats, followed by 2–4 concise bullets for **Characters**, **Locations**, and **Continuity Facts** (injuries, items, promises, timeline). No preamble.".to_string(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: format!("Chapter file: {chapter_rel}\n\n{trimmed}"),
-        },
+        ChatMessage::text(
+            "system",
+            "You are a continuity editor. Summarize the provided chapter in 90–140 words using plain Markdown: 1 short paragraph of key plot beats, followed by 2–4 concise bullets for **Characters**, **Locations**, and **Continuity Facts** (injuries, items, promises, timeline). No preamble.",
+        ),
+        ChatMessage::text(
+            "user",
+            format!("Chapter file: {chapter_rel}\n\n{trimmed}"),
+        ),
     ]
 }
 

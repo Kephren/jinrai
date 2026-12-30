@@ -6,6 +6,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [1.3.268] — 2026-12-30
+
+### Highlights
+- **Hybrid Multimodal Vision Input & 256K Context Ceiling (`Ctrl+V` Paste, Drag-and-Drop, All 4 Protocols & 1-Click Vision Actions):** Attach up to 4 images per turn via clipboard paste (`Ctrl+V` / `⌘V`), mode-aware drag-and-drop, Prompt rail attach, Active Image `👁`, Lightbox `👁`, or right-click **Ask Vision** — working across **Ollama**, **OpenAI-Compatible**, **Anthropic**, and **Google Gemini** with live `/api/show` vision capability detection, automatic `1536px` downscaling, 2-turn vision history pruning, persistent SQLite + Results thumbnails (with right-click menu & Lightbox), and a **`256k` (`262144`)** context preset. Includes built-in **`/describe`**, **`/critique`**, **`/reverse-prompt`** (auto-syncing straight into the Living Active Image Prompt), and **`/compare`** (plus a **1-click `👁` Vision Compare** button in Deck A/B Compare and **1-click `👁 ↔ ✎` Vision / ComfyUI Edit flip** buttons).
+- **ComfyUI Image Edit & Upscale Studio (`Alt+X` 4-Mode Bar, Active Image, `/edit-image` & `/upscale-image`):** Expanded the ComfyUI pipeline with dedicated **Image Create**, **Image Edit**, and **Image Upscale** tabs in Providers (`Alt+G`), a unified 4-mode far-left top-bar switcher (`LLM → Create → Edit → Upscale` via `Alt+X`), chained **Image Edit** mode (`Editing: <file>`) with resolution targets (`native`, `0.5mp`–`4mp`), **Living Active Image** chip paired with Active Prompt, multiline **`/edit-image`** and **`/upscale-image`** slash commands with live typed signature completions, automatic post-render ComfyUI VRAM cache clearing, and bundled `qwen-edit-quality` / `qwen-edit-turbo` templates.
+- **Workflow-Aware ComfyUI Image-Prompt Linter, Dedicated Slash Commands Help (`F1 → Commands`), Multi-File Gallery Import & Standard Prompt Undo/Redo:** Added a 0-ms offline ComfyUI prompt linter for **Qwen-Image**, **MOSS-Image**, and generic workflows; a dedicated searchable **Slash Commands & Examples** tab (`F1 → Commands` / `?` in `/` popup / `/commands`) with category chips and 1-click multiline Yank examples; multi-file Gallery import & native OS drag-and-drop across Deck, Prompt, Document, and Providers; standard customizable **Prompt Undo/Redo** (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` on Linux & Windows, `⌘Z` / `⌘⇧Z` on macOS); and app-wide bounded tooltip wrapping.
+
+### Added
+- **Hybrid Multimodal Vision Chat & 256K Context (`Phase 1.3B`):**
+  - Full 4-protocol multimodal wire encoding across **Ollama** (`images`), **OpenAI-Compatible** (`image_url` data URIs), **Anthropic** (`image` base64 blocks), and **Google Gemini** (`inlineData`), with live `/api/show` and `llama-server /props` vision capability probing cached alongside thinking capabilities (never silently swaps models).
+  - **Vision Attachment Strip** above Prompt (`👁 Vision (N/4):` ready badge vs amber `No Vision:` warning), clickable thumbnails, remove `×`, 1-click **`✎`** flip into chained ComfyUI Image Edit (and matching **`👁`** flip back on the Image Edit strip), plus automatic `1536px` long-edge downscaling and 2-turn vision history pruning.
+  - **4 Vision Slash Commands & 1-Click Actions:** **`/describe [focus]`**, **`/critique [focus]`**, **`/reverse-prompt [qwen|moss|flux|sdxl|general] [notes]`** (emits a fenced ```` ```prompt ```` card that auto-syncs to Living Active Prompt), and **`/compare [focus]`** (auto-loads Deck A/B images + ComfyUI parameter diffs). Accessible via compact icon buttons on the Vision strip, right-click **Image Context Menu**, and the **1-click `👁` Compare A & B** button in Deck Compare.
+  - **Clipboard Image Paste (`Ctrl+V` / `⌘V`):** Paste screenshots or copied image files directly into the Prompt editor while preserving normal plain-text paste untouched; persisted per-turn in SQLite (`turns.images_json`) and rendered in Results as linked clickable thumbnails.
+  - **256K Max Context Preset:** Added `256k` (`262144`) to `Ctx` presets for modern long-context vision models.
+- **ComfyUI Image Edit & Upscale Studio (`Phase 1.3A`):**
+  - Dedicated **Image Create**, **Image Edit**, and **Image Upscale** provider tabs (`Alt+G`), 4-mode `Alt+X` top configuration bar (`LLM → Create → Edit → Upscale`), **Living Active Image** chip (`👁` Ask Vision, `✎` Edit, `Scaling` Upscale, `×` Clear), chained Image Edit bar with workflow & MP (`native`–`4mp`) pickers, and post-render ComfyUI cache cleanup.
+  - Typed multiline **`/edit-image [workflow] [mp] [batch]`** (Line 2+: edit instruction) and **`/upscale-image [workflow] [scale]`** slash commands, plus bundled `qwen-edit-quality.json` and `qwen-edit-turbo.json` workflow templates.
+- **Workflow-Aware ComfyUI Image-Prompt Linter (`Qwen-Image`, `MOSS-Image` & Generic Workflows):**
+  - Runs automatically in `< 0.2 ms` (100% offline pure Rust) inside **Prompt** drafts whenever Diffusion is armed, `/comfy`/`/draw`/`/draft` is typed, or a fenced ```` ```prompt ```` block is present—and stays completely quiet during normal chat or document writing when Diffusion is OFF.
+  - Catches legacy SD `(word:1.3)` / `((...))` weight syntax and buzzword spam (`8k`, `masterpiece`, `best quality`, `trending on artstation` — always skipping text inside straight `"..."` quotes), meta-directive filler preambles, negative-prompt leakage, contradictory visual directives, domain typos (`bokeh`, `chiaroscuro`, `gouache`, `vignette`, `silhouette`, `terracotta`, etc.), Qwen-Image unquoted signage, structural `Subject:`/bullet bleed, and MOSS-Image hype adjectives & >160-word bloat.
+  - Plugs straight into **Hover Cards**, **`Ctrl+Space`**, **`F8` / `]s` / `[s` Triage Walk Bar**, and **`/preflight`**, plus an unobtrusive amber **`⚠ N`** lint pill on LLM-generated ```` ```prompt ```` cards in Results.
+- **Dedicated Slash Commands Help Popover (`F1 → Commands` & `/commands`):**
+  - Added a 6th tab to the `F1` Help hub (also reachable via `?` inside the `/` popup, `/commands`, `/help`, and searchable in Global Search `Ctrl+Shift+F` / `/guide`) displaying all 41 slash commands by category (**Comfy**, **Vision**, **Web**, **Workspace**, **Dataspace**, **Tables**, **Creative**, **Writing**, **App**) with live search and 1-click **Yank** multiline examples.
+  - Indexed every slash command's usage examples, Vision playbooks, ComfyUI Edit/Upscale playbooks, and the Slash Commands Help hub into SQLite `app_guide_fts` for instant Global Search & `/guide` discovery.
+- **Multi-File Gallery Import & Native OS Drag-and-Drop:**
+  - Added **Import** buttons in Deck Gallery header and empty state, plus native OS drag-and-drop (`ExternalPaths`) across **Deck** (multi-image import), **Prompt** (mode-aware: attaches Vision images in LLM/Create/Upscale mode, arms chained Image Edit on single-image drop in Edit mode), **Document** (attaches dropped folders or imports Markdown files), and **Providers ComfyUI** workflow tabs.
+- **Customizable Standard Prompt Undo / Redo Shortcuts:**
+  - Registered **`Ctrl+Z`** (Undo) and **`Ctrl+Shift+Z` / `Ctrl+Y`** (Redo) on Linux & Windows (macOS **`⌘Z` / `⌘⇧Z`**) as first-class customizable actions in `Ctrl+/`.
+
+### Changed
+- **Unified Top Bar Mode Switcher & Refresh Placement:** Combined the far-left mode indicator (`LLM` / `Create` / `Edit` / `Upscale`) and mode switcher (`⇄`) into a single far-left control (`Alt+X`), and positioned the model/workflow Refresh button directly between the Provider/Server and Model/Workflow dropdowns.
+- **Zen Mode Shortcut on Linux & Windows Moved to `Ctrl+Alt+Z` (`F11` unchanged):** Freed `Ctrl+Shift+Z` on Linux & Windows for standard Prompt Redo while keeping Linux/Windows symmetrical with macOS (`⌘⌥Z`).
+- **Strict Multiline Comfy Prompt Contract:** Enforced Line 1 settings / Line 2+ prompt body for `/comfy`, `/edit-image`, `/draw`, and `/draft` to prevent accidental LLM fallthrough or prompt-setting collisions.
+
+### Fixed
+- **App-Wide Tooltip Wrapping & Overflow Prevention:** Added automatic 56-column wrapping and a `400px` max-width cap across all tooltips so long prompts, file paths, and Active Image hints never clip off-screen.
+- **Immediate Gallery Thumbnails & Full Results Context Menu for Pasted Vision Images:** Fixed pasted/dropped Vision images showing a placeholder icon in Gallery by triggering async thumbnail hydration (`hydrate_visible_deck_items`) immediately on attach, and fixed user-attached Vision images in Results to emit linked Markdown images (`[![fname](uri)](uri)`) so right-click Image Context Menu and double-click Lightbox work identically to ComfyUI renders.
+- **Image Edit & Upscale Dispatch Reliability:** Fixed right-click Upscale to use only the active selected Upscale workflow, fixed scale-factor overrides on hybrid upscalers, prevented `/comfy` syntax popups from lingering after edits, and guarded against LLM edit loops.
+
 ## [1.2.267] — 2026-12-29
 
 ### Highlights

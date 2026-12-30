@@ -1005,11 +1005,358 @@ impl JinraiApp {
         cx.notify();
     }
 
+    /// Imports one or more external image files (or folders of images) into the current
+    /// session's Deck Gallery folder, refreshes the Deck, updates the session's Active Image
+    /// to the last imported image, and optionally arms chained Image Edit mode when a single
+    /// image is dropped directly onto the Prompt pane.
+    pub(crate) fn import_images_to_gallery_paths(
+        &mut self,
+        paths: &[PathBuf],
+        arm_edit_if_single: bool,
+        switch_to_gallery: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Vec<PathBuf> {
+        let sess_name = self.active_session_name();
+        let out_dir = self.config.comfyui.output_dir.clone();
+        match import_images_into_session_gallery(&out_dir, &sess_name, paths) {
+            Ok(imported) if imported.is_empty() => {
+                self.status_text = SharedString::from(
+                    "No supported images found (.png, .jpg, .jpeg, .webp)",
+                );
+                cx.notify();
+                Vec::new()
+            }
+            Ok(imported) => {
+                if self.deck.scope == DeckScope::Trash {
+                    self.deck.scope = DeckScope::Session;
+                }
+                if switch_to_gallery && !self.deck.view.is_image_view() {
+                    self.deck.view = DeckViewMode::Grid;
+                }
+                self.deck.selects_dirty = true;
+                self.refresh_deck_items();
+                if !cfg!(test) {
+                    self.refresh_deck_items_async(cx);
+                }
+                if let Some(last) = imported.last().cloned() {
+                    self.set_active_comfy_image(Some(last.clone()), cx);
+                    if let Some(idx) = self.deck.items.iter().position(|it| it.path == last) {
+                        self.deck.selected_idx = Some(idx);
+                    }
+                    let fname = last
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("image")
+                        .to_string();
+                    if arm_edit_if_single
+                        && imported.len() == 1
+                        && let Some(w) = window
+                    {
+                        self.start_edit_image_from_path(last, w, cx);
+                        self.status_text = SharedString::from(format!(
+                            "Imported {fname} into Gallery — Image Edit armed"
+                        ));
+                    } else if imported.len() == 1 {
+                        self.status_text = SharedString::from(format!(
+                            "Imported {fname} into Gallery (Active Image)"
+                        ));
+                    } else {
+                        self.status_text = SharedString::from(format!(
+                            "Imported {} images into Gallery (Active Image: {fname})",
+                            imported.len()
+                        ));
+                    }
+                }
+                cx.notify();
+                imported
+            }
+            Err(err) => {
+                self.status_text =
+                    SharedString::from(format!("Could not import images into Gallery: {err}"));
+                cx.notify();
+                Vec::new()
+            }
+        }
+    }
+
+    /// Opens a native multi-file OS dialog to import one or more images into the current
+    /// session's Deck Gallery.
+    pub(crate) fn prompt_import_images_to_gallery(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Import Images into Deck Gallery")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.import_images_to_gallery_paths(&paths, false, true, Some(window), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Handles OS file drops onto the Deck pane (Gallery / Inspect / Compare / Matrix).
+    pub(crate) fn handle_external_drop_on_deck(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        self.import_images_to_gallery_paths(paths, false, true, Some(window), cx);
+    }
+
+    /// Handles OS file drops onto the Prompt pane:
+    /// - Mode-aware image drop:
+    ///   - When top bar is on `ModelBarMode::ComfyEdit` and a single image is dropped → imports
+    ///     into session Gallery, sets Active Image, & arms chained ComfyUI Image Edit mode.
+    ///   - Otherwise (LLM / Create / Upscale, or multi-image drop) → persists into session Gallery
+    ///     & attaches image(s) to the Prompt's multimodal Vision strip (with 1-click Edit flip).
+    /// - Non-image files → if inside attached Workspace, inserts relative path into Prompt;
+    ///   if outside while a Workspace is attached, copies safely into Workspace & inserts path.
+    pub(crate) fn handle_external_drop_on_prompt(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut img_paths: Vec<PathBuf> = Vec::new();
+        let mut other_paths: Vec<PathBuf> = Vec::new();
+        for p in paths {
+            if p.is_file() && is_supported_image_ext(p) {
+                img_paths.push(p.clone());
+            } else if p.is_dir() {
+                let has_imgs = std::fs::read_dir(p)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| e.path().is_file() && is_supported_image_ext(&e.path()));
+                if has_imgs {
+                    img_paths.push(p.clone());
+                } else {
+                    other_paths.push(p.clone());
+                }
+            } else if p.is_file() {
+                other_paths.push(p.clone());
+            }
+        }
+
+        if !img_paths.is_empty() {
+            let arm_comfy_edit = self.layout.model_bar_mode == ModelBarMode::ComfyEdit
+                && img_paths.len() == 1
+                && other_paths.is_empty()
+                && img_paths[0].is_file();
+            if arm_comfy_edit {
+                self.import_images_to_gallery_paths(
+                    &img_paths,
+                    true,
+                    false,
+                    Some(window),
+                    cx,
+                );
+            } else {
+                self.attach_vision_images(&img_paths, Some(window), cx);
+            }
+        }
+
+        if !other_paths.is_empty() {
+            let mut inserted_rels: Vec<String> = Vec::new();
+            let ws_root = self.workspace.dir.clone();
+            if let Some(root) = ws_root {
+                let canon_root = std::fs::canonicalize(&root).unwrap_or(root.clone());
+                let mut copied_any = false;
+                for src in &other_paths {
+                    if !src.is_file() {
+                        continue;
+                    }
+                    if let Ok(canon_src) = std::fs::canonicalize(src)
+                        && let Ok(rel) = canon_src.strip_prefix(&canon_root)
+                    {
+                        inserted_rels.push(rel.to_string_lossy().replace('\\', "/"));
+                        continue;
+                    }
+                    if let Some(fname) = src.file_name().and_then(|s| s.to_str()) {
+                        let stem = src
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("dropped");
+                        let ext = src.extension().and_then(|s| s.to_str());
+                        let mut dst = canon_root.join(fname);
+                        let mut suffix = 2u32;
+                        while dst.exists() {
+                            dst = match ext {
+                                Some(e) => canon_root.join(format!("{stem}_{suffix}.{e}")),
+                                None => canon_root.join(format!("{stem}_{suffix}")),
+                            };
+                            suffix += 1;
+                        }
+                        if std::fs::copy(src, &dst).is_ok()
+                            && let Ok(rel) = dst.strip_prefix(&canon_root)
+                        {
+                            copied_any = true;
+                            inserted_rels.push(rel.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+                if copied_any {
+                    self.refresh_workspace_files();
+                    self.trigger_workspace_index_sync(cx);
+                }
+            }
+            if !inserted_rels.is_empty() {
+                let insert_str = inserted_rels.join(" ");
+                self.prompt.input.update(cx, |ed, cx| {
+                    let cur = ed.value().to_string();
+                    let next = if cur.is_empty() || cur.ends_with([' ', '\n']) {
+                        format!("{cur}{insert_str} ")
+                    } else {
+                        format!("{cur} {insert_str} ")
+                    };
+                    ed.set_value(next, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!(
+                    "Inserted {} file reference{} into Prompt",
+                    inserted_rels.len(),
+                    if inserted_rels.len() == 1 { "" } else { "s" }
+                ));
+                cx.notify();
+            } else if img_paths.is_empty() {
+                // No workspace attached: handle as Document drop so dropping a folder/file still works!
+                self.handle_external_drop_on_doc(&other_paths, window, cx);
+            }
+        }
+    }
+
+    /// Handles OS file/folder drops onto the Document / Workspace pane:
+    /// - Folder → attaches as the session's Workspace directory.
+    /// - Images only (when no Workspace is attached) → imports into Deck Gallery & opens Deck.
+    /// - Document/data files → opens directly if inside Workspace, or imports safely into the
+    ///   attached Workspace (or attaches parent folder if no Workspace yet) and opens it.
+    pub(crate) fn handle_external_drop_on_doc(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        // Single directory drop -> attach as Workspace directly
+        if paths.len() == 1 && paths[0].is_dir() {
+            let dir_str = paths[0].to_string_lossy().to_string();
+            self.workspace.dir_input.update(cx, |inp, cx| {
+                inp.set_value(dir_str, window, cx);
+            });
+            self.attach_workspace_from_input(window, cx);
+            return;
+        }
+
+        // All images & no workspace attached -> import to Deck Gallery
+        if self.workspace.dir.is_none()
+            && paths.iter().all(|p| p.is_file() && is_supported_image_ext(p))
+        {
+            self.layout.collage_mode = true;
+            self.persist_session_layout();
+            self.import_images_to_gallery_paths(paths, false, true, Some(window), cx);
+            return;
+        }
+
+        let files: Vec<PathBuf> = paths.iter().filter(|p| p.is_file()).cloned().collect();
+        if files.is_empty() {
+            return;
+        }
+
+        if self.workspace.dir.is_none() {
+            // Attach the parent folder of the dropped file and open it
+            if let Some(parent) = files[0].parent() {
+                let dir_str = parent.to_string_lossy().to_string();
+                self.workspace.dir_input.update(cx, |inp, cx| {
+                    inp.set_value(dir_str, window, cx);
+                });
+                self.attach_workspace_from_input(window, cx);
+                if let Some(fname) = files[0].file_name().and_then(|s| s.to_str()) {
+                    self.open_workspace_doc(fname, Some(window), cx);
+                }
+            }
+            return;
+        }
+
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        let canon_root = std::fs::canonicalize(&root).unwrap_or(root);
+        let mut last_rel: Option<String> = None;
+        let mut imported_count = 0usize;
+        for src in &files {
+            if let Ok(canon_src) = std::fs::canonicalize(src)
+                && let Ok(rel) = canon_src.strip_prefix(&canon_root)
+            {
+                last_rel = Some(rel.to_string_lossy().replace('\\', "/"));
+                continue;
+            }
+            if let Some(fname) = src.file_name().and_then(|s| s.to_str()) {
+                let stem = src
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("imported");
+                let ext = src.extension().and_then(|s| s.to_str());
+                let mut dst = canon_root.join(fname);
+                let mut suffix = 2u32;
+                while dst.exists() {
+                    dst = match ext {
+                        Some(e) => canon_root.join(format!("{stem}_{suffix}.{e}")),
+                        None => canon_root.join(format!("{stem}_{suffix}")),
+                    };
+                    suffix += 1;
+                }
+                if std::fs::copy(src, &dst).is_ok()
+                    && let Ok(rel) = dst.strip_prefix(&canon_root)
+                {
+                    imported_count += 1;
+                    last_rel = Some(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        if imported_count > 0 {
+            self.refresh_workspace_files();
+            self.trigger_workspace_index_sync(cx);
+        }
+        if let Some(rel) = last_rel {
+            self.layout.doc_col_open = true;
+            self.open_workspace_doc(&rel, Some(window), cx);
+            self.persist_session_layout();
+            if imported_count > 0 {
+                self.status_text = SharedString::from(format!(
+                    "Imported {imported_count} file{} into Workspace (opened {rel})",
+                    if imported_count == 1 { "" } else { "s" }
+                ));
+            }
+            cx.notify();
+        }
+    }
+
     /// Top-level Deck pane renderer (top-right quadrant of Collage layout).
     pub(crate) fn render_deck_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let bg = theme.background;
         let border = theme.border;
+        let drop_primary = theme.primary;
 
         let body = match self.deck.view {
             DeckViewMode::Grid => self.render_deck_grid(cx).into_any_element(),
@@ -1033,6 +1380,15 @@ impl JinraiApp {
             .bg(bg)
             .border_l_1()
             .border_color(border)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style
+                    .border_2()
+                    .border_color(drop_primary)
+                    .bg(drop_primary.opacity(0.08))
+            })
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_drop_on_deck(paths.paths(), window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1208,7 +1564,28 @@ impl JinraiApp {
                             .text_base()
                             .text_color(muted_fg)
                             .child(empty_msg),
-                    ),
+                    )
+                    .when(!is_trash, |col| {
+                        col.child(
+                            Button::new("deck-empty-import-btn")
+                                .outline()
+                                .large()
+                                .h(px(28.))
+                                .px_2()
+                                .icon(Icon::new(IconName::FilePlus))
+                                .label("Import Images…")
+                                .tooltip("Import one or more images into this session's Gallery\nOr drag & drop image files here")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.prompt_import_images_to_gallery(window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(muted_fg.opacity(0.8))
+                                .child("or drag & drop PNG / JPG / WebP files here"),
+                        )
+                    }),
             );
         }
 
@@ -1713,7 +2090,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Ellipsis))
-                                        .tooltip("All image actions (Copy Image, Set Active Prompt, Compare A/B, Re-render, Moodboard, Trash) • or right-click image")
+                                        .tooltip("Image actions (or right-click image)\nCopy, Active Prompt, Edit, Upscale, Compare, Trash")
                                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                             this.open_image_context_menu(
                                                 path_more.clone(),
@@ -2209,15 +2586,32 @@ impl JinraiApp {
                             .child("A / B Compare"),
                     )
                     .child(
-                        Button::new("deck-compare-swap")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::ArrowLeftRight))
-                            .tooltip("Swap Compare slots A ↔ B")
-                            .disabled(item_a.is_none() && item_b.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.swap_deck_compare(cx);
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("deck-compare-vision-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Eye))
+                                    .tooltip("Compare A & B with Vision LLM (/compare)")
+                                    .disabled(item_a.is_none() || item_b.is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_deck_compare_in_vision(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("deck-compare-swap")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::ArrowLeftRight))
+                                    .tooltip("Swap Compare slots A ↔ B")
+                                    .disabled(item_a.is_none() && item_b.is_none())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.swap_deck_compare(cx);
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -2548,10 +2942,11 @@ impl JinraiApp {
                             .w(px(142.))
                             .flex_shrink_0()
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Choose sweep axis: Seeds • Workflows • Aspect Ratios",
+                                build_tooltip(
+                                    "Sweep axis: Seeds • Workflows • Aspect Ratios",
+                                    window,
+                                    cx,
                                 )
-                                .build(window, cx)
                             })
                             .child(
                                 Select::new(&self.deck.matrix_axis_select)
@@ -2577,9 +2972,9 @@ impl JinraiApp {
                                     "Run Matrix"
                                 })
                                 .tooltip(if comfy_busy {
-                                    "Queue ComfyUI batch sweep to run after current render (/deck matrix)"
+                                    "Queue batch sweep after current render (/deck matrix)"
                                 } else {
-                                    "Run ComfyUI batch sweep for the selected axis (/deck matrix)"
+                                    "Run batch sweep for selected axis (/deck matrix)"
                                 })
                                 .disabled(prompt_src.is_none())
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2646,9 +3041,9 @@ impl JinraiApp {
                                             .disabled(fallback_src.is_none())
                                             .icon(Icon::new(IconName::Hand))
                                             .tooltip(if let Some((_, src)) = fallback_src.as_ref() {
-                                                format!("Yank {src} into Matrix prompt editor")
+                                                compact_tooltip(format!("Yank {src} into Matrix editor"))
                                             } else {
-                                                "Yank Active Prompt / fallback into Matrix editor (none available yet)".to_string()
+                                                "Yank Active Prompt into Matrix editor (none yet)".to_string()
                                             })
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 if let Some((text, src)) =
@@ -3205,10 +3600,11 @@ impl JinraiApp {
                                 .text_color(primary)
                                 .hover(|s| s.underline())
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Sample fresh associative leaps without alphabetical bias",
+                                    build_tooltip(
+                                        "Sample fresh associative leaps (no alphabetical bias)",
+                                        window,
+                                        cx,
                                     )
-                                    .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -3231,10 +3627,11 @@ impl JinraiApp {
                                     .id("deck-web-texture-wrap")
                                     .w(px(126.))
                                     .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            "Bias Word-Web constellation toward All, Visual, Tactile, Atmospheric, or Archaic words",
+                                        build_tooltip(
+                                            "Bias Word-Web constellation\nAll • Visual • Tactile • Atmospheric • Archaic",
+                                            window,
+                                            cx,
                                         )
-                                        .build(window, cx)
                                     })
                                     .child(
                                         Select::new(&self.lexicon.texture_select)
@@ -3778,8 +4175,7 @@ impl JinraiApp {
                 .items_center()
                 .justify_center()
                 .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Click to insert into Prompt")
-                        .build(window, cx)
+                    build_tooltip("Click to insert into Prompt", window, cx)
                 })
                 .on_hover(cx.listener({
                     let sw = seed_word.clone();
@@ -3969,10 +4365,11 @@ impl JinraiApp {
                             .id("deck-spark-cat-wrap")
                             .w(px(142.))
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Show all 4 Spark categories at once or filter to one category",
+                                build_tooltip(
+                                    "Show all 4 Spark categories or filter to one",
+                                    window,
+                                    cx,
                                 )
-                                .build(window, cx)
                             })
                             .child(
                                 Select::new(&self.lexicon.spark_cat_select)

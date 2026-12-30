@@ -764,7 +764,7 @@ impl JinraiApp {
                     return;
                 }
                 let clean_visual = strip_markdown_to_plain_text(&card.prompt_text());
-                let draw_cmd = format!("/draw {clean_visual}");
+                let draw_cmd = format!("/draw\n{clean_visual}");
                 self.prompt.input.update(cx, |ed, cx| ed.set_value(draw_cmd, window, cx));
                 self.send_prompt(window, cx);
             }
@@ -2712,7 +2712,10 @@ impl JinraiApp {
             }
             "negative_prompt" => {
                 if !self.layout.zen_mode {
-                    let scope = if self.layout.model_bar_mode == ModelBarMode::Comfy {
+                    let scope = if matches!(
+                        self.layout.model_bar_mode,
+                        ModelBarMode::Comfy | ModelBarMode::ComfyEdit
+                    ) {
                         NegativePromptScope::Workflow
                     } else {
                         NegativePromptScope::Session
@@ -2737,6 +2740,9 @@ impl JinraiApp {
             }
             "help:whats_new" => {
                 self.show_whats_new_modal(window, cx);
+            }
+            "help:commands" => {
+                self.show_slash_commands_help(None, window, cx);
             }
             "help:shortcuts" => {
                 self.overlays.help_modal = Some(HelpModalKind::Shortcuts);
@@ -3029,6 +3035,12 @@ impl JinraiApp {
         } else if self.overlays.kbd_focus.is_some() {
             self.kbd_focus_clear_to_prompt(window, cx);
             return;
+        } else if self.comfy.editing_source_image.is_some() {
+            self.comfy.editing_source_image = None;
+        self.prompt.vision_images.clear();
+            self.status_text = SharedString::from("Cleared Image Edit source");
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
         } else if self.prompt.editing_turn.is_some() {
             self.cancel_edit_last_entry(window, cx);
             return;
@@ -3359,6 +3371,7 @@ impl JinraiApp {
             HelpModalKind::Shortcuts => "Shortcuts",
             HelpModalKind::Vim => "Prompt Vim",
             HelpModalKind::Lexicon => "Lexicon",
+            HelpModalKind::Commands => "Commands",
             HelpModalKind::Guides => "Guides",
             HelpModalKind::WhatsNew => "What's New",
         };
@@ -3375,6 +3388,30 @@ impl JinraiApp {
         bind_keys_with_overrides(&self.config.keybindings, cx);
         self.clear_shortcut_recording_state();
         self.status_text = SharedString::from("All keyboard shortcuts reset to defaults");
+        cx.notify();
+    }
+
+    pub(crate) fn show_slash_commands_help(
+        &mut self,
+        initial_query: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_shortcut_recording_state();
+        self.prompt.slash_matches.clear();
+        self.overlays.help_modal = Some(HelpModalKind::Commands);
+        self.overlays.help_commands_category = None;
+        self.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+        self.overlays.about_modal_open = false;
+        self.workspace.panel_open = false;
+        self.comfy.modal_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.font_modal_open = false;
+        let q = initial_query.unwrap_or("").trim().to_string();
+        self.overlays.help_search_input.update(cx, |inp, cx| {
+            inp.set_value(q, window, cx);
+            inp.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -3409,7 +3446,12 @@ impl JinraiApp {
                 self.overlays.help_search_input.update(cx, |inp, cx| {
                     inp.set_value("", window, cx);
                 });
-                HelpModalKind::Shortcuts
+                if !self.prompt.slash_matches.is_empty() {
+                    self.prompt.slash_matches.clear();
+                    HelpModalKind::Commands
+                } else {
+                    HelpModalKind::Shortcuts
+                }
             }
             Some(cur) => cur.next(),
         };
@@ -3509,6 +3551,13 @@ impl JinraiApp {
         self.comfy.active_prompt_source =
             ActivePromptSource::parse(sess.active_comfy_prompt_source.as_deref());
         self.comfy.active_negative = sess.active_comfy_negative.clone();
+        self.comfy.active_image = sess
+            .active_comfy_image
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file());
+        self.comfy.editing_source_image = None;
+        self.prompt.vision_images.clear();
         self.comfy.negative_popover_open = None;
         self.apply_active_comfy_workflow_profile();
         self.comfy.modal_open = false;
@@ -4470,6 +4519,18 @@ impl JinraiApp {
                     md.push_str(&linkify_workspace_doc_refs(&t.content, &self.workspace.files));
                 } else {
                     md.push_str(&t.content);
+                }
+                if !t.images.is_empty() {
+                    md.push_str("\n\n");
+                    for img_p in &t.images {
+                        let p = std::path::Path::new(img_p);
+                        let fname = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("image");
+                        let uri = path_to_file_uri(p);
+                        md.push_str(&format!("[![{fname}]({uri})]({uri}) "));
+                    }
                 }
                 md.push_str("\n\n");
 

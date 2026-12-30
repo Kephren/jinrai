@@ -2179,6 +2179,22 @@ pub async fn list_provider_models(
                                         })
                                     })
                                 });
+                            let supports_vision = m
+                                .get("architecture")
+                                .and_then(|a| {
+                                    a.get("input_modalities")
+                                        .and_then(|im| im.as_array())
+                                        .map(|arr| {
+                                            arr.iter().any(|x| {
+                                                x.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image"))
+                                            })
+                                        })
+                                        .or_else(|| {
+                                            a.get("modality")
+                                                .and_then(|s| s.as_str())
+                                                .map(|s| s.to_ascii_lowercase().contains("image"))
+                                        })
+                                });
                             Some(OllamaModelInfo {
                                 name: id.to_string(),
                                 size_bytes: 0,
@@ -2186,6 +2202,7 @@ pub async fn list_provider_models(
                                 quantization_level: None,
                                 is_cloud: !provider.is_local(),
                                 supports_thinking,
+                                supports_vision,
                             })
                         })
                         .collect()
@@ -2230,6 +2247,7 @@ pub async fn list_provider_models(
                             quantization_level: None,
                             is_cloud: true,
                             supports_thinking: None,
+                            supports_vision: Some(true),
                         })
                         .collect()
                 })
@@ -2247,6 +2265,7 @@ pub async fn list_provider_models(
                         quantization_level: None,
                         is_cloud: true,
                         supports_thinking: None,
+                        supports_vision: Some(true),
                     });
                 }
             }
@@ -2306,6 +2325,7 @@ pub async fn list_provider_models(
                                 quantization_level: None,
                                 is_cloud: true,
                                 supports_thinking: m.get("thinking").and_then(|v| v.as_bool()),
+                                supports_vision: None,
                             })
                         })
                         .collect()
@@ -2336,22 +2356,31 @@ pub fn parse_llama_server_props_thinking(val: &serde_json::Value) -> Option<bool
 /// Probes live server metadata to authoritatively determine whether `(provider, model)` supports
 /// thinking/reasoning traces (`POST /api/show` on Ollama, `GET /props` on local `llama-server`).
 /// Returns `None` when the server does not expose capability metadata (fall back to family rules).
-pub async fn probe_provider_model_thinking(
+/// Probes local server metadata (`POST /api/show` for Ollama, `GET /props` for `llama-server`)
+/// to detect `(supports_thinking, supports_vision)` in a single metadata request (zero VRAM load).
+pub async fn probe_provider_model_capabilities(
     provider: &LlmProviderConfig,
     model: &str,
     api_key: Option<&str>,
     global_online: bool,
-) -> Option<bool> {
+) -> (Option<bool>, Option<bool>) {
     if model.trim().is_empty() {
-        return None;
+        return (None, None);
     }
     if enforce_global_online_gate(&provider.base_url, global_online, &provider.name).is_err() {
-        return None;
+        return (None, None);
     }
     match provider.protocol {
         LlmProtocol::Ollama => {
-            let client = OllamaClient::with_timeout(provider.base_url.clone(), provider.timeout_secs).ok()?;
-            client.probe_model_thinking(model).await.ok().flatten()
+            let Ok(client) =
+                OllamaClient::with_timeout(provider.base_url.clone(), provider.timeout_secs)
+            else {
+                return (None, None);
+            };
+            client
+                .probe_model_capabilities(model)
+                .await
+                .unwrap_or((None, None))
         }
         LlmProtocol::OpenAiCompatible if provider.is_local() => {
             let trimmed = provider.base_url.trim().trim_end_matches('/');
@@ -2362,15 +2391,35 @@ pub async fn probe_provider_model_thinking(
                 let bearer = key.strip_prefix("oauth:").unwrap_or(key);
                 req = req.bearer_auth(bearer);
             }
-            let resp = req.send().await.ok()?;
+            let Ok(resp) = req.send().await else {
+                return (None, None);
+            };
             if !resp.status().is_success() {
-                return None;
+                return (None, None);
             }
-            let val: serde_json::Value = resp.json().await.ok()?;
-            parse_llama_server_props_thinking(&val)
+            let Ok(val) = resp.json::<serde_json::Value>().await else {
+                return (None, None);
+            };
+            let thinking = parse_llama_server_props_thinking(&val);
+            let vision = val
+                .get("modalities")
+                .and_then(|m| m.get("vision"))
+                .and_then(|v| v.as_bool());
+            (thinking, vision)
         }
-        _ => None,
+        _ => (None, None),
     }
+}
+
+pub async fn probe_provider_model_thinking(
+    provider: &LlmProviderConfig,
+    model: &str,
+    api_key: Option<&str>,
+    global_online: bool,
+) -> Option<bool> {
+    probe_provider_model_capabilities(provider, model, api_key, global_online)
+        .await
+        .0
 }
 
 /// Streams a chat completion from ANY configured provider (`Ollama`, `OpenAiCompatible`,
@@ -4650,10 +4699,7 @@ mod tests {
             Some("AIzaFakeKey1234567890"),
             true,
             "gemini-2.5-flash".to_string(),
-            vec![ChatMessage {
-                role: "user".to_string(),
-                content: "Hi".to_string(),
-            }],
+            vec![ChatMessage::text("user", "Hi")],
             Some(true),
             ChatOptions::default(),
             cancel,
@@ -4717,10 +4763,7 @@ mod tests {
             Some("AIzaFakeKey1234567890"),
             true,
             "gemini-2.5-flash".to_string(),
-            vec![ChatMessage {
-                role: "user".to_string(),
-                content: "Hi".to_string(),
-            }],
+            vec![ChatMessage::text("user", "Hi")],
             Some(false),
             ChatOptions::default(),
             cancel2,

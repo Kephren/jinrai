@@ -30,6 +30,7 @@ pub struct SessionRecord {
     pub active_comfy_prompt: Option<String>,
     pub active_comfy_prompt_source: Option<String>,
     pub active_comfy_negative: Option<String>,
+    pub active_comfy_image: Option<String>,
     pub manual_skills: Vec<String>,
     pub ctx_override: Option<u32>,
     pub temp_override: Option<f32>,
@@ -226,6 +227,9 @@ pub struct TurnRecord {
     pub model: String,
     #[serde(default)]
     pub kind: TurnKind,
+    /// Optional local image file paths attached to a user turn for Vision LLMs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
     pub created_at: String,
 }
 
@@ -678,7 +682,9 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN active_comfy_prompt TEXT",
             "ALTER TABLE sessions ADD COLUMN active_comfy_prompt_source TEXT",
             "ALTER TABLE sessions ADD COLUMN active_comfy_negative TEXT",
+            "ALTER TABLE sessions ADD COLUMN active_comfy_image TEXT",
             "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'",
+            "ALTER TABLE turns ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -733,7 +739,8 @@ impl JinraiStore {
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
                     sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
                     provider_id, provider_models_json, pinned_context_json, collage_mode,
-                    active_comfy_prompt, active_comfy_prompt_source, active_comfy_negative
+                    active_comfy_prompt, active_comfy_prompt_source, active_comfy_negative,
+                    active_comfy_image
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -778,6 +785,7 @@ impl JinraiStore {
                 active_comfy_prompt: row.get(28)?,
                 active_comfy_prompt_source: row.get(29)?,
                 active_comfy_negative: row.get(30)?,
+                active_comfy_image: row.get(31)?,
                 manual_skills,
                 ctx_override: row.get::<_, Option<i64>>(11)?.map(|v| v as u32),
                 temp_override: row.get::<_, Option<f64>>(12)?.map(|v| v as f32),
@@ -835,6 +843,7 @@ impl JinraiStore {
             active_comfy_prompt: None,
             active_comfy_prompt_source: None,
             active_comfy_negative: None,
+            active_comfy_image: None,
             manual_skills: Vec::new(),
             ctx_override: None,
             temp_override: None,
@@ -1198,6 +1207,12 @@ impl JinraiStore {
                 src.active_comfy_negative.as_deref(),
             );
         }
+        if src.active_comfy_image.is_some() {
+            let _ = self.update_session_active_comfy_image(
+                &dup.id,
+                src.active_comfy_image.as_deref(),
+            );
+        }
         if !src.manual_skills.is_empty() {
             let _ = self.update_session_skills(&dup.id, &src.manual_skills);
         }
@@ -1255,13 +1270,14 @@ impl JinraiStore {
             all_turns.len()
         };
         for t in &all_turns[..copy_end] {
-            self.append_turn_with_kind(
+            self.append_turn_with_kind_and_images(
                 &dup.id,
                 &t.role,
                 &t.content,
                 &t.thinking,
                 &t.model,
                 t.kind,
+                &t.images,
             )?;
         }
         let refreshed = self
@@ -1394,6 +1410,21 @@ impl JinraiStore {
              SET active_comfy_negative = ?1, updated_at = ?2
              WHERE id = ?3",
             params![clean_neg, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_active_comfy_image(
+        &self,
+        session_id: &str,
+        image_path: Option<&str>,
+    ) -> Result<()> {
+        let clean_img = image_path.map(str::trim).filter(|s| !s.is_empty());
+        self.conn.execute(
+            "UPDATE sessions
+             SET active_comfy_image = ?1, updated_at = ?2
+             WHERE id = ?3",
+            params![clean_img, Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }
@@ -1710,7 +1741,7 @@ impl JinraiStore {
 
     pub fn list_turns(&self, session_id: &str) -> Result<Vec<TurnRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, seq, role, content, thinking, model, kind, created_at
+            "SELECT id, session_id, seq, role, content, thinking, model, kind, images_json, created_at
              FROM turns
              WHERE session_id = ?1
              ORDER BY seq ASC",
@@ -1720,6 +1751,12 @@ impl JinraiStore {
             let model: String = row.get(6)?;
             let kind_raw: String = row.get::<_, Option<String>>(7)?.unwrap_or_default();
             let kind = TurnKind::from_db_str(&kind_raw, &role, &model);
+            let images_raw: String = row.get::<_, Option<String>>(8)?.unwrap_or_default();
+            let images: Vec<String> = if images_raw.trim().is_empty() || images_raw == "[]" {
+                Vec::new()
+            } else {
+                serde_json::from_str(&images_raw).unwrap_or_default()
+            };
             Ok(TurnRecord {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
@@ -1729,7 +1766,8 @@ impl JinraiStore {
                 thinking: row.get(5)?,
                 model,
                 kind,
-                created_at: row.get(8)?,
+                images,
+                created_at: row.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1748,7 +1786,7 @@ impl JinraiStore {
         model: &str,
     ) -> Result<TurnRecord> {
         let kind = TurnKind::infer_default(role, model);
-        self.append_turn_with_kind(session_id, role, content, thinking, model, kind)
+        self.append_turn_with_kind_and_images(session_id, role, content, thinking, model, kind, &[])
     }
 
     pub fn append_turn_with_kind(
@@ -1759,6 +1797,20 @@ impl JinraiStore {
         thinking: &str,
         model: &str,
         kind: TurnKind,
+    ) -> Result<TurnRecord> {
+        self.append_turn_with_kind_and_images(session_id, role, content, thinking, model, kind, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_turn_with_kind_and_images(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        thinking: &str,
+        model: &str,
+        kind: TurnKind,
+        images: &[String],
     ) -> Result<TurnRecord> {
         let seq: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(seq) + 1, 0) FROM turns WHERE session_id = ?1",
@@ -1774,11 +1826,17 @@ impl JinraiStore {
             thinking: thinking.to_string(),
             model: model.to_string(),
             kind,
+            images: images.to_vec(),
             created_at: Utc::now().to_rfc3339(),
         };
+        let images_json = if rec.images.is_empty() {
+            "[]".to_string()
+        } else {
+            serde_json::to_string(&rec.images).unwrap_or_else(|_| "[]".to_string())
+        };
         self.conn.execute(
-            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, images_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 rec.id,
                 rec.session_id,
@@ -1788,6 +1846,7 @@ impl JinraiStore {
                 rec.thinking,
                 rec.model,
                 rec.kind.as_str(),
+                images_json,
                 rec.created_at,
             ],
         )?;
@@ -1937,6 +1996,7 @@ impl JinraiStore {
             thinking: new_thinking.to_string(),
             model: model.to_string(),
             kind,
+            images: Vec::new(),
             created_at: now.clone(),
         };
         self.conn.execute(
@@ -2018,6 +2078,7 @@ impl JinraiStore {
             thinking: String::new(),
             model: model.to_string(),
             kind: TurnKind::Error,
+            images: Vec::new(),
             created_at: now.clone(),
         };
         self.conn.execute(
@@ -2134,9 +2195,14 @@ impl JinraiStore {
             )?;
             for (idx, t) in recent.iter().enumerate() {
                 let new_seq = (idx + 1) as i64;
+                let images_json = if t.images.is_empty() {
+                    "[]".to_string()
+                } else {
+                    serde_json::to_string(&t.images).unwrap_or_else(|_| "[]".to_string())
+                };
                 self.conn.execute(
-                    "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, images_json, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         t.id,
                         session_id,
@@ -2146,6 +2212,7 @@ impl JinraiStore {
                         t.thinking,
                         t.model,
                         t.kind.as_str(),
+                        images_json,
                         t.created_at,
                     ],
                 )?;
@@ -3211,6 +3278,7 @@ impl JinraiStore {
              WHERE id IN (
                  'ctl:help-guides',
                  'ctl:help-shortcuts',
+                 'ctl:help-commands',
                  'ctl:help-whats-new',
                  'ctl:help-vim',
                  'ctl:help-lexicon',
@@ -3221,10 +3289,11 @@ impl JinraiStore {
                      WHEN 'ctl:help-guides' THEN 0
                      WHEN 'playbook-first-run-setup' THEN 1
                      WHEN 'ctl:help-shortcuts' THEN 2
-                     WHEN 'ctl:help-whats-new' THEN 3
-                     WHEN 'ctl:about-jinrai' THEN 4
-                     WHEN 'ctl:help-vim' THEN 5
-                     WHEN 'ctl:help-lexicon' THEN 6
+                     WHEN 'ctl:help-commands' THEN 3
+                     WHEN 'ctl:help-whats-new' THEN 4
+                     WHEN 'ctl:about-jinrai' THEN 5
+                     WHEN 'ctl:help-vim' THEN 6
+                     WHEN 'ctl:help-lexicon' THEN 7
                      ELSE 10
                  END,
                  rowid ASC
@@ -3382,7 +3451,31 @@ mod tests {
         let featured = store.list_featured_app_guides(8).unwrap();
         assert_eq!(featured[0].id, "ctl:help-guides");
         assert_eq!(featured[1].id, "playbook-first-run-setup");
+        assert!(featured.iter().any(|h| h.id == "ctl:help-commands"));
         assert!(featured.iter().any(|h| h.id == "ctl:about-jinrai"));
+
+        let cmd_help_hits = store.search_app_guide("slash commands examples", 6).unwrap();
+        assert!(
+            cmd_help_hits.iter().any(|h| h.id == "ctl:help-commands"),
+            "expected Slash Commands hub for 'slash commands examples', got: {cmd_help_hits:?}"
+        );
+        let rev_hits = store.search_app_guide("reverse prompt", 6).unwrap();
+        assert!(
+            rev_hits.iter().any(|h| h.id == "cmd:/reverse-prompt"),
+            "expected /reverse-prompt command for 'reverse prompt', got: {rev_hits:?}"
+        );
+        let vision_hits = store.search_app_guide("critique vision image", 6).unwrap();
+        assert!(
+            vision_hits
+                .iter()
+                .any(|h| h.id == "cmd:/critique" || h.id == "playbook-vision-multimodal"),
+            "expected Vision critique/playbook for 'critique vision image', got: {vision_hits:?}"
+        );
+        let desc_hits = store.search_app_guide("describe ocr signage", 6).unwrap();
+        assert!(
+            desc_hits.iter().any(|h| h.id == "cmd:/describe"),
+            "expected /describe indexed with its example keywords, got: {desc_hits:?}"
+        );
     }
 
     #[test]

@@ -405,7 +405,7 @@ impl JinraiApp {
                     item.clone()
                 };
                 row = row.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(row_tip.clone()).build(window, cx)
+                    build_tooltip(row_tip.as_ref(), window, cx)
                 });
                 rows = rows.child(
                     row.child(
@@ -1384,16 +1384,32 @@ impl JinraiApp {
                             )),
                     )
                     .child(
-                        Button::new("slash-close")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::X))
-                            .tooltip("Close slash command menu (Esc)")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.prompt.slash_matches.clear();
-                                this.focus_after_overlay(window, cx);
-                                cx.notify();
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("slash-help-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::CircleQuestionMark))
+                                    .tooltip("Slash Commands Reference & Examples (F1)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_slash_commands_help(None, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("slash-close")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close slash command menu (Esc)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.prompt.slash_matches.clear();
+                                        this.focus_after_overlay(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -1674,7 +1690,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::FolderPlus))
                                     .label("Create")
-                                    .tooltip(create_tip)
+                                    .tooltip(compact_tooltip(&create_tip))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.create_default_session_workspace(window, cx);
                                     }));
@@ -1892,7 +1908,7 @@ impl JinraiApp {
                                     .outline()
                                     .large().h(px(28.)).px_2()
                                     .label("Stay Local (Esc)")
-                                    .tooltip("Keep Global Online OFF — block all external network requests (Esc)")
+                                    .tooltip("Keep Global Online OFF (Esc)\nBlock all external network requests")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.overlays.global_online_confirm_open = false;
                                         this.status_text = SharedString::from(
@@ -1981,6 +1997,8 @@ impl JinraiApp {
         let online_amber: Hsla = rgb(0xf59e0b).into();
         let is_llm_tab = self.llm.providers_modal_tab == ProvidersModalTab::Llm;
         let is_comfy_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUi;
+        let is_comfy_edit_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyEdit;
+        let is_comfy_upscale_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUpscale;
         let is_semantic_tab = self.llm.providers_modal_tab == ProvidersModalTab::Semantic;
 
         let wf_dir_label = self
@@ -2134,23 +2152,75 @@ impl JinraiApp {
                                 let b = Button::new("providers-tab-comfy")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Paintbrush))
-                                    .label("ComfyUI / Diffusion")
-                                    .tooltip(sc_hint("Configure ComfyUI servers, workflows, steps & aspect ratios (Alt+G)"))
+                                    .label("Image Create")
+                                    .tooltip(sc_hint("ComfyUI servers & Image Create (Alt+G)\nWorkflows, steps, CFG & aspect ratios"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
+                                        if matches!(
+                                            this.llm.providers_modal_tab,
+                                            ProvidersModalTab::ComfyEdit
+                                                | ProvidersModalTab::ComfyUpscale
+                                        ) {
+                                            this.persist_active_comfy_workflow_profile();
+                                        }
                                         this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
                                         this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
                                         this.reload_comfy_workflows(cx);
+                                        this.apply_active_comfy_workflow_profile();
                                         this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
                                     }));
                                 if is_comfy_tab { b.primary() } else { b.outline() }
+                            })
+                            .child({
+                                let b = Button::new("providers-tab-comfy-edit")
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(IconName::Pencil))
+                                    .label("Image Edit")
+                                    .tooltip("ComfyUI Image Edit workflows\ne.g. Qwen-Image-Edit, resolution & defaults")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_current_provider_edit(cx);
+                                        if matches!(
+                                            this.llm.providers_modal_tab,
+                                            ProvidersModalTab::ComfyUi
+                                                | ProvidersModalTab::ComfyUpscale
+                                        ) {
+                                            this.persist_active_comfy_workflow_profile();
+                                        }
+                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyEdit;
+                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                        this.reload_comfy_workflows(cx);
+                                        this.apply_active_comfy_workflow_profile();
+                                    }));
+                                if is_comfy_edit_tab { b.primary() } else { b.outline() }
+                            })
+                            .child({
+                                let b = Button::new("providers-tab-comfy-upscale")
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(IconName::Scaling))
+                                    .label("Image Upscale")
+                                    .tooltip("ComfyUI Image Upscale workflows\ne.g. SeedVR2, Hybrid Upscale & scale defaults")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_current_provider_edit(cx);
+                                        if matches!(
+                                            this.llm.providers_modal_tab,
+                                            ProvidersModalTab::ComfyUi
+                                                | ProvidersModalTab::ComfyEdit
+                                        ) {
+                                            this.persist_active_comfy_workflow_profile();
+                                        }
+                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyUpscale;
+                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                        this.reload_comfy_workflows(cx);
+                                        this.apply_active_comfy_workflow_profile();
+                                    }));
+                                if is_comfy_upscale_tab { b.primary() } else { b.outline() }
                             })
                             .child({
                                 let b = Button::new("providers-tab-semantic")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Search))
                                     .label("Semantic Search")
-                                    .tooltip("Configure 100% offline CPU Semantic Search (0 MB VRAM) & local caches")
+                                    .tooltip("100% offline CPU Semantic Search\n0 MB VRAM & local vector caches")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
                                         this.llm.providers_modal_tab = ProvidersModalTab::Semantic;
@@ -2173,6 +2243,20 @@ impl JinraiApp {
                                     .id("jinrai-providers-body-scroll")
                                     .test_support()
                                     .flex_1()
+                                    .when(is_comfy_tab || is_comfy_edit_tab || is_comfy_upscale_tab, |el| {
+                                        let drop_primary = theme.primary;
+                                        el.drag_over::<ExternalPaths>(move |style, _, _, _| {
+                                            style
+                                                .border_2()
+                                                .border_color(drop_primary)
+                                                .bg(drop_primary.opacity(0.08))
+                                        })
+                                        .on_drop::<ExternalPaths>(cx.listener(
+                                            |this, paths: &ExternalPaths, _, cx| {
+                                                this.import_comfy_workflow_paths(paths.paths(), cx);
+                                            },
+                                        ))
+                                    })
                                     .min_h_0()
                                     .w_full()
                                     .overflow_y_scroll()
@@ -2381,7 +2465,7 @@ impl JinraiApp {
                                             .outline()
                                             .large().h(px(28.)).px_2()
                                             .label("Paste")
-                                            .tooltip("Paste API key from clipboard (automatically trims extra spaces/quotes)")
+                                            .tooltip("Paste API key from clipboard\nTrims extra spaces and quotes")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 if let Some(clip) = cx.read_from_clipboard()
                                                     && let Some(txt) = clip.text()
@@ -2667,7 +2751,7 @@ impl JinraiApp {
                                                     .px_2()
                                                     .label(lbl)
                                                     .tooltip(format!(
-                                                        "Prefill your local LAN subnet ({prefix}) while keeping port & path"
+                                                        "Prefill local LAN subnet ({prefix})\nKeeps port & path"
                                                     ))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
@@ -3346,10 +3430,11 @@ impl JinraiApp {
                                         .flex_1()
                                         .min_w_0()
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Maximum inline preview thumbnail dimension in pixels",
+                                            build_tooltip(
+                                                "Max inline preview thumbnail size (px)",
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         })
                                         .child(
                                             Select::new(&self.comfy.thumb_select)
@@ -3375,7 +3460,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Sparkles))
-                                        .tooltip("Install sample MOSS & Qwen ComfyUI workflow templates (never overwrites existing files)")
+                                        .tooltip("Install sample MOSS & Qwen workflow templates\nNever overwrites existing files")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let dir_res = this
                                                 .comfy
@@ -3499,6 +3584,641 @@ impl JinraiApp {
                                             cx.notify();
                                         })),
                                 ),
+                        )
+                    })
+                    .when(is_comfy_edit_tab, |el| {
+                        let edit_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Edit);
+                        let active_edit = self.active_comfy_edit_workflow_summary();
+                        let active_edit_stem = active_edit.as_ref().map(|w| w.stem.clone());
+                        let summary_txt = active_edit
+                            .as_ref()
+                            .map(|w| w.info.summary_line())
+                            .unwrap_or_else(|| "No Image Edit workflow detected yet".to_string());
+                        let edit_wf_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyEditWorkflow,
+                            "comfy-edit-modal-wf-select",
+                            "Select Edit Workflow…",
+                            true,
+                            cx,
+                        );
+                        let edit_res_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyEditRes,
+                            "comfy-edit-modal-res-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let sampler_trigger = self.render_picker_trigger(
+                            PickerKind::ComfySampler,
+                            "comfy-edit-modal-sampler-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let scheduler_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyScheduler,
+                            "comfy-edit-modal-scheduler-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let (eff_neg, neg_src) = self.effective_negative_prompt_display();
+                        let neg_supported = active_edit.is_none() || self.active_workflow_supports_negative();
+                        let neg_preview = eff_neg
+                            .as_deref()
+                            .map(|s| {
+                                format!(
+                                    "{neg_src}:\n{}",
+                                    wrap_tooltip_text(s, TOOLTIP_MAX_COLS, 2)
+                                )
+                            })
+                            .unwrap_or_else(|| format!("Negative: {neg_src}"));
+
+                        el.child(
+                            div()
+                                .id("providers-comfy-edit-panel")
+                                .test_support()
+                                .flex()
+                                .flex_col()
+                                .gap_2p5()
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(theme.secondary.opacity(0.65))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_base()
+                                                .text_color(theme.foreground.opacity(0.9))
+                                                .child("Right-click any image → Edit Image to attach it above Prompt for chained iterations. Cycle Alt+X to adjust live."),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new("comfy-edit-wf-import-btn")
+                                                        .outline()
+                                                        .large().h(px(28.)).px_2()
+                                                        .icon(Icon::new(IconName::FilePlus))
+                                                        .label("Import…")
+                                                        .tooltip("Import ComfyUI Image Edit workflow .json files")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.import_comfy_workflow_json(window, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("comfy-edit-wf-reload-btn")
+                                                        .outline()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::RefreshCw))
+                                                        .tooltip("Reload ComfyUI workflows")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.reload_comfy_workflows(cx);
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Edit Workflow"),
+                                        )
+                                        .child(div().flex_1().min_w_0().child(edit_wf_trigger)),
+                                )
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme.secondary.opacity(0.45))
+                                        .border_1()
+                                        .border_color(theme.border.opacity(0.7))
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Resolution"),
+                                        )
+                                        .child(div().w(px(136.)).child(edit_res_trigger))
+                                        .child(
+                                            Button::new("comfy-edit-modal-res-reset")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::RotateCcw))
+                                                .tooltip("Reset edit resolution to workflow default (✦)")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.reset_comfy_edit_res(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_3()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Batch"),
+                                        )
+                                        .child(
+                                            div().w(px(76.)).child(
+                                                Select::new(&self.comfy.batch_select)
+                                                    .id("comfy-edit-modal-batch-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .menu_width(self.select_menu_width(92.)),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_3()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Steps"),
+                                        )
+                                        .child(
+                                            div().w(px(86.)).child(
+                                                Select::new(&self.comfy.steps_select)
+                                                    .id("comfy-edit-modal-steps-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .menu_width(self.select_menu_width(108.)),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_3()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("CFG"),
+                                        )
+                                        .child(
+                                            div().w(px(90.)).child(
+                                                Select::new(&self.comfy.cfg_select)
+                                                    .id("comfy-edit-modal-cfg-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .menu_width(self.select_menu_width(112.)),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Sampler"),
+                                        )
+                                        .child(div().w(px(164.)).child(sampler_trigger))
+                                        .child(
+                                            div()
+                                                .ml_3()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Scheduler"),
+                                        )
+                                        .child(div().w(px(148.)).child(scheduler_trigger))
+                                        .child(
+                                            Button::new("comfy-edit-modal-neg-btn")
+                                                .outline()
+                                                .large().h(px(28.)).px_2()
+                                                .disabled(!neg_supported)
+                                                .icon(Icon::new(IconName::CircleMinus))
+                                                .label("Negative…")
+                                                .tooltip(neg_preview)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_negative_prompt_popover(
+                                                        NegativePromptScope::Workflow,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child(format!(
+                                            "Discovered Image Edit Workflows ({})",
+                                            edit_wfs.len()
+                                        )),
+                                )
+                                .when(edit_wfs.is_empty(), |box_el| {
+                                    box_el.child(
+                                        div()
+                                            .p_3()
+                                            .rounded_md()
+                                            .bg(theme.secondary.opacity(0.45))
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "No Image Edit workflows found in {wf_dir_label}. Export an API workflow JSON containing both a LoadImage node and a prompt encoder (e.g. Qwen-Image-Edit) and click Import…"
+                                            )),
+                                    )
+                                })
+                                .children(edit_wfs.into_iter().enumerate().map(|(i, wf)| {
+                                    let is_active = active_edit_stem.as_deref() == Some(wf.stem.as_str());
+                                    let stem = wf.stem.clone();
+                                    let summary = wf.info.summary_line();
+                                    div()
+                                        .id(("comfy-edit-wf-row", i))
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            theme.primary
+                                        } else {
+                                            theme.border
+                                        })
+                                        .bg(if is_active {
+                                            theme.primary.opacity(0.12)
+                                        } else {
+                                            theme.secondary.opacity(0.35)
+                                        })
+                                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_edit_comfy_workflow(&stem, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    Icon::new(if is_active {
+                                                        IconName::Check
+                                                    } else {
+                                                        IconName::Pencil
+                                                    })
+                                                    .small()
+                                                    .text_color(if is_active {
+                                                        theme.primary
+                                                    } else {
+                                                        theme.muted_foreground
+                                                    }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.foreground)
+                                                        .child(wf.stem),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child(summary),
+                                        )
+                                })),
+                        )
+                    })
+                    .when(is_comfy_upscale_tab, |el| {
+                        let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
+                        let active_up = self.active_comfy_upscale_workflow_summary();
+                        let active_up_stem = active_up.as_ref().map(|w| w.stem.clone());
+                        let summary_txt = active_up
+                            .as_ref()
+                            .map(|w| w.info.summary_line())
+                            .unwrap_or_else(|| "No Image Upscale workflow detected yet".to_string());
+                        let up_wf_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyUpscaleWorkflow,
+                            "comfy-upscale-modal-wf-select",
+                            "Select Upscale Workflow…",
+                            true,
+                            cx,
+                        );
+                        let up_scale_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyUpscaleScale,
+                            "comfy-upscale-modal-scale-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let sampler_trigger = self.render_picker_trigger(
+                            PickerKind::ComfySampler,
+                            "comfy-upscale-modal-sampler-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let scheduler_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyScheduler,
+                            "comfy-upscale-modal-scheduler-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+
+                        el.child(
+                            div()
+                                .id("providers-comfy-upscale-panel")
+                                .test_support()
+                                .flex()
+                                .flex_col()
+                                .gap_2p5()
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(theme.secondary.opacity(0.65))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_base()
+                                                .text_color(theme.foreground.opacity(0.9))
+                                                .child("Right-click any image → Upscale (or click ↑ in Lightbox) to queue 1-click super-resolution without leaving your draft."),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new("comfy-up-wf-import-btn")
+                                                        .outline()
+                                                        .large().h(px(28.)).px_2()
+                                                        .icon(Icon::new(IconName::FilePlus))
+                                                        .label("Import…")
+                                                        .tooltip("Import ComfyUI Image Upscale workflow .json files")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.import_comfy_workflow_json(window, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("comfy-up-wf-reload-btn")
+                                                        .outline()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::RefreshCw))
+                                                        .tooltip("Reload ComfyUI workflows")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.reload_comfy_workflows(cx);
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Upscale Flow"),
+                                        )
+                                        .child(div().flex_1().min_w_0().child(up_wf_trigger)),
+                                )
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme.secondary.opacity(0.45))
+                                        .border_1()
+                                        .border_color(theme.border.opacity(0.7))
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Scale Factor"),
+                                        )
+                                        .child(div().w(px(136.)).child(up_scale_trigger))
+                                        .child(
+                                            Button::new("comfy-up-modal-scale-reset")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::RotateCcw))
+                                                .tooltip("Reset upscale factor to workflow default (✦)")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.reset_comfy_upscale_scale(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_3()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Steps"),
+                                        )
+                                        .child(
+                                            div().w(px(86.)).child(
+                                                Select::new(&self.comfy.steps_select)
+                                                    .id("comfy-up-modal-steps-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .menu_width(self.select_menu_width(108.)),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_3()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("CFG"),
+                                        )
+                                        .child(
+                                            div().w(px(90.)).child(
+                                                Select::new(&self.comfy.cfg_select)
+                                                    .id("comfy-up-modal-cfg-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .menu_width(self.select_menu_width(112.)),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Sampler"),
+                                        )
+                                        .child(div().w(px(164.)).child(sampler_trigger))
+                                        .child(
+                                            div()
+                                                .ml_3()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Scheduler"),
+                                        )
+                                        .child(div().w(px(148.)).child(scheduler_trigger)),
+                                )
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child(format!(
+                                            "Discovered Image Upscale Workflows ({})",
+                                            up_wfs.len()
+                                        )),
+                                )
+                                .when(up_wfs.is_empty(), |box_el| {
+                                    box_el.child(
+                                        div()
+                                            .p_3()
+                                            .rounded_md()
+                                            .bg(theme.secondary.opacity(0.45))
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "No Image Upscale workflows found in {wf_dir_label}. Export an API workflow JSON containing a LoadImage node and no text prompt encoder (e.g. SeedVR2 / Hybrid Upscale) and click Import…"
+                                            )),
+                                    )
+                                })
+                                .children(up_wfs.into_iter().enumerate().map(|(i, wf)| {
+                                    let is_active = active_up_stem.as_deref() == Some(wf.stem.as_str());
+                                    let stem = wf.stem.clone();
+                                    let summary = wf.info.summary_line();
+                                    div()
+                                        .id(("comfy-up-wf-row", i))
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            theme.primary
+                                        } else {
+                                            theme.border
+                                        })
+                                        .bg(if is_active {
+                                            theme.primary.opacity(0.12)
+                                        } else {
+                                            theme.secondary.opacity(0.35)
+                                        })
+                                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_upscale_comfy_workflow(&stem, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    Icon::new(if is_active {
+                                                        IconName::Check
+                                                    } else {
+                                                        IconName::Scaling
+                                                    })
+                                                    .small()
+                                                    .text_color(if is_active {
+                                                        theme.primary
+                                                    } else {
+                                                        theme.muted_foreground
+                                                    }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.foreground)
+                                                        .child(wf.stem),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child(summary),
+                                        )
+                                })),
                         )
                     })
                     .when(is_semantic_tab, |el| {
@@ -3854,7 +4574,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_2()
                                     .label("Use URL")
-                                    .tooltip("Apply this server's URL & protocol to the currently selected profile")
+                                    .tooltip("Apply this server's URL & protocol\nto the selected profile")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.apply_discovered_server(
                                             srv_for_use.clone(),
@@ -4304,10 +5024,10 @@ impl JinraiApp {
                                     .px_2()
                                     .icon(Icon::new(IconName::FolderOpen))
                                     .label("Folder")
-                                    .tooltip(format!(
-                                        "Open user skills folder ({})",
+                                    .tooltip(compact_tooltip(format!(
+                                        "Open user skills folder\n{}",
                                         display_config_subpath("skills")
-                                    ))
+                                    )))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Ok(cfg_dir) = JinraiConfig::default_config_dir() {
                                             let dir = cfg_dir.join("skills");
@@ -4761,6 +5481,10 @@ impl JinraiApp {
 
         let query = self.overlays.help_search_input.read(cx).value().trim().to_string();
         let has_query = !query.is_empty();
+        let query_terms: Vec<String> = query
+            .split_whitespace()
+            .map(|s| s.to_lowercase())
+            .collect();
         let is_macos = cfg!(target_os = "macos");
         let custom_keybindings = self.config.keybindings.clone();
         let recording_action = self.overlays.recording_shortcut.clone();
@@ -4965,8 +5689,7 @@ impl JinraiApp {
                             .font_semibold()
                             .truncate()
                             .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(pill_tip.clone())
-                                    .build(window, cx)
+                                build_tooltip(pill_tip.as_ref(), window, cx)
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -5008,10 +5731,7 @@ impl JinraiApp {
                                     .text_color(muted_fg)
                                     .hover(|s| s.border_color(accent).text_color(accent))
                                     .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            reset_tip.clone(),
-                                        )
-                                        .build(window, cx)
+                                        build_tooltip(reset_tip.as_ref(), window, cx)
                                     })
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -5055,8 +5775,7 @@ impl JinraiApp {
                         .rounded_sm()
                         .hover(|s| s.bg(bg.opacity(0.45)))
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                .build(window, cx)
+                            build_tooltip(tip.as_ref(), window, cx)
                         })
                         .flex()
                         .items_center()
@@ -5102,7 +5821,7 @@ impl JinraiApp {
                 HelpModalKind::Shortcuts => Some(&SHORTCUTS_COLS),
                 HelpModalKind::Vim => Some(&VIM_COLS),
                 HelpModalKind::Lexicon => Some(&LEXICON_COLS),
-                HelpModalKind::Guides | HelpModalKind::WhatsNew => None,
+                HelpModalKind::Commands | HelpModalKind::Guides | HelpModalKind::WhatsNew => None,
             }
         };
         let tab_name = |k: HelpModalKind| -> &'static str {
@@ -5110,6 +5829,7 @@ impl JinraiApp {
                 HelpModalKind::Shortcuts => "Keyboard Shortcuts",
                 HelpModalKind::Vim => "Prompt Vim Reference",
                 HelpModalKind::Lexicon => "Lexicon Guide",
+                HelpModalKind::Commands => "Slash Commands",
                 HelpModalKind::Guides => "Workflow Guides",
                 HelpModalKind::WhatsNew => "What's New",
             }
@@ -5119,6 +5839,7 @@ impl JinraiApp {
                 HelpModalKind::Shortcuts => "Shortcuts",
                 HelpModalKind::Vim => "Prompt Vim",
                 HelpModalKind::Lexicon => "Lexicon",
+                HelpModalKind::Commands => "Commands",
                 HelpModalKind::Guides => "Guides",
                 HelpModalKind::WhatsNew => "What's New",
             }
@@ -5139,6 +5860,11 @@ impl JinraiApp {
                 "Lexicon Guide",
                 "Click any shortcut to rebind • Search-first lookup • 2D Constellation & 2×2 Spark Board",
                 Some(IconName::BookOpen),
+            ),
+            HelpModalKind::Commands => (
+                "Slash Commands",
+                "Click any example to yank into Prompt • Multiline Comfy commands use Line 1 settings + Line 2+ prompt • /commands",
+                Some(IconName::Code),
             ),
             HelpModalKind::Guides => (
                 "Workflow Guides",
@@ -5175,6 +5901,40 @@ impl JinraiApp {
             .map(ChangelogRelease::item_count)
             .sum();
 
+        let slash_cmd_matches_query = |spec: &SlashCommandSpec| -> bool {
+            if !has_query {
+                return true;
+            }
+            let hay = {
+                let mut s = format!(
+                    "{} {} {}",
+                    spec.cmd, spec.category, spec.description
+                );
+                if let Some(schema) = find_command_schema(spec.cmd) {
+                    s.push(' ');
+                    s.push_str(&schema.format_signature());
+                    for p in schema.params {
+                        s.push(' ');
+                        s.push_str(p.name);
+                        s.push(' ');
+                        s.push_str(p.hint);
+                    }
+                }
+                for ex in command_examples(spec.cmd) {
+                    s.push(' ');
+                    s.push_str(ex.snippet);
+                    s.push(' ');
+                    s.push_str(ex.note);
+                }
+                s.to_lowercase()
+            };
+            query_terms.iter().all(|t| hay.contains(t))
+        };
+        let matched_slash_commands: Vec<&'static SlashCommandSpec> = SLASH_COMMANDS
+            .iter()
+            .filter(|spec| slash_cmd_matches_query(spec))
+            .collect();
+
         let guide_hits: Vec<GuideSearchHit> = if has_query {
             self.store.search_app_guide(&query, 24).unwrap_or_default()
         } else {
@@ -5183,6 +5943,8 @@ impl JinraiApp {
         let count_for_kind = |k: HelpModalKind| -> (usize, usize) {
             if let Some(cols) = cols_for_kind(k) {
                 count_cols(cols)
+            } else if k == HelpModalKind::Commands {
+                (matched_slash_commands.len(), SLASH_COMMANDS.len())
             } else if k == HelpModalKind::WhatsNew {
                 if has_query {
                     (changelog_matched_items, changelog_total_items)
@@ -5197,35 +5959,47 @@ impl JinraiApp {
         };
 
         let (active_matched, active_total) = count_for_kind(kind);
-        let other_kinds: [HelpModalKind; 4] = match kind {
+        let other_kinds: [HelpModalKind; 5] = match kind {
             HelpModalKind::Shortcuts => [
                 HelpModalKind::Vim,
                 HelpModalKind::Lexicon,
+                HelpModalKind::Commands,
                 HelpModalKind::Guides,
                 HelpModalKind::WhatsNew,
             ],
             HelpModalKind::Vim => [
                 HelpModalKind::Lexicon,
+                HelpModalKind::Commands,
                 HelpModalKind::Guides,
                 HelpModalKind::WhatsNew,
                 HelpModalKind::Shortcuts,
             ],
             HelpModalKind::Lexicon => [
+                HelpModalKind::Commands,
                 HelpModalKind::Guides,
                 HelpModalKind::WhatsNew,
                 HelpModalKind::Shortcuts,
                 HelpModalKind::Vim,
+            ],
+            HelpModalKind::Commands => [
+                HelpModalKind::Guides,
+                HelpModalKind::WhatsNew,
+                HelpModalKind::Shortcuts,
+                HelpModalKind::Vim,
+                HelpModalKind::Lexicon,
             ],
             HelpModalKind::Guides => [
                 HelpModalKind::WhatsNew,
                 HelpModalKind::Shortcuts,
                 HelpModalKind::Vim,
                 HelpModalKind::Lexicon,
+                HelpModalKind::Commands,
             ],
             HelpModalKind::WhatsNew => [
                 HelpModalKind::Shortcuts,
                 HelpModalKind::Vim,
                 HelpModalKind::Lexicon,
+                HelpModalKind::Commands,
                 HelpModalKind::Guides,
             ],
         };
@@ -5246,7 +6020,13 @@ impl JinraiApp {
             format!("{} (F1)", short_tab_label(next_tab))
         };
 
-        let count_badge = if kind == HelpModalKind::Guides {
+        let count_badge = if kind == HelpModalKind::Commands {
+            if has_query {
+                format!("{active_matched} / {active_total}")
+            } else {
+                format!("{} commands", SLASH_COMMANDS.len())
+            }
+        } else if kind == HelpModalKind::Guides {
             if has_query {
                 format!("{} hit{}", active_matched, if active_matched == 1 { "" } else { "s" })
             } else {
@@ -5268,7 +6048,462 @@ impl JinraiApp {
             format!("{active_total} keys")
         };
 
-        let body_el = if kind == HelpModalKind::WhatsNew {
+        let body_el = if kind == HelpModalKind::Commands {
+            let active_cat = self.overlays.help_commands_category;
+            let primary_fg = cx.theme().primary_foreground;
+            let categories: &[Option<&'static str>] = &[
+                None,
+                Some("Comfy"),
+                Some("Vision"),
+                Some("Web"),
+                Some("Workspace"),
+                Some("Dataspace"),
+                Some("Tables"),
+                Some("Creative"),
+                Some("Writing"),
+                Some("App"),
+            ];
+            let visible_cmds: Vec<&'static SlashCommandSpec> = matched_slash_commands
+                .iter()
+                .copied()
+                .filter(|spec| active_cat.is_none() || Some(spec.category) == active_cat)
+                .collect();
+
+            let mut cat_bar = div()
+                .id("help-commands-category-bar")
+                .test_support()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1();
+            for &cat_opt in categories {
+                let is_sel = active_cat == cat_opt;
+                let cat_lbl = cat_opt.unwrap_or("All");
+                let cat_cnt = matched_slash_commands
+                    .iter()
+                    .filter(|s| cat_opt.is_none() || Some(s.category) == cat_opt)
+                    .count();
+                cat_bar = cat_bar.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "help-cmd-cat-{}",
+                            cat_lbl.to_lowercase()
+                        )))
+                        .test_support()
+                        .cursor_pointer()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(if is_sel { accent } else { border })
+                        .bg(if is_sel { accent } else { panel })
+                        .text_base()
+                        .font_semibold()
+                        .text_color(if is_sel { primary_fg } else { fg })
+                        .hover(|s| {
+                            if is_sel {
+                                s
+                            } else {
+                                s.border_color(accent).text_color(accent)
+                            }
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.overlays.help_commands_category = cat_opt;
+                                this.overlays.help_scroll.set_offset(point(px(0.), px(0.)));
+                                cx.notify();
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(format!("{cat_lbl} ({cat_cnt})")),
+                );
+            }
+
+            let matched_aliases: Vec<&'static SlashCommandSpec> = if has_query {
+                SLASH_COMMAND_ALIASES
+                    .iter()
+                    .filter(|a| {
+                        let hay = format!("{} {} {}", a.cmd, a.category, a.description)
+                            .to_lowercase();
+                        query_terms.iter().all(|t| hay.contains(t))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if visible_cmds.is_empty() && matched_aliases.is_empty() {
+                div()
+                    .id("jinrai-help-empty")
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(cat_bar)
+                    .child(
+                        div()
+                            .w_full()
+                            .py_8()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child(format!(
+                                        "No slash commands matching \"{query}\"{}.",
+                                        active_cat
+                                            .map(|c| format!(" in {c}"))
+                                            .unwrap_or_default()
+                                    )),
+                            )
+                            .when(active_cat.is_some(), |el| {
+                                el.child(
+                                    Button::new("help-cmd-reset-cat")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Show All Categories")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.overlays.help_commands_category = None;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(other_matched > 0, |el| {
+                                el.child(
+                                    Button::new("help-empty-switch")
+                                        .primary()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .icon(Icon::new(IconName::CircleQuestionMark))
+                                        .label(format!(
+                                            "Show {other_matched} match{} in {other_tab_name}",
+                                            if other_matched == 1 { "" } else { "es" }
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.overlays.help_modal = Some(switch_target);
+                                            this.overlays
+                                                .help_search_input
+                                                .update(cx, |inp, cx| inp.focus(window, cx));
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            } else {
+                let render_cmd_card = |spec: &'static SlashCommandSpec, cx: &mut Context<Self>| {
+                    let schema = find_command_schema(spec.cmd);
+                    let sig = schema
+                        .map(|s| s.format_signature())
+                        .unwrap_or_else(|| spec.cmd.to_string());
+                    let is_multiline = schema.is_some_and(|s| s.body_on_newline());
+                    let examples = command_examples(spec.cmd);
+                    let slug = spec.cmd.trim_start_matches('/');
+
+                    let mut card = div()
+                        .id(SharedString::from(format!("help-cmd-card-{slug}")))
+                        .test_support()
+                        .w_full()
+                        .p_2()
+                        .gap_1()
+                        .flex()
+                        .flex_col()
+                        .rounded_md()
+                        .bg(panel)
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family(mono_font.clone())
+                                        .font_semibold()
+                                        .text_base()
+                                        .text_color(accent)
+                                        .child(sig),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .when(is_multiline, |row| {
+                                            row.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py(px(0.5))
+                                                    .rounded_sm()
+                                                    .bg(accent.opacity(0.14))
+                                                    .border_1()
+                                                    .border_color(accent.opacity(0.35))
+                                                    .text_base()
+                                                    .text_color(accent)
+                                                    .child("2-line"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(0.5))
+                                                .rounded_sm()
+                                                .bg(bg)
+                                                .border_1()
+                                                .border_color(border)
+                                                .text_base()
+                                                .text_color(muted_fg)
+                                                .child(spec.category),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(fg)
+                                .child(sc_hint(spec.description)),
+                        );
+
+                    if let Some(sc) = schema
+                        && !sc.params.is_empty()
+                    {
+                        let mut params_row = div().flex().flex_wrap().items_center().gap_1();
+                        for p in sc.params {
+                            let label = if p.required {
+                                format!("<{}>", p.name)
+                            } else {
+                                format!("[{}]", p.name)
+                            };
+                            let p_tip = format!("{label}: {}", p.hint);
+                            params_row = params_row.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "help-cmd-param-{slug}-{}",
+                                        p.name
+                                    )))
+                                    .px_1p5()
+                                    .py(px(0.5))
+                                    .rounded_sm()
+                                    .bg(bg)
+                                    .border_1()
+                                    .border_color(if p.required {
+                                        accent.opacity(0.45)
+                                    } else {
+                                        border
+                                    })
+                                    .font_family(mono_font.clone())
+                                    .text_base()
+                                    .text_color(if p.required { fg } else { muted_fg })
+                                    .tooltip(move |window, cx| {
+                                        build_tooltip(&p_tip, window, cx)
+                                    })
+                                    .child(label),
+                            );
+                        }
+                        card = card.child(params_row);
+                    }
+
+                    if !examples.is_empty() {
+                        let mut ex_col = div().flex().flex_col().gap_1().pt_0p5();
+                        for (ei, ex) in examples.iter().enumerate() {
+                            let snip = ex.snippet;
+                            let mut code_lines = div().flex_1().min_w_0().flex().flex_col();
+                            for line in snip.lines() {
+                                code_lines = code_lines.child(
+                                    div()
+                                        .font_family(mono_font.clone())
+                                        .text_base()
+                                        .text_color(fg)
+                                        .child(line.to_string()),
+                                );
+                            }
+                            ex_col = ex_col.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "help-cmd-ex-{slug}-{ei}"
+                                    )))
+                                    .test_support()
+                                    .w_full()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .hover(|s| s.border_color(accent).bg(accent.opacity(0.08)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .tooltip(|window, cx| {
+                                        build_tooltip(
+                                            "Click to yank this example into Prompt",
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.overlays.help_modal = None;
+                                            this.clear_shortcut_recording_state();
+                                            let cur_prompt = this
+                                                .prompt
+                                                .input
+                                                .read(cx)
+                                                .value()
+                                                .trim()
+                                                .to_string();
+                                            if cur_prompt.is_empty() || cur_prompt.starts_with('/') {
+                                                this.set_prompt_text_at_end(
+                                                    snip.to_string(),
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                );
+                                                this.on_prompt_changed(cx);
+                                                this.status_text = SharedString::from(format!(
+                                                    "Yanked `{}` example into Prompt",
+                                                    spec.cmd
+                                                ));
+                                            } else {
+                                                this.pull_text_into_prompt(
+                                                    snip.to_string(),
+                                                    format!(
+                                                        "Yanked `{}` example into Prompt",
+                                                        spec.cmd
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                            cx.notify();
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_start()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(code_lines)
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(accent)
+                                                    .child("↑ Yank"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(muted_fg)
+                                            .child(ex.note),
+                                    ),
+                            );
+                        }
+                        card = card.child(ex_col);
+                    }
+                    card
+                };
+
+                let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap_2();
+                let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap_2();
+                for (i, spec) in visible_cmds.iter().enumerate() {
+                    let card = render_cmd_card(spec, cx);
+                    if i % 2 == 0 {
+                        left_col = left_col.child(card);
+                    } else {
+                        right_col = right_col.child(card);
+                    }
+                }
+
+                let mut wrap = div()
+                    .id("help-commands-scroll")
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(cat_bar);
+
+                if !visible_cmds.is_empty() {
+                    wrap = wrap.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_2()
+                            .child(left_col)
+                            .when(visible_cmds.len() > 1, |el| el.child(right_col)),
+                    );
+                }
+
+                if !matched_aliases.is_empty() {
+                    let mut alias_box = div()
+                        .w_full()
+                        .p_2()
+                        .gap_1()
+                        .flex()
+                        .flex_col()
+                        .rounded_md()
+                        .bg(panel)
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(accent)
+                                .child("Matching Shortcut Aliases"),
+                        );
+                    for a in matched_aliases {
+                        alias_box = alias_box.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_family(mono_font.clone())
+                                        .font_semibold()
+                                        .text_base()
+                                        .text_color(accent)
+                                        .child(a.cmd),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(muted_fg)
+                                        .child(a.description),
+                                ),
+                        );
+                    }
+                    wrap = wrap.child(alias_box);
+                }
+
+                wrap.into_any_element()
+            }
+        } else if kind == HelpModalKind::WhatsNew {
             if filtered_changelog_releases.is_empty() {
                 div()
                     .id("jinrai-help-empty")
@@ -5556,8 +6791,7 @@ impl JinraiApp {
                             .text_color(accent)
                             .hover(|s| s.bg(accent.opacity(0.14)).border_color(accent))
                             .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                    .build(window, cx)
+                                build_tooltip(tip.as_ref(), window, cx)
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -6509,7 +7743,7 @@ impl JinraiApp {
                                                             "Reset All ({total_custom_count})"
                                                         ))
                                                         .tooltip(
-                                                            "Reset all custom keyboard shortcuts across every tab back to defaults",
+                                                            "Reset all custom shortcuts across every tab",
                                                         )
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.reset_all_custom_keybindings(cx);
@@ -6539,6 +7773,7 @@ impl JinraiApp {
                                             HelpModalKind::Shortcuts,
                                             HelpModalKind::Vim,
                                             HelpModalKind::Lexicon,
+                                            HelpModalKind::Commands,
                                             HelpModalKind::Guides,
                                             HelpModalKind::WhatsNew,
                                         ]
@@ -6810,7 +8045,10 @@ impl JinraiApp {
                 format!("Delete Provider \"{name}\"?"),
                 "Permanently deletes this provider profile and removes any saved API key or sign-in tokens from this device. This cannot be undone.",
             ),
-            ProvidersModalTab::ComfyUi | ProvidersModalTab::Semantic => (
+            ProvidersModalTab::ComfyUi
+            | ProvidersModalTab::ComfyEdit
+            | ProvidersModalTab::ComfyUpscale
+            | ProvidersModalTab::Semantic => (
                 format!("Delete ComfyUI Server \"{name}\"?"),
                 "Permanently deletes this ComfyUI server profile and removes its saved auth token from this device. Saved workflows and rendered images are NOT deleted. This cannot be undone.",
             ),
@@ -7040,7 +8278,7 @@ impl JinraiApp {
                                         let btn = Button::new("ai-drawer-mode-session")
                                             .large().h(px(28.)).px_2()
                                             .label("Session")
-                                            .tooltip("Send prompt/command into main Session chat (Results) while keeping Table/Doc Editor open")
+                                            .tooltip("Send into main Session chat (Results)\nKeeps Table / Doc Editor open")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.ai_drawer.mode = AiDrawerMode::Session;
                                                 cx.notify();
@@ -7055,7 +8293,7 @@ impl JinraiApp {
                                         let btn = Button::new("ai-drawer-mode-scratchpad")
                                             .large().h(px(28.)).px_2()
                                             .label("Scratchpad")
-                                            .tooltip("Stream ephemeral sidecar reply inside this popup without adding to Session history")
+                                            .tooltip("Stream ephemeral reply in this popup\nNot added to Session history")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.ai_drawer.mode = AiDrawerMode::Scratchpad;
                                                 cx.notify();
@@ -7924,6 +9162,62 @@ impl JinraiApp {
                                     .items_center()
                                     .gap_1()
                                     .child({
+                                        let path_for_vision = path_for_ext.clone();
+                                        Button::new("lightbox-vision-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Eye))
+                                            .tooltip("Ask Vision (Attach to Prompt)")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.overlays.image_lightbox = None;
+                                                this.attach_vision_images(
+                                                    &[path_for_vision.clone()],
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            }))
+                                    })
+                                    .child({
+                                        let path_for_edit = path_for_ext.clone();
+                                        let edit_tip = self
+                                            .active_comfy_edit_workflow_stem()
+                                            .map(|w| format!("Edit Image with ComfyUI ({w})"))
+                                            .unwrap_or_else(|| "Edit Image with ComfyUI".to_string());
+                                        Button::new("lightbox-edit-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Pencil))
+                                            .tooltip(edit_tip)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.start_edit_image_from_path(
+                                                    path_for_edit.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                    })
+                                    .child({
+                                        let path_for_up = path_for_ext.clone();
+                                        let up_tip = self
+                                            .active_comfy_upscale_workflow_stem()
+                                            .map(|w| format!("Upscale Image ({w})"))
+                                            .unwrap_or_else(|| "Upscale Image with ComfyUI".to_string());
+                                        Button::new("lightbox-upscale-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Scaling))
+                                            .tooltip(up_tip)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.overlays.image_lightbox = None;
+                                                this.upscale_image_in_comfy(
+                                                    path_for_up.clone(),
+                                                    None,
+                                                    None,
+                                                    cx,
+                                                );
+                                            }))
+                                    })
+                                    .child({
                                         let btn = Button::new("lightbox-fullscreen-btn")
                                             .outline()
                                             .xsmall()
@@ -8283,6 +9577,41 @@ impl JinraiApp {
                     }),
                 ),
             );
+            let path_set_active_img = menu.path.clone();
+            let is_active_img = self.comfy.active_image.as_ref() == Some(&menu.path);
+            card = card.child(
+                make_row(
+                    "img-ctx-set-active-image",
+                    Icon::new(IconName::Image).small().text_color(if is_active_img {
+                        cx.theme().primary
+                    } else {
+                        muted_fg
+                    }),
+                    if is_active_img {
+                        "Active Image ●".to_string()
+                    } else {
+                        "Set as Active Image".to_string()
+                    },
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.overlays.image_lightbox = None;
+                        this.set_active_comfy_image(Some(path_set_active_img.clone()), cx);
+                        let fname = path_set_active_img
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("image");
+                        this.status_text = SharedString::from(format!(
+                            "Set Active Image: {fname} — targeted by /edit-image & /upscale-image"
+                        ));
+                        this.focus_after_overlay(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
         }
         if has_prompt {
             let is_currently_active = self
@@ -8366,6 +9695,144 @@ impl JinraiApp {
                     }),
                 ),
             );
+        }
+        if !in_trash {
+            let path_vision_img = menu.path.clone();
+            let path_vision_desc = menu.path.clone();
+            let path_vision_crit = menu.path.clone();
+            let path_vision_rev = menu.path.clone();
+            card = card
+                .child(
+                    make_row(
+                        "img-ctx-ask-vision",
+                        Icon::new(IconName::Eye).small().text_color(theme.primary),
+                        "Ask Vision (Attach to Prompt)".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.attach_vision_images(&[path_vision_img.clone()], Some(window), cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-vision-describe",
+                        Icon::new(IconName::FileText).small().text_color(theme.primary),
+                        "Vision: Describe (/describe)".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.run_vision_action_on_image(
+                                path_vision_desc.clone(),
+                                VisionActionKind::Describe,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-vision-critique",
+                        Icon::new(IconName::ShieldCheck).small().text_color(theme.primary),
+                        "Vision: Critique (/critique)".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.run_vision_action_on_image(
+                                path_vision_crit.clone(),
+                                VisionActionKind::Critique,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-vision-reverse",
+                        Icon::new(IconName::Wand).small().text_color(theme.primary),
+                        "Vision: Reverse-Prompt (/reverse-prompt)".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.run_vision_action_on_image(
+                                path_vision_rev.clone(),
+                                VisionActionKind::ReversePrompt,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+
+            let path_edit_img = menu.path.clone();
+            let active_edit_wf = self.active_comfy_edit_workflow_stem();
+            let edit_lbl = match active_edit_wf {
+                Some(ref w) => format!("Edit Image ({w})"),
+                None => "Edit Image…".to_string(),
+            };
+            card = card.child(
+                make_row(
+                    "img-ctx-edit-image",
+                    Icon::new(IconName::Pencil).small().text_color(theme.primary),
+                    edit_lbl,
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.start_edit_image_from_path(path_edit_img.clone(), window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+            let active_up_wf = self.active_comfy_upscale_workflow_stem();
+            let path_up_default = menu.path.clone();
+            let up_verb = if self.comfy.busy { "Queue Upscale" } else { "Upscale" };
+            let up_lbl = match active_up_wf {
+                Some(ref w) => format!("{up_verb} ({w})"),
+                None => format!("{up_verb}…"),
+            };
+            card = card.child(
+                make_row(
+                    "img-ctx-upscale-default",
+                    Icon::new(IconName::Scaling).small().text_color(theme.primary),
+                    up_lbl,
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.overlays.image_lightbox = None;
+                        this.upscale_image_in_comfy(path_up_default.clone(), None, None, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+            card = card.child(make_sep());
         }
         if !in_trash {
             let show_compare_mgmt = self.deck.view == DeckViewMode::Compare
@@ -9606,10 +11073,10 @@ impl JinraiApp {
         };
         let reset_tip = match scope {
             NegativePromptScope::Workflow => {
-                "Revert this workflow's baseline back to the workflow JSON's built-in negative (✦)"
+                "Revert workflow baseline to JSON's built-in negative (✦)"
             }
             NegativePromptScope::Session => {
-                "Clear this session's override so it inherits the active workflow's baseline"
+                "Clear session override to inherit workflow baseline"
             }
         };
 
@@ -9635,7 +11102,7 @@ impl JinraiApp {
                 .h(px(28.))
                 .px_2()
                 .label("Session Override")
-                .tooltip("Per-session negative prompt override (takes priority over workflow baseline)")
+                .tooltip("Per-session negative prompt override\nOverrides workflow baseline")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.switch_negative_prompt_scope(NegativePromptScope::Session, window, cx);
                 }));

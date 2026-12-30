@@ -38,13 +38,20 @@ use gpui_kit::{
     px, rgb, size,
 };
 use gpui_kit::base::input::{TextDecoration, TextDecorationCollection};
-use gpui_kit::gpui::{StrikethroughStyle, UnderlineStyle};
+use gpui_kit::gpui::{ClipboardEntry, ExternalPaths, StrikethroughStyle, UnderlineStyle};
 use jinrai_core::{
     ActiveSignatureHelp, AutocorrectEdit, BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
-    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
+    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS,
+    COMFY_EDIT_RES_PRESETS, CellValue,
     ChangelogRelease, ChartDataset, ChartKind, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
-    ComfyClient, ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
-    ComfyServerInfo, ComfyWorkflowSummary, CommandRuntimeContext, CompletionItem, CreativeSpark,
+    ComfyClient, ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyPromptProfile,
+    ComfyProviderConfig, ComfyServerInfo, ComfyWorkflowSummary, CommandRuntimeContext,
+    CompletionItem, CreativeSpark, SLASH_COMMAND_ALIASES, SLASH_COMMANDS, WorkflowRole,
+    command_examples, extract_comfy_lint_segments, find_command_schema,
+    format_edit_res_label, import_images_into_session_gallery, is_comfy_lint_rule,
+    is_supported_image_ext, lint_comfy_prompt_card, lint_comfy_prompt_draft,
+    parse_comfy_multiline_command, parse_edit_res_token, resolve_comfy_workflow_for_role,
+    workflows_for_role,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
     DeckMetaDiffEntry, DeckScope, DelimitedConfig,
     DiagramPalette, DiffSummary, DiscoveredServer, DiscoveryTargetKind, DivergeCard, DivergePreset,
@@ -68,7 +75,8 @@ use jinrai_core::{
     ParsedPromptCard, PngComfyMeta, PredictiveContext, PreflightReport, ProjectScaffoldKind,
     ProjectTerm, PromptIntent,
     ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, ProviderCapabilities,
-    ProviderPreflightReport,
+    ProviderPreflightReport, VISION_HISTORY_IMAGE_TURNS, VISION_MAX_ATTACHMENTS_PER_TURN,
+    VISION_MAX_EDGE_PX, VisionActionKind,
     QuoteWritePolicy, RULE_ACRONYM_FIRST_USE, RULE_CLARITY_BLOAT, RULE_CONFUSABLE_WORD,
     RULE_MARKDOWN_STRUCTURE, RULE_PROJECT_TYPO, RULE_STYLE_CONSISTENCY, RULE_STYLE_GUIDE,
     RULE_WORD_ECHO,
@@ -98,7 +106,8 @@ use jinrai_core::{
     build_table_context_for_llm, build_validator_repair_prompt, build_word_doc_context_for_llm,
     build_workspace_system_prompt,
     build_app_guide_catalog, build_chart_dataset_from_sheet, build_guide_llm_system_prompt,
-    build_preflight_report, build_proofread_system_prompt, build_workspace_style_baseline,
+    build_preflight_report, build_proofread_system_prompt, build_vision_action_prompts,
+    build_workspace_style_baseline,
     chat_once_provider,
     check_safe_autocorrect, classify_prompt_intent, compute_column_stats_for_rows,
     compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip,
@@ -119,7 +128,8 @@ use jinrai_core::{
     ensure_cached_diagram_png, ensure_fresh_oauth_credential, ensure_moodboard,
     ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
     export_manuscript_markdown, export_workbook_to_path, export_workspace_document,
-    extract_best_snippet, extract_dataspace_addresses, extract_diverge_cards,
+    extract_best_snippet, extract_dataspace_addresses, extract_direct_render_fallback_prompt,
+    extract_diverge_cards,
     extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
     extract_local_file_paths, extract_markdown_prose_slice, extract_markdown_tables_as_csv, extract_mood_frames,
     extract_png_comfy_meta, extract_prompt_cards, extract_structured_prompt_cards,
@@ -159,8 +169,10 @@ use jinrai_core::{
     parse_style_guide_banned_words, parse_style_guide_rules, parse_style_guide_target_words,
     parse_table_snippet_target,
     path_to_file_uri,
-    probe_provider_model_thinking, probe_provider_models_batch, provider_browser_auth_kind,
-    provider_capabilities_with_probe, provider_console_key_url, provider_setup_guide,
+    probe_provider_model_capabilities, probe_provider_models_batch,
+    provider_browser_auth_kind,
+    provider_capabilities_with_probes, provider_console_key_url, provider_setup_guide,
+    prune_history_message_images,
     quantize_l2_normalized, rasterize_svg_to_png_bytes, read_style_guide,
     read_workspace_file,
     relative_luminance, rename_session_image_folder, render_chart_to_svg,
@@ -170,7 +182,7 @@ use jinrai_core::{
     resolve_workspace_path,
     resolve_workspace_pin, restore_file_from_backup, restore_trashed_deck_image, roll_spark,
     run_browser_oauth_pkce, sanitize_active_comfy_prompt, sanitize_draw_render_cards,
-    sanitize_lexicon_error_for_ui,
+    sanitize_lexicon_error_for_ui, sanitize_session_folder,
     scaffold_manuscript_workspace,
     scaffold_project_workspace, scan_deck_items, scan_workspace_file_stamps,
     search_manuscript_continuity, search_prompt_history, serialize_sheet_delimited,
@@ -745,6 +757,11 @@ impl Render for JinraiApp {
                     }
                 }),
             )
+            .capture_action(cx.listener(|this, _: &InputPaste, window, cx| {
+                if this.try_paste_clipboard_image_into_prompt(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if this.route_popover_nav(true, window, cx)
                     || this.has_non_picker_blocking_dropdown()
@@ -1256,7 +1273,10 @@ impl Render for JinraiApp {
                 if this.comfy.negative_popover_open.is_some() {
                     this.close_overlays(window, cx);
                 } else if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
-                    let scope = if this.layout.model_bar_mode == ModelBarMode::Comfy {
+                    let scope = if matches!(
+                        this.layout.model_bar_mode,
+                        ModelBarMode::Comfy | ModelBarMode::ComfyEdit
+                    ) {
                         NegativePromptScope::Workflow
                     } else {
                         NegativePromptScope::Session

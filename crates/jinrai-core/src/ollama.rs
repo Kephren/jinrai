@@ -14,6 +14,32 @@ pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    /// Optional local image file paths attached to this turn for multimodal Vision LLMs.
+    /// Encoded to base64 (with auto-downscaling) only at request-build time, never persisted as base64.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+}
+
+impl ChatMessage {
+    pub fn text(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+            images: Vec::new(),
+        }
+    }
+
+    pub fn with_images(
+        role: impl Into<String>,
+        content: impl Into<String>,
+        images: Vec<String>,
+    ) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+            images,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +55,36 @@ pub struct OllamaModelInfo {
     /// `capabilities`, OpenRouter `supported_parameters`, or llama-server `/props`), when known.
     #[serde(default)]
     pub supports_thinking: Option<bool>,
+    /// Authoritative vision/image-input support reported by server metadata (e.g. Ollama `/api/show`
+    /// `capabilities`/`projector_info`, OpenRouter `architecture.modality`, or llama-server `/props`).
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+}
+
+/// Parses Ollama `POST /api/show` JSON to determine whether a model supports vision input.
+/// Prefers the native `capabilities` array (`"vision"`), falling back to `projector_info` or
+/// `vision.*` / `clip.*` tensor metadata.
+pub fn parse_ollama_show_vision(val: &serde_json::Value) -> Option<bool> {
+    if let Some(caps) = val.get("capabilities").and_then(|c| c.as_array()) {
+        let has_vision = caps.iter().any(|item| {
+            item.as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("vision"))
+        });
+        return Some(has_vision);
+    }
+    if val.get("projector_info").is_some_and(|v| !v.is_null()) {
+        return Some(true);
+    }
+    if let Some(mi) = val.get("model_info").and_then(|m| m.as_object()) {
+        let has_vision_keys = mi.keys().any(|k| {
+            let low = k.to_ascii_lowercase();
+            low.contains("vision.") || low.starts_with("clip.")
+        });
+        if has_vision_keys {
+            return Some(true);
+        }
+    }
+    None
 }
 
 /// Parses Ollama `POST /api/show` JSON to determine whether a model supports thinking traces.
@@ -155,10 +211,53 @@ struct RawModelDetails {
     quantization_level: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OllamaWireMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+}
+
+/// Converts internal `ChatMessage`s (holding local image file paths) into Ollama `/api/chat`
+/// wire messages with auto-downscaled base64 image payloads.
+pub fn build_ollama_wire_messages(
+    messages: &[ChatMessage],
+    max_edge_px: u32,
+) -> Vec<OllamaWireMessage> {
+    messages
+        .iter()
+        .map(|m| {
+            let encoded: Vec<String> = m
+                .images
+                .iter()
+                .filter_map(|p| {
+                    crate::provider_adapters::encode_vision_image(
+                        std::path::Path::new(p),
+                        max_edge_px,
+                    )
+                    .ok()
+                    .map(|img| img.base64_data)
+                })
+                .collect();
+            let content = if m.content.trim().is_empty() && !encoded.is_empty() {
+                "Describe this image.".to_string()
+            } else {
+                m.content.clone()
+            };
+            OllamaWireMessage {
+                role: m.role.clone(),
+                content,
+                images: encoded,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: &'a [ChatMessage],
+    messages: &'a [OllamaWireMessage],
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     think: Option<bool>,
@@ -291,6 +390,7 @@ impl OllamaClient {
                         .and_then(|d| d.quantization_level.clone()),
                     is_cloud,
                     supports_thinking: None,
+                    supports_vision: None,
                 }
             })
             .collect();
@@ -340,11 +440,14 @@ impl OllamaClient {
     }
 
     /// Queries `POST /api/show` (metadata-only, zero VRAM load) to detect whether `model`
-    /// natively supports thinking traces.
-    pub async fn probe_model_thinking(&self, model: &str) -> Result<Option<bool>> {
+    /// natively supports thinking traces and/or vision input in a single round-trip.
+    pub async fn probe_model_capabilities(
+        &self,
+        model: &str,
+    ) -> Result<(Option<bool>, Option<bool>)> {
         let m = model.trim();
         if m.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
         let url = format!("{}/api/show", self.base_url);
         let resp = self
@@ -355,7 +458,16 @@ impl OllamaClient {
             .with_context(|| format!("failed to query {url} for '{m}'"))?
             .error_for_status()?;
         let val: serde_json::Value = resp.json().await.context("invalid /api/show JSON")?;
-        Ok(parse_ollama_show_thinking(&val))
+        Ok((
+            parse_ollama_show_thinking(&val),
+            parse_ollama_show_vision(&val),
+        ))
+    }
+
+    /// Queries `POST /api/show` (metadata-only, zero VRAM load) to detect whether `model`
+    /// natively supports thinking traces.
+    pub async fn probe_model_thinking(&self, model: &str) -> Result<Option<bool>> {
+        Ok(self.probe_model_capabilities(model).await?.0)
     }
 
     pub async fn chat_once(
@@ -367,11 +479,15 @@ impl OllamaClient {
     ) -> Result<String> {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
+        let wire_messages = build_ollama_wire_messages(
+            messages,
+            crate::provider_adapters::VISION_MAX_EDGE_PX,
+        );
         let mut resp = self
             .apply_timeout(self.http.post(&url), 180)
             .json(&ChatRequest {
                 model,
-                messages,
+                messages: &wire_messages,
                 stream: false,
                 think,
                 options: opt_ref,
@@ -387,7 +503,7 @@ impl OllamaClient {
                     .apply_timeout(self.http.post(&url), 180)
                     .json(&ChatRequest {
                         model,
-                        messages,
+                        messages: &wire_messages,
                         stream: false,
                         think: None,
                         options: opt_ref,
@@ -422,12 +538,16 @@ impl OllamaClient {
     ) -> Result<()> {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
+        let wire_messages = build_ollama_wire_messages(
+            messages,
+            crate::provider_adapters::VISION_MAX_EDGE_PX,
+        );
         let mut resp = self
             .http
             .post(&url)
             .json(&ChatRequest {
                 model,
-                messages,
+                messages: &wire_messages,
                 stream: true,
                 think,
                 options: opt_ref,
@@ -445,7 +565,7 @@ impl OllamaClient {
                     .post(&url)
                     .json(&ChatRequest {
                         model,
-                        messages,
+                        messages: &wire_messages,
                         stream: true,
                         think: None,
                         options: opt_ref,
@@ -575,18 +695,18 @@ pub fn build_compaction_messages(older_turns: &[crate::TurnRecord]) -> Vec<ChatM
     }
 
     vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: "You compact earlier conversation history into a concise, high-signal markdown bullet summary. Preserve: user goals, key decisions, constraints, file paths, parameter choices, and unresolved questions. Omit pleasantries and repetition.".to_string(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: format!(
+        ChatMessage::text(
+            "system",
+            "You compact earlier conversation history into a concise, high-signal markdown bullet summary. Preserve: user goals, key decisions, constraints, file paths, parameter choices, and unresolved questions. Omit pleasantries and repetition.",
+        ),
+        ChatMessage::text(
+            "user",
+            format!(
                 "Summarize these {} earlier messages so the conversation can continue seamlessly:\n\n{}",
                 older_turns.len(),
                 transcript
             ),
-        },
+        ),
     ]
 }
 
@@ -642,6 +762,7 @@ mod tests {
             thinking: String::new(),
             model: String::new(),
             kind: crate::TurnKind::Chat,
+            images: Vec::new(),
             created_at: String::new(),
         }]);
         assert_eq!(msgs.len(), 2);

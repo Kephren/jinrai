@@ -1034,18 +1034,28 @@ impl JinraiApp {
         } else {
             (Vec::new(), Vec::new())
         };
-        let comfy_workflows: Vec<String> = self
-            .comfy
-            .workflows
-            .iter()
-            .map(|w| w.stem.clone())
+        let comfy_workflows: Vec<String> = workflows_for_role(&self.comfy.workflows, WorkflowRole::Create)
+            .into_iter()
+            .map(|w| w.stem)
             .collect();
+        let comfy_edit_workflows: Vec<String> =
+            workflows_for_role(&self.comfy.workflows, WorkflowRole::Edit)
+                .into_iter()
+                .map(|w| w.stem)
+                .collect();
+        let comfy_upscale_workflows: Vec<String> =
+            workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale)
+                .into_iter()
+                .map(|w| w.stem)
+                .collect();
         let ctx = CommandRuntimeContext {
             workspace_files: &workspace_files,
             dataspace_addresses: &dataspace_addresses,
             table_columns: &table_columns,
             table_sheets: &table_sheets,
             comfy_workflows: &comfy_workflows,
+            comfy_edit_workflows: &comfy_edit_workflows,
+            comfy_upscale_workflows: &comfy_upscale_workflows,
         };
         f(&ctx)
     }
@@ -1494,9 +1504,9 @@ impl JinraiApp {
             }
         }
 
-        // If cursor is on a grammar issue, prioritize its fixes + Mute rule action.
+        // If cursor is on a grammar or Comfy lint issue, prioritize its fixes + Mute rule action.
         let mut mute_grammar_rule: Option<String> = None;
-        if self.prompt.grammar_enabled {
+        if self.prompt.grammar_enabled || !self.prompt.grammar_issues.is_empty() {
             let grammar_items = self.grammar_completions_for_cursor(&prompt, cursor);
             if !grammar_items.is_empty() {
                 if let Some(issue) = self.grammar_issue_at_offset(cursor) {
@@ -1834,7 +1844,7 @@ impl JinraiApp {
             self.persist_config();
         }
         let _ = self.store.record_rule_dismissal(trimmed);
-        if self.prompt.grammar_enabled {
+        if self.prompt.grammar_enabled || !self.prompt.grammar_issues.is_empty() {
             self.run_grammar_check_now(false, cx);
         }
         self.status_text = SharedString::from(format!(
@@ -1846,10 +1856,10 @@ impl JinraiApp {
     pub(crate) fn reset_ignored_grammar_rules(&mut self, cx: &mut Context<Self>) {
         self.prompt.grammar_ignored_rules.clear();
         self.persist_config();
-        if self.prompt.grammar_enabled {
+        if self.prompt.grammar_enabled || self.comfy.diffusion_enabled {
             self.run_grammar_check_now(false, cx);
         }
-        self.status_text = SharedString::from("Restored all muted grammar rules");
+        self.status_text = SharedString::from("Restored all muted grammar & Comfy lint rules");
         cx.notify();
     }
 
@@ -1889,7 +1899,7 @@ impl JinraiApp {
             (ed.value().to_string(), ed.cursor())
         };
         let trimmed = text.trim_start();
-        let skip_all = trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':');
+        let skip_spell = trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':');
         let typing_in_insert = !self.prompt.vim_enabled || self.prompt.vim.mode == VimMode::Insert;
         let actively_typing_word = typing_in_insert
             && cursor > 0
@@ -1902,27 +1912,31 @@ impl JinraiApp {
 
         let mut spell_ranges: Vec<std::ops::Range<usize>> = Vec::new();
         let mut grammar_ranges: Vec<(std::ops::Range<usize>, GrammarSeverity)> = Vec::new();
-        if !skip_all {
-            if self.prompt.spell_enabled
-                && let Ok(checker) = self.prompt.spell_checker.lock()
-            {
-                let file_ctx = self.workspace.editing_file.as_deref();
-                for range in checker.check_text_for_file(&text, file_ctx) {
-                    if range.start < range.end && range.end <= text.len() {
-                        if actively_typing_word && cursor >= range.start && cursor <= range.end {
-                            continue;
-                        }
-                        spell_ranges.push(range);
+        if !skip_spell
+            && self.prompt.spell_enabled
+            && let Ok(checker) = self.prompt.spell_checker.lock()
+        {
+            let file_ctx = self.workspace.editing_file.as_deref();
+            for range in checker.check_text_for_file(&text, file_ctx) {
+                if range.start < range.end && range.end <= text.len() {
+                    if actively_typing_word && cursor >= range.start && cursor <= range.end {
+                        continue;
                     }
+                    spell_ranges.push(range);
                 }
             }
-            if self.prompt.grammar_enabled {
-                for issue in &self.prompt.grammar_issues {
-                    if issue.byte_range.start < issue.byte_range.end
-                        && issue.byte_range.end <= text.len()
-                    {
-                        grammar_ranges.push((issue.byte_range.clone(), issue.severity));
-                    }
+        }
+        if !trimmed.is_empty()
+            && (self.prompt.grammar_enabled || !self.prompt.grammar_issues.is_empty())
+        {
+            for issue in &self.prompt.grammar_issues {
+                if !self.prompt.grammar_enabled && !is_comfy_lint_rule(&issue.rule_name) {
+                    continue;
+                }
+                if issue.byte_range.start < issue.byte_range.end
+                    && issue.byte_range.end <= text.len()
+                {
+                    grammar_ranges.push((issue.byte_range.clone(), issue.severity));
                 }
             }
         }
@@ -2210,9 +2224,54 @@ impl JinraiApp {
         }
     }
 
+    /// Detects the active ComfyUI prompt-lint profile (`Qwen`, `Moss`, or `Generic`) and whether
+    /// the active workflow exposes a negative-prompt node.
+    pub(crate) fn active_comfy_lint_profile(&self) -> (ComfyPromptProfile, bool) {
+        let active_stem = self.comfy.active_workflow.as_deref().or_else(|| {
+            self.comfy
+                .workflows
+                .first()
+                .map(|w| w.stem.as_str())
+        });
+        let profile = ComfyPromptProfile::from_workflow_name(active_stem);
+        let has_neg = active_stem
+            .and_then(|stem| self.comfy.workflows.iter().find(|w| w.stem == stem))
+            .is_some_and(|wf| wf.info.negative_id.is_some());
+        (profile, has_neg)
+    }
+
+    pub(crate) fn comfy_lint_active_for_text(&self, text: &str) -> bool {
+        !extract_comfy_lint_segments(text, self.comfy.diffusion_enabled).is_empty()
+    }
+
+    fn merge_comfy_lint_issues(&self, text: &str, issues: &mut Vec<GrammarIssue>) {
+        let (profile, has_neg) = self.active_comfy_lint_profile();
+        let comfy_issues = lint_comfy_prompt_draft(
+            text,
+            self.comfy.diffusion_enabled,
+            profile,
+            has_neg,
+            &self.prompt.grammar_ignored_rules,
+        );
+        if comfy_issues.is_empty() {
+            return;
+        }
+        // Let Comfy-specific rules supersede overlapping generic prose diagnostics on the same span
+        issues.retain(|existing| {
+            !comfy_issues.iter().any(|c| {
+                c.byte_range.start < existing.byte_range.end
+                    && c.byte_range.end > existing.byte_range.start
+            })
+        });
+        issues.extend(comfy_issues);
+        issues.sort_by_key(|i| (i.byte_range.start, i.byte_range.end));
+    }
+
     /// Quiet, debounced background trigger so typing stays completely calm (never chirps mid-word).
     pub(crate) fn schedule_grammar_check(&mut self, cx: &mut Context<Self>) {
-        if !self.prompt.grammar_enabled {
+        let text = self.prompt.input.read(cx).value().to_string();
+        let comfy_active = self.comfy_lint_active_for_text(&text);
+        if !self.prompt.grammar_enabled && !comfy_active {
             if !self.prompt.grammar_issues.is_empty() {
                 self.clear_grammar_diagnostics(cx);
             }
@@ -2229,7 +2288,10 @@ impl JinraiApp {
                 .timer(Duration::from_millis(450))
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if app.prompt.grammar_enabled && app.prompt.grammar_debounce_seq == seq {
+                let cur_text = app.prompt.input.read(cx).value().to_string();
+                if (app.prompt.grammar_enabled || app.comfy_lint_active_for_text(&cur_text))
+                    && app.prompt.grammar_debounce_seq == seq
+                {
                     app.run_grammar_check_now(false, cx);
                 }
             });
@@ -2295,7 +2357,7 @@ impl JinraiApp {
                 (c.personal_words(), ranges, c.spell_hints(text, 32), pt_map)
             })
             .unwrap_or_default();
-        if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
+        let mut issues = if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
             checker.set_dialect(self.prompt.grammar_dialect);
             checker.sync_personal_words(personal);
             checker.check_text_with_editorial_full(
@@ -2314,58 +2376,70 @@ impl JinraiApp {
             )
         } else {
             Vec::new()
+        };
+        if file_path.is_none() {
+            self.merge_comfy_lint_issues(text, &mut issues);
         }
+        issues
     }
 
     pub(crate) fn run_grammar_check_now(&mut self, quiet_cursor: bool, cx: &mut Context<Self>) {
-        if !self.prompt.grammar_enabled {
-            self.clear_grammar_diagnostics(cx);
-            return;
-        }
         let (text, cursor) = {
             let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        let file_ctx = self.workspace.editing_file.as_deref();
-        let (personal, spell_ranges, spell_hints, project_typo_map) = self
-            .prompt
-            .spell_checker
-            .lock()
-            .map(|c| {
-                let ranges = c.check_text_for_file(&text, file_ctx);
-                let mut pt_map: HashMap<String, ProjectTerm> = HashMap::new();
-                for r in &ranges {
-                    if let Some(w) = text.get(r.clone())
-                        && !pt_map.contains_key(w)
-                        && let Some(pt) = c.find_project_typo_match(w)
-                    {
-                        pt_map.insert(w.to_string(), pt);
+        let comfy_active = self.comfy_lint_active_for_text(&text);
+        if !self.prompt.grammar_enabled && !comfy_active {
+            self.clear_grammar_diagnostics(cx);
+            return;
+        }
+        let mut issues = if self.prompt.grammar_enabled {
+            let file_ctx = self.workspace.editing_file.as_deref();
+            let (personal, spell_ranges, spell_hints, project_typo_map) = self
+                .prompt
+                .spell_checker
+                .lock()
+                .map(|c| {
+                    let ranges = c.check_text_for_file(&text, file_ctx);
+                    let mut pt_map: HashMap<String, ProjectTerm> = HashMap::new();
+                    for r in &ranges {
+                        if let Some(w) = text.get(r.clone())
+                            && !pt_map.contains_key(w)
+                            && let Some(pt) = c.find_project_typo_match(w)
+                        {
+                            pt_map.insert(w.to_string(), pt);
+                        }
                     }
-                }
-                (c.personal_words(), ranges, c.spell_hints(&text, 32), pt_map)
-            })
-            .unwrap_or_default();
-        let active_cur = if quiet_cursor { Some(cursor) } else { None };
-        let issues = if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
-            checker.set_dialect(self.prompt.grammar_dialect);
-            checker.sync_personal_words(personal);
-            checker.check_text_with_editorial_full(
-                &text,
-                self.prompt.grammar_mode,
-                &self.prompt.grammar_ignored_rules,
-                true,
-                active_cur,
-                &spell_hints,
-                self.prompt.workspace_style_baseline.as_ref(),
-                self.prompt.style_guide_rules.as_ref(),
-                file_ctx,
-                &spell_ranges,
-                |w| self.lookup_lexicon_echo_synonyms(w),
-                |w| project_typo_map.get(w).cloned(),
-            )
+                    (c.personal_words(), ranges, c.spell_hints(&text, 32), pt_map)
+                })
+                .unwrap_or_default();
+            let active_cur = if quiet_cursor { Some(cursor) } else { None };
+            if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
+                checker.set_dialect(self.prompt.grammar_dialect);
+                checker.sync_personal_words(personal);
+                checker.check_text_with_editorial_full(
+                    &text,
+                    self.prompt.grammar_mode,
+                    &self.prompt.grammar_ignored_rules,
+                    true,
+                    active_cur,
+                    &spell_hints,
+                    self.prompt.workspace_style_baseline.as_ref(),
+                    self.prompt.style_guide_rules.as_ref(),
+                    file_ctx,
+                    &spell_ranges,
+                    |w| self.lookup_lexicon_echo_synonyms(w),
+                    |w| project_typo_map.get(w).cloned(),
+                )
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         };
+        if comfy_active {
+            self.merge_comfy_lint_issues(&text, &mut issues);
+        }
 
         self.prompt.grammar_issues = issues.clone();
         // Preserve any open hover card across background debounce refreshes so reading/clicking
@@ -2439,7 +2513,9 @@ impl JinraiApp {
         pos: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let suppress = (!self.prompt.grammar_enabled && !self.prompt.spell_enabled)
+        let suppress = (!self.prompt.grammar_enabled
+            && !self.prompt.spell_enabled
+            && self.prompt.grammar_issues.is_empty())
             || self.has_blocking_modal_overlay()
             || self.overlays.active_picker.is_some()
             || self.doc.active_table_editor.is_some()
@@ -2507,7 +2583,7 @@ impl JinraiApp {
             let (offset, _) = ed.index_for_mouse_position(pos);
             let tol = px(5.);
 
-            let grammar_hit = if self.prompt.grammar_enabled {
+            let grammar_hit = if self.prompt.grammar_enabled || !self.prompt.grammar_issues.is_empty() {
                 self.prompt
                     .grammar_issues
                     .iter()
@@ -2814,8 +2890,11 @@ impl JinraiApp {
 
     pub(crate) fn collect_writing_issues(&self, text: &str) -> Vec<WritingIssue> {
         let mut out: Vec<WritingIssue> = Vec::new();
-        if self.prompt.grammar_enabled {
+        if self.prompt.grammar_enabled || !self.prompt.grammar_issues.is_empty() {
             for issue in &self.prompt.grammar_issues {
+                if !self.prompt.grammar_enabled && !is_comfy_lint_rule(&issue.rule_name) {
+                    continue;
+                }
                 let word = text
                     .get(issue.byte_range.clone())
                     .unwrap_or("")
@@ -2904,13 +2983,13 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompt.grammar_enabled {
-            self.run_grammar_check_now(false, cx);
-        }
         let (text, sel_range) = {
             let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.selected_range())
         };
+        if self.prompt.grammar_enabled || self.comfy_lint_active_for_text(&text) {
+            self.run_grammar_check_now(false, cx);
+        }
         let issues = self.collect_writing_issues(&text);
         if issues.is_empty() {
             self.prompt.triage_open = false;
@@ -4048,6 +4127,51 @@ impl JinraiApp {
             PickerKind::ComfyWorkflow => {
                 SharedString::from(self.comfy.active_workflow.clone().unwrap_or_default())
             }
+            PickerKind::ComfyEditWorkflow => SharedString::from(
+                self.comfy
+                    .active_edit_workflow
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            PickerKind::ComfyUpscaleWorkflow => SharedString::from(
+                self.comfy
+                    .active_upscale_workflow
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            PickerKind::ComfyEditRes => {
+                let wf = self.active_comfy_edit_workflow_summary();
+                let saved_res = wf
+                    .as_ref()
+                    .and_then(|w| self.config.comfyui.profile_for(&w.stem).edit_resolution);
+                if let Some(res) = saved_res {
+                    SharedString::from(format_edit_res_label(res))
+                } else if let Some(def) = wf.as_ref().and_then(|w| w.info.defaults.edit_resolution) {
+                    SharedString::from(format!("{} {AUTO_SYMBOL}", format_edit_res_label(def)))
+                } else {
+                    SharedString::from(AUTO_SYMBOL)
+                }
+            }
+            PickerKind::ComfyUpscaleScale => {
+                let wf = self.active_comfy_upscale_workflow_summary();
+                let fmt_scale = |v: f64| -> String {
+                    if (v - v.round()).abs() < 1e-4 {
+                        format!("{}×", v.round() as u32)
+                    } else {
+                        format!("{v:.1}×")
+                    }
+                };
+                let saved_sc = wf
+                    .as_ref()
+                    .and_then(|w| self.config.comfyui.profile_for(&w.stem).scale_factor);
+                if let Some(sc) = saved_sc {
+                    SharedString::from(fmt_scale(sc as f64))
+                } else if let Some(def) = wf.as_ref().and_then(|w| w.info.defaults.scale_factor) {
+                    SharedString::from(format!("{} {AUTO_SYMBOL}", fmt_scale(def)))
+                } else {
+                    SharedString::from(AUTO_SYMBOL)
+                }
+            }
             PickerKind::ComfyAspect => {
                 let full = self
                     .config
@@ -4073,7 +4197,7 @@ impl JinraiApp {
                 .map(|s| SharedString::from(s.to_string()))
                 .unwrap_or_else(|| {
                     comfy_default_str_label(
-                        self.active_comfy_workflow_summary()
+                        self.active_bar_workflow_summary()
                             .as_ref()
                             .and_then(|w| w.info.defaults.sampler_name.as_deref()),
                     )
@@ -4088,7 +4212,7 @@ impl JinraiApp {
                 .map(|s| SharedString::from(s.to_string()))
                 .unwrap_or_else(|| {
                     comfy_default_str_label(
-                        self.active_comfy_workflow_summary()
+                        self.active_bar_workflow_summary()
                             .as_ref()
                             .and_then(|w| w.info.defaults.scheduler.as_deref()),
                     )
@@ -4648,13 +4772,97 @@ impl JinraiApp {
                 (items, active_idx)
             }
             PickerKind::ComfyWorkflow => {
-                let items: Vec<SharedString> = self
-                    .comfy.workflows
+                let create_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Create);
+                let src = if create_wfs.is_empty() {
+                    &self.comfy.workflows
+                } else {
+                    &create_wfs
+                };
+                let items: Vec<SharedString> = src
                     .iter()
                     .map(|w| SharedString::from(w.stem.clone()))
                     .collect();
                 let cur = self.comfy.active_workflow.as_deref().unwrap_or("");
                 let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyEditWorkflow => {
+                let edit_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Edit);
+                let items: Vec<SharedString> = edit_wfs
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy.active_edit_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyUpscaleWorkflow => {
+                let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
+                let items: Vec<SharedString> = up_wfs
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy.active_upscale_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyEditRes => {
+                let wf = self.active_comfy_edit_workflow_summary();
+                let def_lbl = wf
+                    .as_ref()
+                    .and_then(|w| w.info.defaults.edit_resolution)
+                    .map(|r| SharedString::from(format!("{} {AUTO_SYMBOL}", format_edit_res_label(r))))
+                    .unwrap_or_else(|| SharedString::from(format!("Auto {AUTO_SYMBOL}")));
+                let mut items = vec![def_lbl];
+                items.extend(
+                    COMFY_EDIT_RES_PRESETS
+                        .iter()
+                        .map(|&(_, lbl)| SharedString::from(lbl)),
+                );
+                let saved_res = wf
+                    .as_ref()
+                    .and_then(|w| self.config.comfyui.profile_for(&w.stem).edit_resolution);
+                let idx = saved_res
+                    .and_then(|r| {
+                        let target = format_edit_res_label(r);
+                        items.iter().enumerate().skip(1).find(|(_, it)| it.as_ref() == target).map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyUpscaleScale => {
+                let wf = self.active_comfy_upscale_workflow_summary();
+                let def_lbl = wf
+                    .as_ref()
+                    .and_then(|w| w.info.defaults.scale_factor)
+                    .map(|v| {
+                        if (v - v.round()).abs() < 1e-4 {
+                            SharedString::from(format!("{}× {AUTO_SYMBOL}", v.round() as u32))
+                        } else {
+                            SharedString::from(format!("{v:.1}× {AUTO_SYMBOL}"))
+                        }
+                    })
+                    .unwrap_or_else(|| SharedString::from(format!("Auto {AUTO_SYMBOL}")));
+                let items = vec![
+                    def_lbl,
+                    SharedString::from("1.5×"),
+                    SharedString::from("2×"),
+                    SharedString::from("3×"),
+                    SharedString::from("4×"),
+                ];
+                let saved_sc = wf
+                    .as_ref()
+                    .and_then(|w| self.config.comfyui.profile_for(&w.stem).scale_factor);
+                let idx = saved_sc
+                    .and_then(|sc| {
+                        let target = if (sc - sc.round()).abs() < 1e-4 {
+                            format!("{}×", sc.round() as u32)
+                        } else {
+                            format!("{sc:.1}×")
+                        };
+                        items.iter().position(|it| it.as_ref() == target)
+                    })
+                    .unwrap_or(0);
                 (items, idx)
             }
             PickerKind::ComfyAspect => {
@@ -5845,6 +6053,46 @@ impl JinraiApp {
             }
             PickerKind::ComfyWorkflow => {
                 self.set_session_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyEditWorkflow => {
+                self.set_edit_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyUpscaleWorkflow => {
+                self.set_upscale_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyEditRes => {
+                let s = chosen.as_ref().trim();
+                let res_val = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    parse_edit_res_token(s)
+                };
+                self.config.comfyui.edit_resolution = res_val;
+                if let Some(stem) = self.active_comfy_edit_workflow_stem() {
+                    let mut prof = self.config.comfyui.profile_for(&stem);
+                    prof.edit_resolution = res_val;
+                    self.config.comfyui.set_profile_for(&stem, prof);
+                }
+                self.persist_config();
+            }
+            PickerKind::ComfyUpscaleScale => {
+                let s = chosen.as_ref().trim();
+                let sc_val = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    s.trim_end_matches('×')
+                        .trim_end_matches('x')
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                };
+                self.config.comfyui.scale_factor = sc_val;
+                if let Some(stem) = self.active_comfy_upscale_workflow_stem() {
+                    let mut prof = self.config.comfyui.profile_for(&stem);
+                    prof.scale_factor = sc_val;
+                    self.config.comfyui.set_profile_for(&stem, prof);
+                }
+                self.persist_config();
             }
             PickerKind::ComfyAspect => {
                 let s = chosen.as_ref().trim();
@@ -9213,6 +9461,15 @@ impl JinraiApp {
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                     return;
                 }
+                "/help" | "/commands" => {
+                    let filter = arg.trim();
+                    self.show_slash_commands_help(
+                        (!filter.is_empty()).then_some(filter),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 "/guide" => {
                     let q = arg
                         .strip_prefix("--fast")
@@ -9479,16 +9736,10 @@ impl JinraiApp {
                     effective_ctx,
                 ) {
                     if !pack.stable_prefix.is_empty() {
-                        msgs.push(ChatMessage {
-                            role: "system".to_string(),
-                            content: pack.stable_prefix,
-                        });
+                        msgs.push(ChatMessage::text("system", pack.stable_prefix));
                     }
                     if !pack.scene_context.is_empty() {
-                        msgs.push(ChatMessage {
-                            role: "system".to_string(),
-                            content: pack.scene_context,
-                        });
+                        msgs.push(ChatMessage::text("system", pack.scene_context));
                     }
                 }
             } else if let Some(ref rel) = active_rel {
@@ -9672,30 +9923,18 @@ impl JinraiApp {
             sys_parts.push(ref_ctx);
         }
 
-        msgs.push(ChatMessage {
-            role: "system".to_string(),
-            content: sys_parts.join("\n\n"),
-        });
+        msgs.push(ChatMessage::text("system", sys_parts.join("\n\n")));
         // Preserve multi-turn context in Zen Mode's docked Companion conversation!
         if self.layout.zen_mode {
             for (prev_q, prev_a) in self.ai_drawer.history.iter().rev().take(6).rev() {
-                msgs.push(ChatMessage {
-                    role: "user".to_string(),
-                    content: prev_q.clone(),
-                });
-                msgs.push(ChatMessage {
-                    role: "assistant".to_string(),
-                    content: prev_a.clone(),
-                });
+                msgs.push(ChatMessage::text("user", prev_q.clone()));
+                msgs.push(ChatMessage::text("assistant", prev_a.clone()));
             }
             self.ai_drawer.pending_prompt = Some(raw.clone());
         } else {
             self.ai_drawer.pending_prompt = None;
         }
-        msgs.push(ChatMessage {
-            role: "user".to_string(),
-            content: user_instruction,
-        });
+        msgs.push(ChatMessage::text("user", user_instruction));
 
         let prov = self.active_llm_provider();
         let api_key = self.active_llm_api_key(&prov);

@@ -25,10 +25,18 @@ pub enum ParamKind {
     TableSheet,
     /// Installed ComfyUI workflow stem (resolved live).
     ComfyWorkflow,
+    /// Installed ComfyUI Image Edit workflow stem (resolved live).
+    ComfyEditWorkflow,
+    /// Installed ComfyUI Image Upscale workflow stem (resolved live).
+    ComfyUpscaleWorkflow,
     /// ComfyUI aspect ratio (`16:9`, `1:1`, etc.).
     ComfyAspect,
     /// ComfyUI megapixel target (`1mp`, `2mp`, `3mp`).
     ComfyMp,
+    /// ComfyUI Image Edit resolution (`native`, `0.5mp`, `1mp`..`4mp`).
+    ComfyEditRes,
+    /// ComfyUI Image Upscale factor (`1.5x`, `2x`, `3x`, `4x`).
+    ComfyUpscaleScale,
     /// ComfyUI batch multiplier (`x1`..`x4`).
     ComfyBatch,
     /// Free-form text, query, or expression.
@@ -59,14 +67,25 @@ pub struct CommandSchema {
 }
 
 impl CommandSchema {
-    /// Formats a canonical usage signature (e.g. `"/export <format> [preset] [out]"`).
+    /// True for Comfy prompt commands whose Line 1 holds optional typed settings only and
+    /// whose prompt/instruction body strictly begins on Line 2+ (`\n`).
+    pub fn body_on_newline(&self) -> bool {
+        matches!(self.cmd, "/comfy" | "/edit-image" | "/draw" | "/draft")
+    }
+
+    /// Formats a canonical usage signature (e.g. `"/export <format> [preset] [out]"` or
+    /// `"/edit-image [workflow] [mp] [batch] ↵ <instruction>"`).
     pub fn format_signature(&self) -> String {
         if self.params.is_empty() {
             return self.cmd.to_string();
         }
+        let body_nl = self.body_on_newline();
         let mut out = String::from(self.cmd);
         for p in self.params {
             out.push(' ');
+            if body_nl && matches!(p.kind, ParamKind::FreeText) {
+                out.push_str("↵ ");
+            }
             if p.required {
                 out.push('<');
                 out.push_str(p.name);
@@ -83,6 +102,8 @@ impl CommandSchema {
 
 const COMFY_ASPECT_CHOICES: &[&str] = &["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"];
 const COMFY_MP_CHOICES: &[&str] = &["1mp", "1.5mp", "2mp", "3mp"];
+const COMFY_EDIT_RES_CHOICES: &[&str] = &["native", "0.5mp", "1mp", "1.5mp", "2mp", "3mp", "4mp"];
+const COMFY_UPSCALE_SCALE_CHOICES: &[&str] = &["1.5x", "2x", "3x", "4x"];
 const COMFY_BATCH_CHOICES: &[&str] = &["x1", "x2", "x3", "x4"];
 
 /// Single source of truth for every command in `SLASH_COMMANDS` (verified 1:1 by unit test).
@@ -100,19 +121,89 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     },
     CommandSchema {
         cmd: "/comfy",
-        params: &[ParamSpec { name: "prompt", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Exact literal image prompt sent directly to ComfyUI" }],
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow (leave blank for configured default)" },
+            ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio (16:9, 1:1, 4:3…)" },
+            ParamSpec { name: "mp", kind: ParamKind::ComfyMp, required: false, unordered_token: true, hint: "Optional resolution (1mp, 1.5mp, 2mp, 3mp)" },
+            ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
+            ParamSpec { name: "prompt", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Exact literal image prompt on Line 2+ sent directly to ComfyUI" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/edit-image",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyEditWorkflow, required: false, unordered_token: true, hint: "Optional Edit workflow (e.g. qwen-edit-quality, qwen-edit-turbo)" },
+            ParamSpec { name: "mp", kind: ParamKind::ComfyEditRes, required: false, unordered_token: true, hint: "Optional resolution (native, 1mp, 2mp, 3mp, 4mp)" },
+            ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
+            ParamSpec { name: "instruction", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the visual edit on Line 2+ for the Active Image" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/upscale-image",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyUpscaleWorkflow, required: false, unordered_token: true, hint: "Optional Upscale workflow (e.g. seedvr2-upscale, hybrid-upscale)" },
+            ParamSpec { name: "scale", kind: ParamKind::ComfyUpscaleScale, required: false, unordered_token: true, hint: "Optional scale factor (1.5x, 2x, 3x, 4x)" },
+        ],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
         cmd: "/draw",
-        params: &[ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the image to craft and render once" }],
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow (leave blank for configured default)" },
+            ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio (16:9, 1:1, 4:3…)" },
+            ParamSpec { name: "mp", kind: ParamKind::ComfyMp, required: false, unordered_token: true, hint: "Optional resolution (1mp, 1.5mp, 2mp, 3mp)" },
+            ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
+            ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the image on Line 2+ to craft and render once" },
+        ],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
         cmd: "/draft",
-        params: &[ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe or refine an image prompt (does not render)" }],
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow context" },
+            ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio hint" },
+            ParamSpec { name: "mp", kind: ParamKind::ComfyMp, required: false, unordered_token: true, hint: "Optional resolution hint" },
+            ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe or refine an image prompt on Line 2+ (does not render)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/describe",
+        params: &[
+            ParamSpec { name: "focus", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Optional focus (e.g. lighting, typography, OCR text, materials)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/critique",
+        params: &[
+            ParamSpec { name: "focus", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Optional focus (e.g. anatomy, lighting, composition, UI hierarchy)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/reverse-prompt",
+        params: &[
+            ParamSpec { name: "target", kind: ParamKind::Enum(&["qwen", "moss", "flux", "sdxl", "general"]), required: false, unordered_token: true, hint: "Optional target generator style: qwen | moss | flux | sdxl | general" },
+            ParamSpec { name: "notes", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Optional twist or elements to emphasize/change" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/compare",
+        params: &[
+            ParamSpec { name: "focus", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Optional focus (e.g. lighting, detail, composition, which render wins)" },
+        ],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
@@ -349,6 +440,8 @@ pub struct CommandRuntimeContext<'a> {
     pub table_columns: &'a [String],
     pub table_sheets: &'a [String],
     pub comfy_workflows: &'a [String],
+    pub comfy_edit_workflows: &'a [String],
+    pub comfy_upscale_workflows: &'a [String],
 }
 
 /// Live signature help + active-slot completions for the Prompt editor.
@@ -372,11 +465,25 @@ fn token_matches_param_kind(tok: &str, kind: ParamKind, rt: &CommandRuntimeConte
         ParamKind::ComfyAspect => COMFY_ASPECT_CHOICES.iter().any(|v| *v == low)
             || (low.contains(':') && low.split(':').all(|p| p.parse::<u32>().is_ok())),
         ParamKind::ComfyMp => low.ends_with("mp") && low[..low.len() - 2].parse::<f32>().is_ok(),
+        ParamKind::ComfyEditRes => crate::comfy::parse_edit_res_token(&low).is_some(),
+        ParamKind::ComfyUpscaleScale => {
+            let trimmed = low.trim_end_matches('×').trim_end_matches('x');
+            (low.ends_with('x') || low.ends_with('×'))
+                && trimmed.parse::<f64>().is_ok_and(|v| (1.0..=8.0).contains(&v))
+        }
         ParamKind::ComfyBatch => {
             low.starts_with('x') && low[1..].parse::<u8>().is_ok_and(|n| (1..=8).contains(&n))
         }
         ParamKind::ComfyWorkflow => rt
             .comfy_workflows
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(&low)),
+        ParamKind::ComfyEditWorkflow => rt
+            .comfy_edit_workflows
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(&low)),
+        ParamKind::ComfyUpscaleWorkflow => rt
+            .comfy_upscale_workflows
             .iter()
             .any(|w| w.eq_ignore_ascii_case(&low)),
         ParamKind::WorkspaceFile => rt
@@ -411,8 +518,15 @@ fn candidates_for_param(kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> Vec<
         ParamKind::Enum(vals) => vals.iter().map(|v| (*v).to_string()).collect(),
         ParamKind::ComfyAspect => COMFY_ASPECT_CHOICES.iter().map(|v| (*v).to_string()).collect(),
         ParamKind::ComfyMp => COMFY_MP_CHOICES.iter().map(|v| (*v).to_string()).collect(),
+        ParamKind::ComfyEditRes => COMFY_EDIT_RES_CHOICES.iter().map(|v| (*v).to_string()).collect(),
+        ParamKind::ComfyUpscaleScale => COMFY_UPSCALE_SCALE_CHOICES
+            .iter()
+            .map(|v| (*v).to_string())
+            .collect(),
         ParamKind::ComfyBatch => COMFY_BATCH_CHOICES.iter().map(|v| (*v).to_string()).collect(),
         ParamKind::ComfyWorkflow => rt.comfy_workflows.to_vec(),
+        ParamKind::ComfyEditWorkflow => rt.comfy_edit_workflows.to_vec(),
+        ParamKind::ComfyUpscaleWorkflow => rt.comfy_upscale_workflows.to_vec(),
         ParamKind::WorkspaceFile => rt.workspace_files.to_vec(),
         ParamKind::DataspaceAddress => {
             let mut out: Vec<String> = Vec::new();
@@ -466,6 +580,166 @@ pub fn inspect_command_at_cursor(
         .find(|s| s.cmd == schema.cmd)
         .map(|s| s.description)
         .unwrap_or("");
+
+    let body_nl = schema.body_on_newline();
+    if body_nl {
+        // Strict multiline header/body contract:
+        // Line 1 (`cmd_end..first_nl`) holds ONLY optional typed settings.
+        // Line 2+ (`first_nl+1..`) holds the literal `<prompt>` / `<instruction>` / `<description>`.
+        let first_nl = prompt[cmd_end..].find('\n').map(|r| cmd_end + r);
+        let cursor_on_body = first_nl.is_some_and(|nl| cur > nl);
+        let header_end = first_nl.unwrap_or(prompt.len());
+        let scan_end = if cursor_on_body { header_end } else { cur };
+
+        let header_before = &prompt[cmd_end..scan_end];
+        let trailing_ws = header_before
+            .chars()
+            .next_back()
+            .is_some_and(|c| c == ' ' || c == '\t');
+        let bytes = prompt.as_bytes();
+        let mut i = cmd_end;
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        while i < scan_end {
+            while i < scan_end && matches!(bytes[i], b' ' | b'\t' | b'\r') {
+                i += 1;
+            }
+            if i >= scan_end {
+                break;
+            }
+            let s = i;
+            while i < scan_end && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+                i += 1;
+            }
+            if i > s {
+                spans.push((s, i));
+            }
+        }
+        let mut completed_tokens: Vec<&str> = Vec::new();
+        let mut tok_start_in_prompt = cur;
+        let mut cur_prefix = "";
+        if cursor_on_body || trailing_ws {
+            for &(s, e) in &spans {
+                completed_tokens.push(&prompt[s..e]);
+            }
+        } else if let Some(&(last_s, last_e)) = spans.last() {
+            for &(s, e) in &spans[..spans.len() - 1] {
+                completed_tokens.push(&prompt[s..e]);
+            }
+            tok_start_in_prompt = last_s;
+            cur_prefix = &prompt[last_s..last_e];
+        }
+
+        let mut provided = vec![false; schema.params.len()];
+        let mut unknown_header_tok: Option<&str> = None;
+        for tok in &completed_tokens {
+            let mut matched = false;
+            for (pi, p) in schema.params.iter().enumerate() {
+                if p.unordered_token && !provided[pi] && token_matches_param_kind(tok, p.kind, rt) {
+                    provided[pi] = true;
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched && unknown_header_tok.is_none() {
+                unknown_header_tok = Some(*tok);
+            }
+        }
+        let body_has_text = first_nl
+            .map(|nl| !prompt[nl + 1..].trim().is_empty())
+            .unwrap_or(false);
+        let body_param = schema.params.last();
+        let body_name = body_param.map(|p| p.name).unwrap_or("prompt");
+        let body_idx = schema.params.len().saturating_sub(1);
+
+        let param_chips: Vec<(String, bool, bool)> = schema
+            .params
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| {
+                let is_body = pi == body_idx && matches!(p.kind, ParamKind::FreeText);
+                let label = if is_body {
+                    format!("↵ <{}>", p.name)
+                } else {
+                    format!("[{}]", p.name)
+                };
+                let is_active = if cursor_on_body {
+                    is_body
+                } else {
+                    !is_body && !provided[pi]
+                };
+                let is_done = if is_body { body_has_text } else { provided[pi] };
+                (label, is_active, is_done)
+            })
+            .collect();
+
+        let active_hint = if let Some(bad) = unknown_header_tok {
+            format!("⚠ Unknown option '{bad}' on Line 1 — press Enter to put <{body_name}> on the next line")
+        } else if cursor_on_body {
+            let h = body_param.map(|p| p.hint).unwrap_or(desc);
+            format!("{h} • Ctrl+Enter to submit")
+        } else {
+            format!("Line 1: optional settings (leave blank for defaults) • Press Enter for <{body_name}>")
+        };
+
+        let mut completions: Vec<CompletionItem> = Vec::new();
+        if !cursor_on_body {
+            let mut raw_cands: Vec<(String, SuggestionSource)> = Vec::new();
+            let mut seen_cands = HashSet::new();
+            for (pi, p) in schema.params.iter().enumerate() {
+                if p.unordered_token && !provided[pi] {
+                    for c in candidates_for_param(p.kind, rt) {
+                        if seen_cands.insert(c.to_ascii_lowercase()) {
+                            raw_cands.push((c, SuggestionSource::SlashCommand));
+                        }
+                    }
+                }
+            }
+            let prefix_low = cur_prefix.to_ascii_lowercase();
+            let before = &prompt[..tok_start_in_prompt];
+            let after = &prompt[cur..];
+            for (cand, source) in raw_cands {
+                let cand_low = cand.to_ascii_lowercase();
+                if !prefix_low.is_empty() && !cand_low.contains(&prefix_low) {
+                    continue;
+                }
+                let starts = cand_low.starts_with(&prefix_low);
+                let suffix_space = if after.is_empty() || !after.starts_with(char::is_whitespace) {
+                    " "
+                } else {
+                    ""
+                };
+                let full_text = format!("{before}{cand}{suffix_space}{after}");
+                let cursor_after = tok_start_in_prompt + cand.len() + suffix_space.len();
+                let ghost_suffix = if starts && after.is_empty() && !prefix_low.is_empty() {
+                    cand[cur_prefix.len()..].to_string()
+                } else {
+                    String::new()
+                };
+                completions.push(CompletionItem {
+                    label: cand,
+                    full_text,
+                    cursor_after,
+                    ghost_suffix,
+                    source,
+                });
+            }
+            if !prefix_low.is_empty() {
+                completions.sort_by_key(|it| {
+                    let l = it.label.to_ascii_lowercase();
+                    (u8::from(!l.starts_with(&prefix_low)), l.len())
+                });
+            }
+            completions.truncate(12);
+        }
+
+        return Some(ActiveSignatureHelp {
+            cmd: schema.cmd,
+            description: desc,
+            param_chips,
+            active_hint,
+            completions,
+        });
+    }
 
     // Tokenize arguments before cursor to determine completed tokens vs the active token being typed
     let args_before = &prompt[cmd_end..cur];
@@ -614,8 +888,12 @@ pub fn inspect_command_at_cursor(
                     }
                     ParamKind::Enum(_)
                     | ParamKind::ComfyWorkflow
+                    | ParamKind::ComfyEditWorkflow
+                    | ParamKind::ComfyUpscaleWorkflow
                     | ParamKind::ComfyAspect
                     | ParamKind::ComfyMp
+                    | ParamKind::ComfyEditRes
+                    | ParamKind::ComfyUpscaleScale
                     | ParamKind::ComfyBatch
                     | ParamKind::FreeText => SuggestionSource::SlashCommand,
                 };
@@ -631,8 +909,9 @@ pub fn inspect_command_at_cursor(
             }
         }
     } else {
-        // Also surface unprovided leading flags (e.g. `--story`, `--go`, `--fast`) before positional text
-        if completed_tokens.is_empty() || cur_prefix.starts_with('-') {
+        // Also surface unprovided leading flags/options (e.g. `--story`, `--go`, `--fast`,
+        // or `/edit-image` workflow/mp/batch tokens) while still before free-text positional input.
+        if next_positional == 0 || cur_prefix.starts_with('-') {
             for (pi, p) in schema.params.iter().enumerate() {
                 if p.unordered_token && !provided[pi] {
                     push_cands(p.kind);
@@ -797,6 +1076,373 @@ pub fn validate_single_llm_action(
     })
 }
 
+/// A concrete, copy/yank-ready usage example for a slash command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandExample {
+    /// Exact text to yank into the Prompt editor (may be multiline for Comfy prompt commands).
+    pub snippet: &'static str,
+    /// Brief human explanation of what this example does.
+    pub note: &'static str,
+}
+
+/// Returns curated, practical usage examples for any slash command in `SLASH_COMMANDS`.
+/// Every command in `SLASH_COMMANDS` is guaranteed to have at least one example (tested 1:1).
+pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
+    match cmd.trim().to_ascii_lowercase().as_str() {
+        "/render" => &[
+            CommandExample {
+                snippet: "/render",
+                note: "Render the latest prompt card or Active Image Prompt with current defaults",
+            },
+            CommandExample {
+                snippet: "/render 16:9 2mp x2",
+                note: "Override aspect ratio, 2 MP resolution, and batch of 2 images",
+            },
+        ],
+        "/comfy" => &[
+            CommandExample {
+                snippet: "/comfy 16:9 2mp\nA weathered Japanese coastal train station at golden hour, Kodak Portra 400",
+                note: "Line 1 sets optional overrides; Line 2+ sends exact literal prompt to ComfyUI",
+            },
+            CommandExample {
+                snippet: "/comfy\nEditorial studio portrait in soft window light, 85mm f/1.8",
+                note: "Use configured workflow & aspect defaults with an exact prompt on Line 2+",
+            },
+        ],
+        "/edit-image" => &[
+            CommandExample {
+                snippet: "/edit-image qwen-edit-quality 2mp\nChange the jacket to weathered olive canvas and add warm sunset rim light",
+                note: "Edit the session's Active Image using a specific edit workflow and 2 MP target",
+            },
+            CommandExample {
+                snippet: "/edit-image\nRemove the power lines in the sky and deepen the twilight clouds",
+                note: "Edit the Active Image using your configured Image Edit workflow & resolution",
+            },
+        ],
+        "/upscale-image" => &[
+            CommandExample {
+                snippet: "/upscale-image",
+                note: "Upscale the Active Image using your active Image Upscale workflow & scale",
+            },
+            CommandExample {
+                snippet: "/upscale-image seedvr2-upscale 2x",
+                note: "Upscale the Active Image with a specific workflow and 2× scale override",
+            },
+        ],
+        "/draw" => &[
+            CommandExample {
+                snippet: "/draw 16:9 2mp\nA quiet rain-soaked Tokyo alley with warm paper lanterns and puddles",
+                note: "Ask the LLM to craft an optimized prompt and render it once in ComfyUI",
+            },
+            CommandExample {
+                snippet: "/draw\nMinimalist mid-century coffee table book cover for an architecture monograph",
+                note: "Use configured ComfyUI settings and describe the image on Line 2+",
+            },
+        ],
+        "/draft" => &[
+            CommandExample {
+                snippet: "/draft 16:9\nBrutalist concrete lighthouse above dark Atlantic waves at dawn",
+                note: "Collaborate with the LLM to refine an image prompt without rendering yet",
+            },
+        ],
+        "/describe" => &[
+            CommandExample {
+                snippet: "/describe",
+                note: "Describe attached Vision image(s) (or Active Image): subject, framing, lighting, and text",
+            },
+            CommandExample {
+                snippet: "/describe transcribe all visible text and signage accurately",
+                note: "Focus the Vision description on OCR, signage, or a specific visual aspect",
+            },
+        ],
+        "/critique" => &[
+            CommandExample {
+                snippet: "/critique",
+                note: "Critique attached Vision image(s) for anatomy, lighting, framing, and concrete edit fixes",
+            },
+            CommandExample {
+                snippet: "/critique composition, lighting balance, and what to fix in ComfyUI Edit",
+                note: "Target the critique on specific visual craft areas with actionable next steps",
+            },
+        ],
+        "/reverse-prompt" => &[
+            CommandExample {
+                snippet: "/reverse-prompt qwen",
+                note: "Reverse-engineer a ready-to-render Qwen-Image prompt card (auto-syncs to Active Prompt)",
+            },
+            CommandExample {
+                snippet: "/reverse-prompt moss keep the lighting and lens, shift palette to warm autumn",
+                note: "Reverse-prompt for MOSS-Image with an optional stylistic twist",
+            },
+        ],
+        "/compare" => &[
+            CommandExample {
+                snippet: "/compare",
+                note: "Compare Deck Compare A & B images (or 2+ staged Vision images) side-by-side with Vision",
+            },
+            CommandExample {
+                snippet: "/compare lighting, facial detail, and which render is stronger",
+                note: "Compare Deck A/B or attached images focusing on specific visual criteria",
+            },
+        ],
+        "/web" => &[
+            CommandExample {
+                snippet: "/web latest Rust GPUI release notes",
+                note: "Search the live web and summarize findings (never triggers image generation)",
+            },
+        ],
+        "/pic" => &[
+            CommandExample {
+                snippet: "/pic Fallingwater Frank Lloyd Wright",
+                note: "Look up real reference photography on Wikipedia / Wikimedia",
+            },
+        ],
+        "/write" => &[
+            CommandExample {
+                snippet: "/write Tighten the opening paragraph and make the thesis punchier",
+                note: "Ask the LLM to propose an inline diff edit to the active Workspace document",
+            },
+        ],
+        "/new" => &[
+            CommandExample {
+                snippet: "/new notes.md outline.md",
+                note: "Create one or more empty Workspace files ready to edit",
+            },
+        ],
+        "/edit" => &[
+            CommandExample {
+                snippet: "/edit notes.md",
+                note: "Open a Workspace document directly in the Prompt editor",
+            },
+            CommandExample {
+                snippet: "/edit config.yaml::server.port",
+                note: "Yank a specific structured node into the editor to validate & splice back",
+            },
+        ],
+        "/yank" => &[
+            CommandExample {
+                snippet: "/yank budget.xlsx::Projections.row[2]",
+                note: "Jump to a dataspace address and pull that slice into the Prompt editor",
+            },
+            CommandExample {
+                snippet: "/yank chapter1.md::section[opening].paragraph[1]",
+                note: "Yank a single Markdown paragraph into the editor for surgical editing",
+            },
+        ],
+        "/save" => &[
+            CommandExample {
+                snippet: "/save summary.md",
+                note: "Save the latest assistant reply directly to a Workspace file",
+            },
+        ],
+        "/open" => &[
+            CommandExample {
+                snippet: "/open notes.md",
+                note: "Launch the Workspace file in your OS default external application",
+            },
+        ],
+        "/go" => &[
+            CommandExample {
+                snippet: "/go chapter1.md::section[act-1].paragraph[2]",
+                note: "Jump directly to a Markdown section, paragraph, sentence, or word",
+            },
+            CommandExample {
+                snippet: "/go budget.xlsx::Projections.cell[B4]",
+                note: "Jump to a specific spreadsheet sheet, row, column, or cell",
+            },
+        ],
+        "/pin" => &[
+            CommandExample {
+                snippet: "/pin style-guide.md",
+                note: "Pin a file or dataspace slice into the Context Pin Tray for LLM prompts",
+            },
+            CommandExample {
+                snippet: "/pin clear",
+                note: "Remove all items from the Context Pin Tray",
+            },
+        ],
+        "/format" => &[
+            CommandExample {
+                snippet: "/format",
+                note: "Pretty-format the active JSON, YAML, TOML, or XML document",
+            },
+            CommandExample {
+                snippet: "/format check",
+                note: "Validate syntax without modifying the file on disk",
+            },
+        ],
+        "/table" => &[
+            CommandExample {
+                snippet: "/table",
+                note: "Inspect column stats, delimiter, and structure of the active CSV/Excel sheet",
+            },
+            CommandExample {
+                snippet: "/table export summary.csv",
+                note: "Export the active table view (including filters) to a CSV file",
+            },
+        ],
+        "/chart" => &[
+            CommandExample {
+                snippet: "/chart bar month revenue",
+                note: "Render a bar chart from the active table's month and revenue columns",
+            },
+            CommandExample {
+                snippet: "/chart line",
+                note: "Auto-pick X/Y columns and render a line chart",
+            },
+        ],
+        "/filter" => &[
+            CommandExample {
+                snippet: "/filter revenue > 5000",
+                note: "Filter active table rows non-destructively with an expression",
+            },
+            CommandExample {
+                snippet: "/filter clear",
+                note: "Clear the active table filter and restore all rows",
+            },
+        ],
+        "/history" => &[
+            CommandExample {
+                snippet: "/history",
+                note: "Browse timestamped backup snapshots in .jinrai-backups/",
+            },
+            CommandExample {
+                snippet: "/history undo",
+                note: "Restore the active document to its latest backup snapshot",
+            },
+        ],
+        "/export" => &[
+            CommandExample {
+                snippet: "/export pdf business",
+                note: "Export the active document as a business-styled PDF",
+            },
+            CommandExample {
+                snippet: "/export docx manuscript book.docx",
+                note: "Export with the manuscript preset to a custom filename",
+            },
+        ],
+        "/deck" => &[
+            CommandExample {
+                snippet: "/deck gallery",
+                note: "Switch the Deck pane to the Gallery view",
+            },
+            CommandExample {
+                snippet: "/deck matrix seeds 4",
+                note: "Open the Deck Matrix sweep configured for 4 seed variations",
+            },
+        ],
+        "/diverge" => &[
+            CommandExample {
+                snippet: "/diverge --visual Solarpunk ferry terminal in misty fjords",
+                note: "Generate 4 contrasting visual directions for a creative concept",
+            },
+        ],
+        "/spark" => &[
+            CommandExample {
+                snippet: "/spark all",
+                note: "Roll 4 offline creative sparks (Constraint, Visual, Story, Palette)",
+            },
+            CommandExample {
+                snippet: "/spark palette",
+                note: "Roll a fresh color palette prompt card",
+            },
+        ],
+        "/mood" => &[
+            CommandExample {
+                snippet: "/mood --go Quiet coastal bakery before sunrise",
+                note: "Draft a 3-frame storyboard and queue all 3 renders in ComfyUI",
+            },
+        ],
+        "/board" => &[
+            CommandExample {
+                snippet: "/board open",
+                note: "Open the Workspace Mood & Idea Board",
+            },
+            CommandExample {
+                snippet: "/board palette #1E293B, #E2B857, #F8FAFC",
+                note: "Append color swatches to the Workspace Moodboard",
+            },
+        ],
+        "/scaffold" => &[
+            CommandExample {
+                snippet: "/scaffold novel",
+                note: "Create a starter novel structure (chapters, outline, character bible)",
+            },
+            CommandExample {
+                snippet: "/scaffold business",
+                note: "Create a starter business workspace (brief, notes, budget)",
+            },
+        ],
+        "/radar" => &[
+            CommandExample {
+                snippet: "/radar",
+                note: "Run instant 0-token Prose Radar (echoes, filter words, adverbs, cadence)",
+            },
+        ],
+        "/summarize" => &[
+            CommandExample {
+                snippet: "/summarize",
+                note: "Summarize the active chapter into outline/summaries.md for continuity",
+            },
+        ],
+        "/continuity" => &[
+            CommandExample {
+                snippet: "/continuity Mara",
+                note: "Search every mention of a character, item, or phrase across your Workspace",
+            },
+        ],
+        "/grammar" => &[
+            CommandExample {
+                snippet: "/grammar strict",
+                note: "Switch live offline grammar checking to Strict mode",
+            },
+            CommandExample {
+                snippet: "/grammar doc",
+                note: "Run an offline grammar audit across the active document",
+            },
+        ],
+        "/proofread" => &[
+            CommandExample {
+                snippet: "/proofread",
+                note: "Run a voice-preserving proofread on your active prompt or document",
+            },
+            CommandExample {
+                snippet: "/proofread pacing and dialogue clarity",
+                note: "Focus the proofread review on specific editorial goals",
+            },
+        ],
+        "/preflight" => &[
+            CommandExample {
+                snippet: "/preflight",
+                note: "Open the 0-token Pre-Flight Checklist (spelling, grammar, Comfy lint, echoes)",
+            },
+        ],
+        "/compact" => &[
+            CommandExample {
+                snippet: "/compact",
+                note: "Summarize older turns in this session to reclaim context window",
+            },
+        ],
+        "/zen" => &[
+            CommandExample {
+                snippet: "/zen",
+                note: "Toggle distraction-free Focus / Zen Writing Mode",
+            },
+        ],
+        "/guide" => &[
+            CommandExample {
+                snippet: "/guide how do I edit an image in ComfyUI?",
+                note: "Search built-in guides and ask Jinr.ai how to use any workflow",
+            },
+            CommandExample {
+                snippet: "/guide",
+                note: "Open the interactive Workflow Guides tab in F1 Help",
+            },
+        ],
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,6 +1454,22 @@ mod tests {
             let schema = find_command_schema(spec.cmd)
                 .unwrap_or_else(|| panic!("Missing CommandSchema for {}", spec.cmd));
             assert!(schema.format_signature().starts_with(spec.cmd));
+            let examples = command_examples(spec.cmd);
+            assert!(
+                !examples.is_empty(),
+                "Missing CommandExample(s) for {}",
+                spec.cmd
+            );
+            for ex in examples {
+                assert!(
+                    ex.snippet.starts_with(spec.cmd),
+                    "Example for {} must start with {}: {:?}",
+                    spec.cmd,
+                    spec.cmd,
+                    ex.snippet
+                );
+                assert!(!ex.note.trim().is_empty());
+            }
         }
     }
 
@@ -819,6 +1481,8 @@ mod tests {
             table_columns: &["month".into(), "revenue".into(), "cost".into()],
             table_sheets: &["Projections".into()],
             comfy_workflows: &["moss-t2i".into(), "qwen-image".into()],
+            comfy_edit_workflows: &["qwen-edit-quality".into(), "qwen-edit-turbo".into()],
+            comfy_upscale_workflows: &["seedvr2-upscale".into(), "hybrid-upscale".into()],
         };
 
         // 1. `/export ` highlights slot 0 `<format>` and suggests docx/pdf/html/md
@@ -846,6 +1510,39 @@ mod tests {
         assert!(!sig4.completions.iter().any(|c| c.label == "16:9" || c.label == "4:3"));
         assert!(sig4.completions.iter().any(|c| c.label == "2mp" && c.badge() == "option"));
         assert!(sig4.completions.iter().any(|c| c.label == "moss-t2i" && c.badge() == "option"));
+
+        // 4b. `/edit-image ` offers Edit workflows + MP (`native`, `2mp`, `4mp`) + batch, and
+        //     hides already-provided options while keeping remaining ones visible before `<instruction>`!
+        let sig_edit1 = inspect_command_at_cursor("/edit-image ", 12, &rt).unwrap();
+        assert!(sig_edit1.completions.iter().any(|c| c.label == "qwen-edit-quality"));
+        assert!(sig_edit1.completions.iter().any(|c| c.label == "native"));
+        assert!(sig_edit1.completions.iter().any(|c| c.label == "2mp"));
+        assert!(sig_edit1.completions.iter().any(|c| c.label == "4mp"));
+        let sig_edit2 =
+            inspect_command_at_cursor("/edit-image qwen-edit-turbo ", 28, &rt).unwrap();
+        assert!(sig_edit2.param_chips[0].2, "workflow must be marked provided");
+        assert!(
+            !sig_edit2
+                .completions
+                .iter()
+                .any(|c| c.label == "qwen-edit-quality"),
+            "Edit workflows must hide once workflow is already provided"
+        );
+        assert!(sig_edit2.completions.iter().any(|c| c.label == "native"));
+        assert!(sig_edit2.completions.iter().any(|c| c.label == "2mp"));
+
+        // 4c. `/upscale-image ` offers Upscale workflows + scale (`1.5x`..`4x`)
+        let sig_up = inspect_command_at_cursor("/upscale-image ", 15, &rt).unwrap();
+        assert!(sig_up.completions.iter().any(|c| c.label == "seedvr2-upscale"));
+        assert!(sig_up.completions.iter().any(|c| c.label == "hybrid-upscale"));
+        assert!(sig_up.completions.iter().any(|c| c.label == "2x"));
+        assert!(sig_up.completions.iter().any(|c| c.label == "4x"));
+
+        // 4d. `/reverse-prompt ` offers target generator presets (`qwen`, `moss`, `flux`, `sdxl`, `general`)
+        let sig_rev = inspect_command_at_cursor("/reverse-prompt ", 16, &rt).unwrap();
+        assert!(sig_rev.completions.iter().any(|c| c.label == "qwen"));
+        assert!(sig_rev.completions.iter().any(|c| c.label == "moss"));
+        assert!(sig_rev.completions.iter().any(|c| c.label == "flux"));
 
         // 5. Semantic full-word badges across `/go ` (never generic `[node]` for documents/axes!)
         let rt_badges = CommandRuntimeContext {

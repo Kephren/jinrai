@@ -63,6 +63,107 @@ pub const COMFY_DEFAULT_SCHEDULERS: &[&str] = &[
     "ddim_uniform",
 ];
 
+/// MP-aligned Image Edit resolution presets for `TextEncodeQwenImage21.resolution`
+/// (`0` = keep native input image size rounded to multiple of 32; otherwise `px × px ≈ MP`).
+pub const COMFY_EDIT_RES_PRESETS: &[(u32, &str)] = &[
+    (0, "Native"),
+    (704, "0.5 MP"),
+    (1024, "1.0 MP"),
+    (1216, "1.5 MP"),
+    (1408, "2.0 MP"),
+    (1728, "3.0 MP"),
+    (2048, "4.0 MP"),
+];
+
+/// Formats a `TextEncodeQwenImage21` `resolution` value (`0..=4096`, step 32) as an MP-aligned
+/// label (`Native`, `0.5 MP`, `1.0 MP`, `1.5 MP`, `2.0 MP`, `3.0 MP`, `4.0 MP`, etc.).
+pub fn format_edit_res_label(px: u32) -> String {
+    if let Some(&(_, lbl)) = COMFY_EDIT_RES_PRESETS.iter().find(|&&(p, _)| p == px) {
+        return lbl.to_string();
+    }
+    let mp = (f64::from(px) * f64::from(px)) / 1_000_000.0;
+    format!("{mp:.1} MP ({px})")
+}
+
+/// Parses an Edit resolution token from UI dropdown labels (`Native`, `2.0 MP`, `1408px`) or
+/// `/edit-image` slash args (`native`, `2mp`, `1.5mp`, `1024px`) into a multiple-of-32 `u32`
+/// (`0` = Native).
+pub fn parse_edit_res_token(raw: &str) -> Option<u32> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    if matches!(low.as_str(), "native" | "orig" | "original" | "0" | "0px") {
+        return Some(0);
+    }
+    // Check `X mp` / `Xmp` (e.g. "2mp", "2.0 mp", "1.5 MP")
+    let compact = low.replace(' ', "");
+    if let Some(num_str) = compact.strip_suffix("mp")
+        && let Ok(mp) = num_str.parse::<f64>()
+        && mp.is_finite()
+        && (0.25..=16.0).contains(&mp)
+    {
+        for &(px, lbl) in COMFY_EDIT_RES_PRESETS {
+            if px > 0
+                && let Some(lnum) = lbl.to_ascii_lowercase().replace(' ', "").strip_suffix("mp")
+                && let Ok(lmp) = lnum.parse::<f64>()
+                && (lmp - mp).abs() < 0.05
+            {
+                return Some(px);
+            }
+        }
+        let side = ((mp * 1_000_000.0).sqrt() / 32.0).round() * 32.0;
+        return Some((side as u32).clamp(256, 4096));
+    }
+    // Explicit pixel token like `1024px` or `1280px` (or `1.6 MP (1280)`)
+    if let Some(px_str) = compact.strip_suffix("px")
+        && let Ok(px) = px_str.parse::<u32>()
+        && (256..=4096).contains(&px)
+    {
+        return Some((px / 32) * 32);
+    }
+    if let Some(paren_start) = compact.rfind('(')
+        && let Some(paren_end) = compact.rfind(')')
+        && paren_end > paren_start + 1
+        && let Ok(px) = compact[paren_start + 1..paren_end].parse::<u32>()
+        && (256..=4096).contains(&px)
+    {
+        return Some((px / 32) * 32);
+    }
+    None
+}
+
+/// Functional role of a ComfyUI API workflow JSON, auto-detected from its node graph.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowRole {
+    /// Text-to-image generation workflow (no `LoadImage`, has prompt encoder).
+    #[default]
+    Create,
+    /// Image editing / img2img workflow (`LoadImage` + text prompt encoder, e.g. Qwen-Image-Edit).
+    Edit,
+    /// Image upscaling workflow (`LoadImage` + upscaler / SeedVR2, no text prompt encoder).
+    Upscale,
+}
+
+impl WorkflowRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Create => "Image Create",
+            Self::Edit => "Image Edit",
+            Self::Upscale => "Image Upscale",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Create => "Create",
+            Self::Edit => "Edit",
+            Self::Upscale => "Upscale",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct WorkflowDefaults {
     pub megapixels: Option<f64>,
@@ -76,10 +177,18 @@ pub struct WorkflowDefaults {
     pub scheduler: Option<String>,
     #[serde(default)]
     pub negative_prompt: Option<String>,
+    #[serde(default)]
+    pub edit_resolution: Option<u32>,
+    #[serde(default)]
+    pub denoise: Option<f64>,
+    #[serde(default)]
+    pub scale_factor: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct WorkflowInfo {
+    #[serde(default)]
+    pub role: WorkflowRole,
     pub sampler_id: Option<String>,
     pub positive_id: Option<String>,
     pub positive_field: String,
@@ -89,6 +198,22 @@ pub struct WorkflowInfo {
     pub seed_field: String,
     pub resolution_id: Option<String>,
     pub latent_id: Option<String>,
+    #[serde(default)]
+    pub load_image_id: Option<String>,
+    #[serde(default)]
+    pub edit_res_id: Option<String>,
+    #[serde(default)]
+    pub edit_res_field: String,
+    #[serde(default)]
+    pub denoise_id: Option<String>,
+    #[serde(default)]
+    pub denoise_field: String,
+    #[serde(default)]
+    pub scale_id: Option<String>,
+    #[serde(default)]
+    pub scale_field: String,
+    #[serde(default)]
+    pub save_image_ids: Vec<String>,
     pub cache_cleaner_ids: Vec<String>,
     pub defaults: WorkflowDefaults,
 }
@@ -96,11 +221,30 @@ pub struct WorkflowInfo {
 impl WorkflowInfo {
     pub fn summary_line(&self) -> String {
         let mut parts = Vec::new();
-        if let Some(mp) = self.defaults.megapixels {
-            parts.push(format!("{mp} MP"));
-        }
-        if let Some(ref ar) = self.defaults.aspect_ratio {
-            parts.push(ar.clone());
+        if self.role == WorkflowRole::Upscale {
+            if let Some(sf) = self.defaults.scale_factor {
+                if (sf - sf.round()).abs() < 1e-6 {
+                    parts.push(format!("{}× scale", sf.round() as u32));
+                } else {
+                    parts.push(format!("{sf:.2}× scale"));
+                }
+            }
+        } else if self.role == WorkflowRole::Edit {
+            if let Some(res) = self.defaults.edit_resolution {
+                parts.push(format!("{res}px"));
+            }
+            if let Some(d) = self.defaults.denoise
+                && (d - 1.0).abs() > 1e-4
+            {
+                parts.push(format!("denoise {d:.2}"));
+            }
+        } else {
+            if let Some(mp) = self.defaults.megapixels {
+                parts.push(format!("{mp} MP"));
+            }
+            if let Some(ref ar) = self.defaults.aspect_ratio {
+                parts.push(ar.clone());
+            }
         }
         if let Some(steps) = self.defaults.steps {
             parts.push(format!("{steps} steps"));
@@ -117,17 +261,35 @@ impl WorkflowInfo {
                 .unwrap_or_default();
             parts.push(format!("{sampler}{sched}"));
         }
-        let prompt_state = if self.positive_id.is_some() {
-            "prompt: ok"
-        } else {
-            "prompt: missing!"
+        let state_badge = match self.role {
+            WorkflowRole::Create => {
+                if self.positive_id.is_some() {
+                    "prompt: ok"
+                } else {
+                    "prompt: missing!"
+                }
+            }
+            WorkflowRole::Edit => {
+                if self.load_image_id.is_some() && self.positive_id.is_some() {
+                    "edit: ok"
+                } else {
+                    "edit: incomplete"
+                }
+            }
+            WorkflowRole::Upscale => {
+                if self.load_image_id.is_some() {
+                    "upscale: ok"
+                } else {
+                    "upscale: missing LoadImage"
+                }
+            }
         };
         let body = if parts.is_empty() {
             "standard".to_string()
         } else {
             parts.join(" • ")
         };
-        format!("{body}  [{prompt_state}]")
+        format!("{body}  [{state_badge}]")
     }
 }
 
@@ -153,6 +315,14 @@ pub struct ComfyPatchOptions {
     pub scheduler: Option<String>,
     pub clean_cache: Option<bool>,
     pub valid_aspect_ratios: Vec<String>,
+    /// Uploaded ComfyUI server filename for `LoadImage` nodes (Edit / Upscale workflows).
+    pub input_image_name: Option<String>,
+    /// Optional resolution override (e.g. `1024` for `TextEncodeQwenImage21` Edit workflows).
+    pub edit_resolution: Option<u32>,
+    /// Optional denoise override (`0.05..=1.0`) for traditional img2img workflows.
+    pub denoise: Option<f64>,
+    /// Optional scale multiplier override (e.g. `2.0`, `4.0`) for Upscale workflows.
+    pub scale_factor: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -503,6 +673,32 @@ pub fn resolve_comfy_workflow(
     None
 }
 
+/// Filters discovered workflows down to a specific functional role (`Create`, `Edit`, `Upscale`).
+pub fn workflows_for_role(
+    workflows: &[ComfyWorkflowSummary],
+    role: WorkflowRole,
+) -> Vec<ComfyWorkflowSummary> {
+    workflows
+        .iter()
+        .filter(|w| w.info.role == role)
+        .cloned()
+        .collect()
+}
+
+/// Resolves a workflow request restricted to `role` (e.g. only Edit workflows or only Upscale
+/// workflows), preferring turbo/default if `requested` is empty.
+pub fn resolve_comfy_workflow_for_role(
+    workflows: &[ComfyWorkflowSummary],
+    role: WorkflowRole,
+    requested: Option<&str>,
+) -> Option<ComfyWorkflowSummary> {
+    let subset = workflows_for_role(workflows, role);
+    if subset.is_empty() {
+        return None;
+    }
+    resolve_comfy_workflow(&subset, requested.unwrap_or(""))
+}
+
 fn link_target_id(val: Option<&Value>) -> Option<String> {
     let arr = val?.as_array()?;
     let first = arr.first()?;
@@ -564,8 +760,15 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
         if let Some(sc) = s_inputs.get("scheduler").and_then(Value::as_str) {
             info.defaults.scheduler = Some(sc.to_string());
         }
+        if let Some(den) = s_inputs.get("denoise").and_then(Value::as_f64) {
+            info.denoise_id = Some(sid.clone());
+            info.denoise_field = "denoise".to_string();
+            info.defaults.denoise = Some(den);
+        }
 
-        // Positive & negative prompt nodes via KSampler links
+        // Positive & negative prompt nodes via KSampler links.
+        // Note: combined edit encoders like `TextEncodeQwenImage21` put BOTH `prompt` and
+        // `negative_prompt` on the SAME node, so negative lookup checks `negative_prompt` first!
         for role in ["positive", "negative"] {
             if let Some(tid) = link_target_id(s_inputs.get(role))
                 && let Some(tinp) = nodes
@@ -573,14 +776,30 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
                     .and_then(|n| n.get("inputs"))
                     .and_then(Value::as_object)
             {
-                for cand in ["text", "prompt", "string", "text_g"] {
+                let candidates: &[&str] = if role == "positive" {
+                    &["prompt", "text", "string", "text_g"]
+                } else {
+                    &["negative_prompt", "text", "prompt", "string", "text_g"]
+                };
+                for &cand in candidates {
                     if let Some(v) = tinp.get(cand)
                         && !is_link(v)
                     {
                         if role == "positive" {
                             info.positive_id = Some(tid.clone());
                             info.positive_field = cand.to_string();
+                            if let Some(res_val) = tinp.get("resolution").and_then(Value::as_u64) {
+                                info.edit_res_id = Some(tid.clone());
+                                info.edit_res_field = "resolution".to_string();
+                                info.defaults.edit_resolution = Some(res_val as u32);
+                            }
                         } else {
+                            // Never alias negative onto the exact same node+field as positive!
+                            if info.positive_id.as_deref() == Some(tid.as_str())
+                                && info.positive_field == cand
+                            {
+                                continue;
+                            }
                             info.negative_id = Some(tid.clone());
                             info.negative_field = cand.to_string();
                             info.defaults.negative_prompt = v
@@ -737,12 +956,49 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
         }
     }
 
-    // Detect CacheCleaner nodes (or any node with boolean `clean_cache` input)
+    // Detect LoadImage, SaveImage, Upscale/Resize scale-factor, and CacheCleaner nodes
+    let mut scale_candidates: Vec<(u8, String, String, f64)> = Vec::new();
+    let mut has_upscale_class = false;
     for (nid, node) in nodes {
         let ct = node.get("class_type").and_then(Value::as_str).unwrap_or("");
+        let ct_low = ct.to_ascii_lowercase();
         let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
             continue;
         };
+        if (ct == "LoadImage" || ct_low.contains("loadimage"))
+            && inp.get("image").is_some_and(|v| !is_link(v))
+            && info.load_image_id.is_none()
+        {
+            info.load_image_id = Some(nid.clone());
+        }
+        if ct == "SaveImage" || ct_low.contains("saveimage") {
+            info.save_image_ids.push(nid.clone());
+        }
+        if ct_low.contains("upscale") || ct_low.contains("seedvr2") {
+            has_upscale_class = true;
+        }
+        // Detect scale factor on ResizeImageMaskNode (`resize_type.multiplier`) or `ImageScaleBy` (`scale_by`)
+        if let Some(mult) = inp.get("resize_type.multiplier").and_then(Value::as_f64) {
+            scale_candidates.push((0, nid.clone(), "resize_type.multiplier".to_string(), mult));
+        } else if ct == "ImageScaleBy"
+            && let Some(sb) = inp.get("scale_by").and_then(Value::as_f64)
+        {
+            // Prefer upstream ImageScaleBy wired directly from LoadImage (or with scale_by > 1.0)
+            // over an optional downstream post-downscale node (`scale_by: 1`).
+            let from_load = link_target_id(inp.get("image"))
+                .and_then(|src| nodes.get(&src))
+                .and_then(|n| n.get("class_type"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| s == "LoadImage" || s.to_ascii_lowercase().contains("loadimage"));
+            let prio = if from_load {
+                0
+            } else if sb > 1.01 {
+                1
+            } else {
+                2
+            };
+            scale_candidates.push((prio, nid.clone(), "scale_by".to_string(), sb));
+        }
         if ct == "CacheCleaner"
             || inp
                 .get("clean_cache")
@@ -752,7 +1008,30 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
             info.cache_cleaner_ids.push(nid.clone());
         }
     }
+    info.save_image_ids.sort();
     info.cache_cleaner_ids.sort();
+    scale_candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    if let Some((_, sid, sfld, sval)) = scale_candidates.first() {
+        info.scale_id = Some(sid.clone());
+        info.scale_field = sfld.clone();
+        info.defaults.scale_factor = Some(*sval);
+    }
+
+    // Classify workflow role:
+    // - LoadImage + positive text encoder => Edit (e.g. qwen-edit-quality, qwen-edit-turbo, img2img)
+    // - LoadImage + no text encoder (or explicit SeedVR2/Upscale pipeline without prompt) => Upscale
+    // - No LoadImage => Create (text-to-image)
+    info.role = if info.load_image_id.is_some() {
+        if info.positive_id.is_some() {
+            WorkflowRole::Edit
+        } else {
+            WorkflowRole::Upscale
+        }
+    } else if has_upscale_class && info.positive_id.is_none() {
+        WorkflowRole::Upscale
+    } else {
+        WorkflowRole::Create
+    };
 
     info
 }
@@ -881,11 +1160,10 @@ pub fn patch_workflow_json(
         .as_object_mut()
         .ok_or_else(|| anyhow!("ComfyUI workflow JSON must be an object"))?;
 
-    let pos_id = info
-        .positive_id
-        .as_deref()
-        .ok_or_else(|| anyhow!("Could not locate a Positive Prompt node in this ComfyUI workflow."))?;
-    {
+    if info.role != WorkflowRole::Upscale {
+        let pos_id = info.positive_id.as_deref().ok_or_else(|| {
+            anyhow!("Could not locate a Positive Prompt node in this ComfyUI workflow.")
+        })?;
         let pos_inputs = nodes
             .get_mut(pos_id)
             .and_then(|n| n.get_mut("inputs"))
@@ -895,6 +1173,52 @@ pub fn patch_workflow_json(
             info.positive_field.clone(),
             Value::String(opts.prompt.clone()),
         );
+    }
+
+    if let Some(ref input_img) = opts.input_image_name {
+        let load_id = info.load_image_id.as_deref().ok_or_else(|| {
+            anyhow!("Could not locate a LoadImage node in this ComfyUI workflow.")
+        })?;
+        let load_inputs = nodes
+            .get_mut(load_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| anyhow!("LoadImage node '{load_id}' is missing inputs"))?;
+        load_inputs.insert("image".to_string(), Value::String(input_img.clone()));
+    }
+
+    if let (Some(edit_res), Some(res_id)) = (opts.edit_resolution, info.edit_res_id.as_deref())
+        && let Some(res_inputs) = nodes
+            .get_mut(res_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        res_inputs.insert(info.edit_res_field.clone(), Value::from(edit_res));
+    }
+
+    if let (Some(den), Some(den_id)) = (opts.denoise, info.denoise_id.as_deref())
+        && let Some(den_inputs) = nodes
+            .get_mut(den_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        let clamped = den.clamp(0.05, 1.0);
+        den_inputs.insert(info.denoise_field.clone(), Value::from(clamped));
+    }
+
+    if let (Some(scale), Some(sc_id)) = (opts.scale_factor, info.scale_id.as_deref())
+        && let Some(sc_inputs) = nodes
+            .get_mut(sc_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        let clamped = scale.clamp(1.0, 8.0);
+        let val = if (clamped.fract()).abs() < 1e-6 {
+            Value::from(clamped.round() as i64)
+        } else {
+            Value::from(clamped)
+        };
+        sc_inputs.insert(info.scale_field.clone(), val);
     }
 
     if let (Some(neg_text), Some(neg_id)) = (&opts.negative_prompt, info.negative_id.as_deref())
@@ -1040,6 +1364,157 @@ pub fn patch_workflow_json(
         clean_cache: opts.clean_cache,
     };
     Ok((patched, meta))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedComfyMultilineCommand {
+    pub overrides: RenderOverrides,
+    pub edit_resolution: Option<u32>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComfyMultilineError {
+    MissingBody {
+        cmd: String,
+        body_name: &'static str,
+    },
+    UnknownHeaderToken {
+        cmd: String,
+        token: String,
+        body_name: &'static str,
+    },
+}
+
+impl ComfyMultilineError {
+    pub fn display_message(&self) -> String {
+        match self {
+            Self::MissingBody { cmd, body_name } => format!(
+                "Press Enter to put your {body_name} on a new line below `{cmd}` (optional settings stay on Line 1)"
+            ),
+            Self::UnknownHeaderToken {
+                cmd,
+                token,
+                body_name,
+            } => format!(
+                "Unknown option '{token}' on Line 1 of `{cmd}` — press Enter to put your {body_name} on the next line"
+            ),
+        }
+    }
+}
+
+/// Strictly parses a multiline Comfy slash command (`/comfy`, `/edit-image`, `/draw`, `/draft`):
+/// - **Line 1:** `/cmd [optional typed settings only]` (omitting settings uses configured defaults)
+/// - **Line 2+:** literal `<prompt>` / `<instruction>` / `<description>` (never scanned for flags)
+///
+/// Rejects unknown tokens on Line 1 and missing Line 2+ bodies with clear user-facing errors.
+pub fn parse_comfy_multiline_command(
+    raw_prompt: &str,
+    cmd: &str,
+    workflows: &[ComfyWorkflowSummary],
+) -> std::result::Result<ParsedComfyMultilineCommand, ComfyMultilineError> {
+    let cmd_low = cmd.trim().to_ascii_lowercase();
+    let body_name = match cmd_low.as_str() {
+        "/edit-image" => "edit instruction",
+        "/draw" | "/draft" => "image description",
+        _ => "image prompt",
+    };
+
+    let trimmed_start = raw_prompt.trim_start();
+    // Split strictly at the first newline so Line 1 is header-only and Line 2+ is body-only.
+    let (first_line, body_raw) = match trimmed_start.split_once('\n') {
+        Some((l1, rest)) => (l1.trim_end_matches('\r'), rest),
+        None => (trimmed_start, ""),
+    };
+    let header_args = first_line
+        .split_once(char::is_whitespace)
+        .map(|(_, r)| r.trim())
+        .unwrap_or("");
+
+    let mut overrides = RenderOverrides::default();
+    let mut edit_resolution: Option<u32> = None;
+
+    if cmd_low == "/edit-image" {
+        let edit_wfs = workflows_for_role(workflows, WorkflowRole::Edit);
+        for tok in header_args.split_whitespace() {
+            let clean_tok = tok.trim_matches(',');
+            if overrides.workflow.is_none()
+                && let Some(w) = edit_wfs
+                    .iter()
+                    .find(|w| w.stem.eq_ignore_ascii_case(clean_tok))
+            {
+                overrides.workflow = Some(w.stem.clone());
+                continue;
+            }
+            if edit_resolution.is_none()
+                && let Some(px) = parse_edit_res_token(clean_tok)
+            {
+                edit_resolution = Some(px);
+                continue;
+            }
+            let low = clean_tok.to_ascii_lowercase();
+            if overrides.batch_count.is_none()
+                && let Some(rest) = low.strip_prefix('x')
+                && let Ok(n) = rest.parse::<u8>()
+                && (1..=4).contains(&n)
+            {
+                overrides.batch_count = Some(n);
+                continue;
+            }
+            return Err(ComfyMultilineError::UnknownHeaderToken {
+                cmd: cmd_low,
+                token: clean_tok.to_string(),
+                body_name,
+            });
+        }
+    } else {
+        let create_wfs = {
+            let sub = workflows_for_role(workflows, WorkflowRole::Create);
+            if sub.is_empty() {
+                workflows.to_vec()
+            } else {
+                sub
+            }
+        };
+        if !header_args.is_empty() {
+            let parsed = parse_render_overrides(header_args, &create_wfs);
+            if !parsed.leftover_text.trim().is_empty() {
+                let first_bad = parsed
+                    .leftover_text
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or(header_args)
+                    .to_string();
+                return Err(ComfyMultilineError::UnknownHeaderToken {
+                    cmd: cmd_low,
+                    token: first_bad,
+                    body_name,
+                });
+            }
+            overrides = parsed;
+            if cmd_low == "/draft" && overrides.batch_count.is_some() {
+                return Err(ComfyMultilineError::UnknownHeaderToken {
+                    cmd: cmd_low,
+                    token: format!("x{}", overrides.batch_count.unwrap()),
+                    body_name,
+                });
+            }
+        }
+    }
+
+    let body = body_raw.trim().to_string();
+    if body.is_empty() {
+        return Err(ComfyMultilineError::MissingBody {
+            cmd: cmd_low,
+            body_name,
+        });
+    }
+
+    Ok(ParsedComfyMultilineCommand {
+        overrides,
+        edit_resolution,
+        body,
+    })
 }
 
 pub fn parse_render_overrides(
@@ -1551,7 +2026,8 @@ pub fn build_draw_system_prompt_with_context(ctx: &ComfyDrawContext) -> String {
             - If the user asks for N variations of the same scene (e.g. \"3 variations of a fox\"), output 1 ```prompt block with `count: N`.\n\
          3. Optional render overrides: ONLY when the user specifies a workflow, aspect ratio, megapixels, count, seed, steps, cfg, or negative prompt different from defaults, put `key: value` lines at the top of the ```prompt block followed by `---`, then the single-paragraph natural-language caption. Valid keys: `workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`. Omit the header when defaults are fine.\n\
          4. Inside each caption body: concise, vivid, single-paragraph natural prose—no bullet lists, no Markdown headings, no field labels, no negative-prompt boilerplate.\n\
-         5. Output ONLY plain natural-language prose inside fenced ```prompt blocks—NEVER output JSON, function calls, or tool-call wrappers (such as `dalle.text2im`, `action`, or `action_input`).\n\n\
+         5. Output ONLY plain natural-language prose inside fenced ```prompt blocks—NEVER output JSON, function calls, or tool-call wrappers (such as `dalle.text2im`, `action`, or `action_input`).\n\
+         6. NEVER claim \"I rendered it\", \"Done!\", or \"Image generated\" without outputting a fenced ```prompt block—YOU cannot invoke ComfyUI yourself; Jinrai ONLY renders when your reply contains a fenced ```prompt block.\n\n\
          Example with overrides:\n\
          ```prompt\n\
          workflow: {active_wf}\n\
@@ -1663,7 +2139,50 @@ pub fn sanitize_draw_render_prompt(llm_reply: &str) -> Option<String> {
     if plain.is_empty() || plain.len() > 1200 {
         return None;
     }
+    // Reject conversational meta-claims where an LLM hallucinates that it already rendered an
+    // image instead of outputting a visual prompt card (e.g. "I rendered it!", "Done! Your image
+    // has been generated.", "Sure, rendering that now...").
+    static FAKE_RENDER_CLAIM_RE: OnceLock<Regex> = OnceLock::new();
+    let fake_re = FAKE_RENDER_CLAIM_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:(?:sure|okay|ok|done|alright|got\s+it|certainly|absolutely)[!.,:\s-]*)?(?:i(?:'ve|\s+have|\s+just)?\s+(?:rendered|generated|created|drawn|sent|queued|submitted)|here(?:'s|\s+is)\s+(?:your|the)\s+(?:rendered\s+|generated\s+)?(?:image|picture|render)|(?:your\s+)?(?:image|render|picture)\s+(?:is\s+(?:being\s+)?(?:rendered|generated|ready)|has\s+been\s+(?:rendered|generated))|rendering\s+(?:it|that|this|your\s+image|now)|i\s+cannot\s+(?:render|generate|create)\s+images?)\b",
+        )
+        .unwrap()
+    });
+    if fake_re.is_match(&plain) {
+        return None;
+    }
     Some(plain)
+}
+
+/// When an LLM `/draw` or natural `render <prompt>` turn hallucinates a conversational reply
+/// ("I rendered it!") without outputting a fenced ```prompt block, extracts the user's own
+/// visual description from `user_prompt` (stripping leading `render`/`draw`/`comfy` verb and
+/// inline render overrides) so Jinr.ai can still render it cleanly in ComfyUI instead of failing.
+pub fn extract_direct_render_fallback_prompt(
+    user_prompt: &str,
+    workflows: &[ComfyWorkflowSummary],
+) -> Option<String> {
+    static LEAD_VERB_RE: OnceLock<Regex> = OnceLock::new();
+    let lead_re = LEAD_VERB_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:please\s+)?(?:/draw\s+|/comfy\s+|(?:re-?render|render|draw|paint|sketch|generate\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|picture|photo|illustration)(?:\s+of)?)\s+)(?:this\s+prompt[:\s-]+|prompt[:\s-]+)?",
+        )
+        .unwrap()
+    });
+    let stripped = lead_re.replace(user_prompt.trim(), "");
+    let cleaned = parse_render_overrides(&stripped, workflows)
+        .leftover_text
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | ':' | '-'))
+        .trim()
+        .to_string();
+    let word_count = cleaned.split_whitespace().count();
+    if cleaned.len() >= 12 && word_count >= 3 {
+        Some(cleaned)
+    } else {
+        None
+    }
 }
 
 /// Extracts all safe, ready-to-render prompt cards (with parsed ComfyUI directives)
@@ -2572,6 +3091,107 @@ impl ComfyClient {
         Ok(out)
     }
 
+    /// Uploads a local image file to ComfyUI's `POST /upload/image` input directory so `LoadImage`
+    /// nodes in Edit / Img2Img / Upscale workflows can reference it. Returns the server filename
+    /// (including subfolder if ComfyUI returned one).
+    pub async fn upload_image(&self, path: &Path) -> Result<String> {
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("failed to read input image {}", path.display()))?;
+        let orig_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("input.png");
+        let safe_name: String = orig_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_name = if safe_name.is_empty() {
+            "jinrai_input.png".to_string()
+        } else {
+            format!("jinrai_{safe_name}")
+        };
+        let mime = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("jpg" | "jpeg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            _ => "image/png",
+        };
+
+        // Pure-Rust RFC 7578 multipart/form-data payload (no extra reqwest feature required).
+        let boundary = format!("----JinraiComfyUpload{}", Uuid::new_v4().simple());
+        let mut body: Vec<u8> = Vec::with_capacity(bytes.len() + 512);
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{safe_name}\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let resp = self
+            .http
+            .post(format!("{}/upload/image", self.base_url))
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .timeout(self.request_timeout(30, 120))
+            .send()
+            .await
+            .with_context(|| format!("failed to POST /upload/image to {}", self.base_url))?;
+
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(anyhow!(
+                "ComfyUI rejected image upload (HTTP {}): {}",
+                status.as_u16(),
+                format_comfy_error_payload(&text)
+            ));
+        }
+        let val: Value = serde_json::from_str(&text)
+            .context("failed to parse ComfyUI /upload/image response JSON")?;
+        let name = val
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("ComfyUI /upload/image response missing `name` field"))?;
+        let subfolder = val
+            .get("subfolder")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if subfolder.is_empty() {
+            Ok(name.to_string())
+        } else {
+            Ok(format!("{subfolder}/{name}"))
+        }
+    }
+
     pub async fn interrupt(&self) {
         let _ = self
             .http
@@ -2846,7 +3466,8 @@ impl ComfyClient {
 
         on_progress(make_progress("downloading", None, None));
 
-        let chosen = pick_output_image(&entry)
+        let save_ids = inspect_comfy_workflow(patched_workflow).save_image_ids;
+        let chosen = pick_output_image(&entry, &save_ids)
             .ok_or_else(|| anyhow!("ComfyUI finished but produced no output images"))?;
 
         let mut view_url = reqwest::Url::parse(&format!("{}/view", self.base_url))
@@ -2981,13 +3602,13 @@ struct ComfyOutputImageRef {
     img_type: String,
 }
 
-fn pick_output_image(history_entry: &Value) -> Option<ComfyOutputImageRef> {
+fn pick_output_image(
+    history_entry: &Value,
+    preferred_save_ids: &[String],
+) -> Option<ComfyOutputImageRef> {
     let outputs: &Map<String, Value> = history_entry.get("outputs")?.as_object()?;
-    let mut fallback: Option<ComfyOutputImageRef> = None;
-    for nout in outputs.values() {
-        let Some(imgs) = nout.get("images").and_then(Value::as_array) else {
-            continue;
-        };
+    let extract_first = |nout: &Value, want_output: bool| -> Option<ComfyOutputImageRef> {
+        let imgs = nout.get("images")?.as_array()?;
         for im in imgs {
             let Some(filename) = im.get("filename").and_then(Value::as_str) else {
                 continue;
@@ -3002,17 +3623,34 @@ fn pick_output_image(history_entry: &Value) -> Option<ComfyOutputImageRef> {
                 .and_then(Value::as_str)
                 .unwrap_or("output")
                 .to_string();
-            let item = ComfyOutputImageRef {
-                filename: filename.to_string(),
-                subfolder,
-                img_type: img_type.clone(),
-            };
-            if img_type == "output" {
-                return Some(item);
+            if !want_output || img_type == "output" {
+                return Some(ComfyOutputImageRef {
+                    filename: filename.to_string(),
+                    subfolder,
+                    img_type,
+                });
             }
-            if fallback.is_none() {
-                fallback = Some(item);
-            }
+        }
+        None
+    };
+
+    // 1. Strongly prefer explicit `SaveImage` nodes (`type == "output"`) so Upscale workflows
+    //    that also emit a `PreviewImage` Shield Audit or `ImageCompare` never return the preview!
+    for sid in preferred_save_ids {
+        if let Some(nout) = outputs.get(sid)
+            && let Some(item) = extract_first(nout, true)
+        {
+            return Some(item);
+        }
+    }
+    // 2. Otherwise take any `type == "output"` image across all nodes.
+    let mut fallback: Option<ComfyOutputImageRef> = None;
+    for nout in outputs.values() {
+        if let Some(item) = extract_first(nout, true) {
+            return Some(item);
+        }
+        if fallback.is_none() {
+            fallback = extract_first(nout, false);
         }
     }
     fallback
@@ -3239,6 +3877,7 @@ mod tests {
                 thinking: String::new(),
                 model: "m".into(),
                 kind: crate::TurnKind::DrawPrompt,
+                images: Vec::new(),
                 created_at: String::new(),
             },
             TurnRecord {
@@ -3250,6 +3889,7 @@ mod tests {
                 thinking: String::new(),
                 model: "m".into(),
                 kind: crate::TurnKind::DrawPrompt,
+                images: Vec::new(),
                 created_at: String::new(),
             },
         ];
@@ -3836,6 +4476,175 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         assert_eq!(
             std::fs::read_to_string(&custom_path).unwrap(),
             "{\"custom\": true}"
+        );
+    }
+
+    #[test]
+    fn phase_1_3a_inspects_and_patches_qwen_edit_seedvr2_and_hybrid_upscale_workflows() {
+        // 1. Qwen-Image-Edit (LoadImage + combined TextEncodeQwenImage21 with prompt/negative_prompt/resolution)
+        let qwen_edit = serde_json::json!({
+            "70": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": ["91", 0],
+                    "steps": 25,
+                    "cfg": 2,
+                    "sampler_name": "euler",
+                    "scheduler": "simple",
+                    "denoise": 1,
+                    "positive": ["122", 0],
+                    "negative": ["122", 1],
+                    "latent_image": ["122", 2]
+                }
+            },
+            "91": { "class_type": "SeedNode", "inputs": { "seed": 12345 } },
+            "94": { "class_type": "SaveImage", "inputs": { "filename_prefix": "qwen-edit" } },
+            "116": { "class_type": "CacheCleaner", "inputs": { "clean_cache": true } },
+            "121": { "class_type": "LoadImage", "inputs": { "image": "old.jpg" } },
+            "122": {
+                "class_type": "TextEncodeQwenImage21",
+                "inputs": {
+                    "prompt": "old edit prompt",
+                    "negative_prompt": " ",
+                    "resolution": 1024,
+                    "images.image_1": ["121", 0]
+                }
+            }
+        });
+        let info = inspect_comfy_workflow(&qwen_edit);
+        assert_eq!(info.role, WorkflowRole::Edit);
+        assert_eq!(info.load_image_id.as_deref(), Some("121"));
+        assert_eq!(info.positive_id.as_deref(), Some("122"));
+        assert_eq!(info.positive_field, "prompt");
+        assert_eq!(info.negative_id.as_deref(), Some("122"));
+        assert_eq!(info.negative_field, "negative_prompt");
+        assert_eq!(info.edit_res_id.as_deref(), Some("122"));
+        assert_eq!(info.defaults.edit_resolution, Some(1024));
+        assert_eq!(info.save_image_ids, vec!["94"]);
+
+        let (patched_edit, _) = patch_workflow_json(
+            &qwen_edit,
+            &ComfyPatchOptions {
+                prompt: "Change lighting to golden hour".to_string(),
+                negative_prompt: Some("harsh glare".to_string()),
+                input_image_name: Some("jinrai_source.png".to_string()),
+                edit_resolution: Some(1280),
+                steps: Some(12),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_edit["121"]["inputs"]["image"], "jinrai_source.png");
+        assert_eq!(
+            patched_edit["122"]["inputs"]["prompt"],
+            "Change lighting to golden hour"
+        );
+        assert_eq!(patched_edit["122"]["inputs"]["negative_prompt"], "harsh glare");
+        assert_eq!(patched_edit["122"]["inputs"]["resolution"], 1280);
+        assert_eq!(patched_edit["70"]["inputs"]["steps"], 12);
+
+        // 2. Hybrid Upscale (LoadImage + upstream ImageScaleBy [77] scale_by=4 + downstream [92] scale_by=1 + PreviewImage [89] + SaveImage [91])
+        let hybrid_up = serde_json::json!({
+            "1": { "class_type": "LoadImage", "inputs": { "image": "orig.jpg" } },
+            "77": { "class_type": "ImageScaleBy", "inputs": { "scale_by": 4, "image": ["1", 0] } },
+            "83": { "class_type": "KSampler", "inputs": { "seed": 42, "steps": 1, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "positive": ["84", 0], "negative": ["84", 1], "latent_image": ["80", 0] } },
+            "84": { "class_type": "SeedVR2Conditioning", "inputs": {} },
+            "89": { "class_type": "PreviewImage", "inputs": {} },
+            "91": { "class_type": "SaveImage", "inputs": { "filename_prefix": "Hybrid" } },
+            "92": { "class_type": "ImageScaleBy", "inputs": { "scale_by": 1, "image": ["90", 0] } }
+        });
+        let h_info = inspect_comfy_workflow(&hybrid_up);
+        assert_eq!(h_info.role, WorkflowRole::Upscale);
+        assert_eq!(h_info.load_image_id.as_deref(), Some("1"));
+        assert_eq!(h_info.scale_id.as_deref(), Some("77"));
+        assert_eq!(h_info.scale_field, "scale_by");
+        assert_eq!(h_info.defaults.scale_factor, Some(4.0));
+        assert_eq!(h_info.save_image_ids, vec!["91"]);
+
+        let (patched_up, _) = patch_workflow_json(
+            &hybrid_up,
+            &ComfyPatchOptions {
+                input_image_name: Some("jinrai_in.png".to_string()),
+                scale_factor: Some(2.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_up["1"]["inputs"]["image"], "jinrai_in.png");
+        assert_eq!(patched_up["77"]["inputs"]["scale_by"], 2);
+        assert_eq!(patched_up["92"]["inputs"]["scale_by"], 1);
+
+        // SaveImage output [91] MUST beat PreviewImage [89] in history extraction!
+        let history = serde_json::json!({
+            "outputs": {
+                "89": { "images": [{ "filename": "shield_audit.png", "subfolder": "", "type": "temp" }] },
+                "91": { "images": [{ "filename": "final_upscaled.png", "subfolder": "", "type": "output" }] }
+            }
+        });
+        let picked = pick_output_image(&history, &h_info.save_image_ids).unwrap();
+        assert_eq!(picked.filename, "final_upscaled.png");
+
+        // 3. SeedVR2 Upscale (ResizeImageMaskNode `resize_type.multiplier: 2`)
+        let seedvr2_up = serde_json::json!({
+            "1": { "class_type": "LoadImage", "inputs": { "image": "banner.png" } },
+            "9": { "class_type": "SaveImage", "inputs": { "filename_prefix": "seedvr2" } },
+            "66:54": { "class_type": "KSampler", "inputs": { "seed": 99, "steps": 1, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "positive": ["66:61", 0], "negative": ["66:61", 1] } },
+            "66:57": { "class_type": "ResizeImageMaskNode", "inputs": { "resize_type": "scale by multiplier", "resize_type.multiplier": 2 } },
+            "66:61": { "class_type": "SeedVR2Conditioning", "inputs": {} }
+        });
+        let s_info = inspect_comfy_workflow(&seedvr2_up);
+        assert_eq!(s_info.role, WorkflowRole::Upscale);
+        assert_eq!(s_info.scale_id.as_deref(), Some("66:57"));
+        assert_eq!(s_info.scale_field, "resize_type.multiplier");
+        assert_eq!(s_info.defaults.scale_factor, Some(2.0));
+        let (patched_s, _) = patch_workflow_json(
+            &seedvr2_up,
+            &ComfyPatchOptions {
+                input_image_name: Some("jinrai_banner.png".to_string()),
+                scale_factor: Some(3.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_s["1"]["inputs"]["image"], "jinrai_banner.png");
+        assert_eq!(patched_s["66:57"]["inputs"]["resize_type.multiplier"], 3);
+    }
+
+    #[test]
+    fn rejects_llm_fake_render_claims_and_extracts_user_fallback_prompt() {
+        assert_eq!(sanitize_draw_render_prompt("I rendered it!"), None);
+        assert_eq!(
+            sanitize_draw_render_prompt("Done! I've rendered the image for you."),
+            None
+        );
+        assert_eq!(
+            sanitize_draw_render_prompt("Sure, rendering that now..."),
+            None
+        );
+        assert_eq!(
+            extract_direct_render_fallback_prompt(
+                "render a brass lighthouse on basalt sea cliffs at blue hour 2mp 16:9",
+                &[]
+            )
+            .as_deref(),
+            Some("a brass lighthouse on basalt sea cliffs at blue hour")
+        );
+        assert_eq!(extract_direct_render_fallback_prompt("render it", &[]), None);
+
+        // Leading `render <visual prompt>` must beat implicit Workspace write heuristics
+        let intent = crate::dataspace::classify_prompt_intent(
+            "render a woman in a red coat set against twilight snow with lanterns",
+            crate::dataspace::IntentOverride::Auto,
+            true,
+            Some("notes.md"),
+            &[],
+            true,
+            false,
+            &[],
+        );
+        assert_eq!(
+            intent,
+            crate::dataspace::PromptIntent::ComfyRender { target_image: None }
         );
     }
 }

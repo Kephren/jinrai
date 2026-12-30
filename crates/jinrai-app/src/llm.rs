@@ -56,16 +56,298 @@ impl JinraiApp {
             .and_then(|m| m.supports_thinking)
     }
 
+    /// Looks up cached/catalog vision capability for the currently selected `(provider, model)`.
+    pub(crate) fn active_model_probed_vision(&self) -> Option<bool> {
+        let model = self.llm.selected_model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        let key = (self.llm.active_provider_id.clone(), model.to_string());
+        if let Some(&cached) = self.llm.vision_caps_cache.get(&key) {
+            return Some(cached);
+        }
+        self.llm
+            .models
+            .iter()
+            .find(|m| m.name == model)
+            .and_then(|m| m.supports_vision)
+    }
+
     /// Computes effective capabilities for the active `(provider, model)` incorporating live
-    /// probed metadata (Ollama `/api/show`, OpenRouter `supported_parameters`, `llama-server /props`).
+    /// probed metadata (Ollama `/api/show`, OpenRouter `supported_parameters`/`architecture`,
+    /// `llama-server /props`).
     pub(crate) fn active_provider_capabilities(&self) -> ProviderCapabilities {
         let prov = self.active_llm_provider();
-        provider_capabilities_with_probe(
+        provider_capabilities_with_probes(
             &prov,
             &self.llm.selected_model,
             self.llm.thinking_enabled,
             self.active_model_probed_thinking(),
+            self.active_model_probed_vision(),
         )
+    }
+
+    /// Attaches one or more local image paths to the current Prompt for Vision LLM chat
+    /// (persisting external copies safely inside the session's media folder so Results thumbnails
+    /// never break, capped at `VISION_MAX_ATTACHMENTS_PER_TURN`).
+    pub(crate) fn attach_vision_images(
+        &mut self,
+        paths: &[PathBuf],
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        if paths.is_empty() {
+            return 0;
+        }
+        let sess_name = self.active_session_name();
+        let out_dir = self.config.comfyui.output_dir.clone();
+        let persisted = match import_images_into_session_gallery(&out_dir, &sess_name, paths) {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => {
+                self.status_text = SharedString::from(
+                    "No supported images found (.png, .jpg, .jpeg, .webp)",
+                );
+                cx.notify();
+                return 0;
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Could not attach image: {err}"));
+                cx.notify();
+                return 0;
+            }
+        };
+
+        // Leaving chained ComfyUI Image Edit mode cleanly if user explicitly attaches for Vision
+        self.comfy.editing_source_image = None;
+        let mut added = 0usize;
+        for p in persisted {
+            if self.prompt.vision_images.len() >= VISION_MAX_ATTACHMENTS_PER_TURN {
+                break;
+            }
+            if !self.prompt.vision_images.contains(&p) {
+                self.prompt.vision_images.push(p);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.deck.selects_dirty = true;
+            self.refresh_deck_items();
+            self.hydrate_visible_deck_items(cx);
+            let caps = self.active_provider_capabilities();
+            let count = self.prompt.vision_images.len();
+            if !caps.supports_vision && !self.llm.selected_model.is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "Attached {count} image{} — note: `{}` may not support vision",
+                    if count == 1 { "" } else { "s" },
+                    self.llm.selected_model
+                ));
+            } else {
+                self.status_text = SharedString::from(format!(
+                    "Attached {count} image{} for Vision chat",
+                    if count == 1 { "" } else { "s" }
+                ));
+            }
+        } else if self.prompt.vision_images.len() >= VISION_MAX_ATTACHMENTS_PER_TURN {
+            self.status_text = SharedString::from(format!(
+                "Maximum {VISION_MAX_ATTACHMENTS_PER_TURN} images per turn reached"
+            ));
+        }
+        if let Some(w) = window {
+            self.prompt.input.update(cx, |ed, cx| ed.focus(w, cx));
+        }
+        cx.notify();
+        added
+    }
+
+    pub(crate) fn remove_vision_image(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.prompt.vision_images.len() {
+            self.prompt.vision_images.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_vision_images(&mut self, cx: &mut Context<Self>) {
+        if !self.prompt.vision_images.is_empty() {
+            self.prompt.vision_images.clear();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn prompt_attach_vision_images(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Attach Image(s) for Vision Chat")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.attach_vision_images(&paths, Some(window), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Intercepts `InputPaste` (`Ctrl+V` / `⌘V`) when the Prompt editor is focused and the
+    /// clipboard holds an image (screenshot or copied image file), persisting it into the
+    /// session's media folder and staging it in `prompt.vision_images`.
+    /// Returns `false` when clipboard contains text so standard text paste proceeds untouched.
+    pub(crate) fn try_paste_clipboard_image_into_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.has_blocking_modal_overlay()
+            || self.workspace.editing_file.is_some()
+            || self.doc.active_table_editor.is_some()
+            || self.ai_drawer.open
+            || !self.prompt.input.focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        let Some(clip) = cx.read_from_clipboard() else {
+            return false;
+        };
+        // If clipboard has non-empty plain text, let normal text paste run.
+        if clip.text().is_some_and(|t| !t.trim().is_empty()) {
+            return false;
+        }
+
+        // 1. Check for raw clipboard image bytes (screenshots / Copy Image)
+        for entry in clip.entries() {
+            if let ClipboardEntry::Image(img) = entry
+                && !img.bytes.is_empty()
+            {
+                let base_dir = expand_tilde_path(&self.config.comfyui.output_dir);
+                let sess_slug = sanitize_session_folder(&self.active_session_name());
+                let dest_dir = base_dir.join(&sess_slug);
+                if std::fs::create_dir_all(&dest_dir).is_err() {
+                    return false;
+                }
+                let ext = match img.format {
+                    ImageFormat::Jpeg => "jpg",
+                    ImageFormat::Webp => "webp",
+                    _ => "png",
+                };
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let dst = dest_dir.join(format!("clipboard_{ts}.{ext}"));
+                if std::fs::write(&dst, &img.bytes).is_ok() {
+                    self.attach_vision_images(&[dst], Some(window), cx);
+                    return true;
+                }
+            }
+        }
+
+        // 2. Check for copied image file paths (`ExternalPaths`)
+        let mut ext_imgs: Vec<PathBuf> = Vec::new();
+        for entry in clip.entries() {
+            if let ClipboardEntry::ExternalPaths(ep) = entry {
+                for p in ep.paths() {
+                    if p.is_file() && is_supported_image_ext(p) {
+                        ext_imgs.push(p.clone());
+                    }
+                }
+            }
+        }
+        if !ext_imgs.is_empty() {
+            self.attach_vision_images(&ext_imgs, Some(window), cx);
+            return true;
+        }
+        false
+    }
+
+    /// 1-click flip: switch a staged Vision image straight into chained ComfyUI Image Edit mode.
+    pub(crate) fn flip_vision_image_to_comfy_edit(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.prompt.vision_images.get(idx).cloned() else {
+            return;
+        };
+        self.prompt.vision_images.clear();
+        self.start_edit_image_from_path(path, window, cx);
+    }
+
+    /// 1-click flip: switch the active ComfyUI Image Edit source straight into Vision LLM chat.
+    pub(crate) fn flip_comfy_edit_to_vision(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.comfy.editing_source_image.take() else {
+            return;
+        };
+        self.attach_vision_images(&[path], Some(window), cx);
+    }
+
+    /// Runs a 1-click Vision quick action (`/describe`, `/critique`, `/reverse-prompt`) against
+    /// currently staged Vision image(s) (or Active Image fallback), using any non-slash text
+    /// currently typed in the Prompt editor as the optional `[focus]` / `[notes]` argument.
+    pub(crate) fn run_vision_quick_action(
+        &mut self,
+        kind: VisionActionKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.prompt.input.read(cx).value().to_string();
+        let trimmed = draft.trim();
+        let cmd_line = if trimmed.is_empty() || trimmed.starts_with('/') {
+            kind.slash_cmd().to_string()
+        } else {
+            format!("{} {}", kind.slash_cmd(), trimmed)
+        };
+        self.send_prompt_from_text(cmd_line, true, window, cx);
+    }
+
+    /// Attaches a specific image from Gallery/Results/Lightbox and immediately executes a Vision
+    /// action (`/describe`, `/critique`, or `/reverse-prompt`) without clobbering the Prompt draft.
+    pub(crate) fn run_vision_action_on_image(
+        &mut self,
+        path: PathBuf,
+        kind: VisionActionKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt.vision_images.clear();
+        if self.attach_vision_images(&[path], Some(window), cx) == 0 {
+            return;
+        }
+        self.send_prompt_from_text(kind.slash_cmd().to_string(), false, window, cx);
+    }
+
+    /// 1-click Vision A/B Compare directly from Deck Compare: attaches slots A and B in order
+    /// and dispatches `/compare` without clobbering any unsent Prompt draft.
+    pub(crate) fn run_deck_compare_in_vision(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(a), Some(b)) = (
+            self.deck.compare_a.as_ref().filter(|p| p.is_file()).cloned(),
+            self.deck.compare_b.as_ref().filter(|p| p.is_file()).cloned(),
+        ) else {
+            self.status_text = SharedString::from(
+                "Pick both Image A and Image B in Deck Compare first",
+            );
+            cx.notify();
+            return;
+        };
+        self.prompt.vision_images.clear();
+        self.prompt.vision_images.push(a);
+        self.prompt.vision_images.push(b);
+        self.send_prompt_from_text("/compare".to_string(), false, window, cx);
     }
 
     /// Automatically syncs `llm.thinking_enabled` to the active model's thinking capability without
@@ -97,7 +379,10 @@ impl JinraiApp {
             return;
         }
         let model = self.llm.selected_model.trim().to_string();
-        if model.is_empty() || self.active_model_probed_thinking().is_some() {
+        if model.is_empty()
+            || (self.active_model_probed_thinking().is_some()
+                && self.active_model_probed_vision().is_some())
+        {
             return;
         }
         let pid = prov.id.clone();
@@ -106,21 +391,32 @@ impl JinraiApp {
         let global_online = self.config.providers.global_online;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let res = rt
+            let (thinking_res, vision_res) = rt
                 .spawn(async move {
-                    probe_provider_model_thinking(&prov, &model, api_key.as_deref(), global_online)
-                        .await
+                    probe_provider_model_capabilities(
+                        &prov,
+                        &model,
+                        api_key.as_deref(),
+                        global_online,
+                    )
+                    .await
                 })
                 .await
-                .ok()
-                .flatten();
-            let Some(supports) = res else {
+                .unwrap_or((None, None));
+            if thinking_res.is_none() && vision_res.is_none() {
                 return;
-            };
+            }
             let _ = this.update(cx, |app, cx| {
-                app.llm
-                    .thinking_caps_cache
-                    .insert((pid.clone(), model_queried.clone()), supports);
+                if let Some(supports) = thinking_res {
+                    app.llm
+                        .thinking_caps_cache
+                        .insert((pid.clone(), model_queried.clone()), supports);
+                }
+                if let Some(supports_v) = vision_res {
+                    app.llm
+                        .vision_caps_cache
+                        .insert((pid.clone(), model_queried.clone()), supports_v);
+                }
                 if app.llm.active_provider_id == pid
                     && app.llm.selected_model.trim() == model_queried
                 {
@@ -464,6 +760,18 @@ impl JinraiApp {
             ProvidersModalTab::ComfyUi => {
                 self.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
             }
+            ProvidersModalTab::ComfyEdit => {
+                if let Some(stem) = self.active_comfy_edit_workflow_stem() {
+                    self.config.comfyui.apply_workflow_profile(&stem);
+                    self.comfy.params_dirty = true;
+                }
+            }
+            ProvidersModalTab::ComfyUpscale => {
+                if let Some(stem) = self.active_comfy_upscale_workflow_stem() {
+                    self.config.comfyui.apply_workflow_profile(&stem);
+                    self.comfy.params_dirty = true;
+                }
+            }
             ProvidersModalTab::Semantic => {}
         }
         cx.notify();
@@ -643,7 +951,9 @@ impl JinraiApp {
                 self.comfy.edit_id = id;
                 self.delete_edited_comfy_profile(window, cx);
             }
-            ProvidersModalTab::Semantic => {}
+            ProvidersModalTab::ComfyEdit
+            | ProvidersModalTab::ComfyUpscale
+            | ProvidersModalTab::Semantic => {}
         }
     }
 
@@ -1183,6 +1493,11 @@ impl JinraiApp {
                                     app.llm
                                         .thinking_caps_cache
                                         .insert((prov_id.clone(), m.name.clone()), st);
+                                }
+                                if let Some(sv) = m.supports_vision {
+                                    app.llm
+                                        .vision_caps_cache
+                                        .insert((prov_id.clone(), m.name.clone()), sv);
                                 }
                             }
                             app.llm.models = models.clone();
@@ -1840,14 +2155,11 @@ impl JinraiApp {
             repair_prompt = format!("{live_ctx}\n\n{repair_prompt}");
         }
         let messages = vec![
-            ChatMessage {
-                role: "system".to_string(),
-                content: "You are repairing a single syntax or schema error in a Jinrai structured edit block. Return ONLY the single corrected fenced block with no extra commentary.".to_string(),
-            },
-            ChatMessage {
-                role: "user".to_string(),
-                content: repair_prompt,
-            },
+            ChatMessage::text(
+                "system",
+                "You are repairing a single syntax or schema error in a Jinrai structured edit block. Return ONLY the single corrected fenced block with no extra commentary.",
+            ),
+            ChatMessage::text("user", repair_prompt),
         ];
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2162,6 +2474,11 @@ impl JinraiApp {
                                         .thinking_caps_cache
                                         .insert((prov_id_for_filter.clone(), m.name.clone()), st);
                                 }
+                                if let Some(sv) = m.supports_vision {
+                                    app.llm
+                                        .vision_caps_cache
+                                        .insert((prov_id_for_filter.clone(), m.name.clone()), sv);
+                                }
                             }
                             app.llm.models = models;
                             app.sync_thinking_to_active_model();
@@ -2400,15 +2717,17 @@ impl JinraiApp {
 
 
     pub(crate) fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.llm.busy {
-            return;
-        }
         // In Prompt Table Editor or File-Editor mode, Ctrl+Enter commits straight to disk!
         if self.doc.active_table_editor.is_some() {
-            self.save_table_editor_to_disk(true, Some(window), cx);
+            if !self.llm.busy {
+                self.save_table_editor_to_disk(true, Some(window), cx);
+            }
             return;
         }
         if self.workspace.editing_file.is_some() {
+            if self.llm.busy {
+                return;
+            }
             // Safety guard: never overwrite an XML/JSON/YAML/MD file with a single-line Jinrai
             // slash command (e.g. `/yank ...` or `/go ...`) typed while still in snippet/file edit mode!
             let raw_buf = self.prompt.input.read(cx).value().to_string();
@@ -2428,6 +2747,38 @@ impl JinraiApp {
             self.save_ws_file_from_prompt(true, false, window, cx);
             return;
         }
+        // In Image Edit mode (source image attached above Prompt), Ctrl+Enter ALWAYS dispatches
+        // directly to ComfyUI Image Edit with ZERO LLM involvement — even if LLM is busy —
+        // unless the user typed an unrelated slash command (like `/help` or `/model`).
+        if let Some(edit_src) = self.comfy.editing_source_image.clone() {
+            let raw = self.prompt.input.read(cx).value().trim().to_string();
+            if raw.is_empty() {
+                self.status_text = SharedString::from("Type an edit instruction for Image Edit");
+                cx.notify();
+                return;
+            }
+            if let Some((spec, _)) = parse_slash_command(&raw) {
+                if spec.cmd == "/comfy" {
+                    match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                        Ok(p) => {
+                            self.dispatch_edit_image_from_prompt(edit_src, p.body, window, cx);
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                // Other slash commands (/help, /model, /edit-image, /upscale-image, etc.) fall through normally.
+            } else {
+                self.dispatch_edit_image_from_prompt(edit_src, raw, window, cx);
+                return;
+            }
+        }
+        if self.llm.busy {
+            return;
+        }
         let prompt = self.prompt.input.read(cx).value().trim().to_string();
         self.send_prompt_from_text(prompt, true, window, cx);
     }
@@ -2444,15 +2795,14 @@ impl JinraiApp {
             return;
         }
         prompt = prompt.trim().to_string();
-        if prompt.is_empty() {
+        let has_staged_vision = !self.prompt.vision_images.is_empty();
+        if prompt.is_empty() && !has_staged_vision {
             return;
         }
-        self.prompt.slash_matches.clear();
-        self.prompt.predictive_popup_open = false;
-        self.prompt.predictive_items.clear();
-        self.prompt.history_popup_open = false;
-        self.prompt.history_cursor = None;
-        self.prompt.ghost_suggestion = None;
+        if prompt.is_empty() && has_staged_vision {
+            prompt = "Describe this image.".to_string();
+        }
+        self.clear_prompt_transient_ui();
 
         let Some(SlashPromptPrep {
             force_ws_write,
@@ -2464,6 +2814,7 @@ impl JinraiApp {
             mut lock_online_off_for_turn,
             guide_footer,
             mut reply_turn_kind,
+            consume_vision_images,
         }) = self.try_dispatch_slash_or_direct(&mut prompt, clear_main_prompt, window, cx) else {
             return;
         };
@@ -2531,6 +2882,14 @@ impl JinraiApp {
         let session_id = self.active_session_id.clone();
         self.record_prompt_history_entry(&prompt);
         self.prompt.session_vocab = extract_session_vocab(&self.turns, &self.prompt.history, 300);
+        let attached_vision: Vec<String> = if clear_main_prompt || consume_vision_images {
+            std::mem::take(&mut self.prompt.vision_images)
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let edit_splice_target = self.prompt.editing_turn.take();
         let in_place_turn_id: Option<String> = if let Some((edit_tid, _edit_seq, _entry_num)) =
             edit_splice_target
@@ -2540,7 +2899,15 @@ impl JinraiApp {
             self.turns = self.store.list_turns(&session_id).unwrap_or_default();
             Some(edit_tid)
         } else {
-            if let Ok(turn) = self.store.append_turn(&session_id, "user", &prompt, "", "") {
+            if let Ok(turn) = self.store.append_turn_with_kind_and_images(
+                &session_id,
+                "user",
+                &prompt,
+                "",
+                "",
+                TurnKind::Chat,
+                &attached_vision,
+            ) {
                 self.turns.push(turn);
             }
             None
@@ -2663,10 +3030,7 @@ impl JinraiApp {
             self.workspace.dir.is_some(),
             image_context_active,
         ) {
-            messages.push(ChatMessage {
-                role: "system".to_string(),
-                content: skill_msg,
-            });
+            messages.push(ChatMessage::text("system", skill_msg));
         }
         let mut pre_focus_structured: Option<(Option<String>, Option<usize>)> = None;
         let mut active_table_ctx: Option<String> = None;
@@ -2687,10 +3051,7 @@ impl JinraiApp {
                     build_pinned_context_system_message(&resolved_pins, target_ws_doc.as_deref())
                 {
                     active_covered_by_pin = covers_active;
-                    messages.push(ChatMessage {
-                        role: "system".to_string(),
-                        content: pin_msg,
-                    });
+                    messages.push(ChatMessage::text("system", pin_msg));
                 }
                 self.workspace.pinned_resolved = resolved_pins;
             }
@@ -2736,16 +3097,10 @@ impl JinraiApp {
                 pack_budget,
             ) {
                 if !pack.stable_prefix.is_empty() {
-                    messages.push(ChatMessage {
-                        role: "system".to_string(),
-                        content: pack.stable_prefix,
-                    });
+                    messages.push(ChatMessage::text("system", pack.stable_prefix));
                 }
                 if !pack.scene_context.is_empty() {
-                    messages.push(ChatMessage {
-                        role: "system".to_string(),
-                        content: pack.scene_context,
-                    });
+                    messages.push(ChatMessage::text("system", pack.scene_context));
                 }
             }
 
@@ -2781,10 +3136,7 @@ impl JinraiApp {
                     ));
                 }
                 active_table_ctx = Some(tbl_ctx.clone());
-                messages.push(ChatMessage {
-                    role: "system".to_string(),
-                    content: tbl_ctx,
-                });
+                messages.push(ChatMessage::text("system", tbl_ctx));
                 // Prevent generic `jinrai-file` workspace instructions from overriding
                 // `jinrai-table` surgical patch instructions (which caused LLMs to emit
                 // XML inside `jinrai-file path="...xlsx"`).
@@ -2826,10 +3178,7 @@ impl JinraiApp {
                 let struct_ctx =
                     build_structured_context_for_llm(&doc, &prompt, sel_node, ws_write_armed);
                 active_structured_ctx = Some(struct_ctx.clone());
-                messages.push(ChatMessage {
-                    role: "system".to_string(),
-                    content: struct_ctx,
-                });
+                messages.push(ChatMessage::text("system", struct_ctx));
                 structured_surgical_handled = true;
             }
 
@@ -2851,10 +3200,10 @@ impl JinraiApp {
                 } else {
                     0
                 };
-                messages.push(ChatMessage {
-                    role: "system".to_string(),
-                    content: build_pdf_context_for_llm(&pdf, &prompt, page_idx),
-                });
+                messages.push(ChatMessage::text(
+                    "system",
+                    build_pdf_context_for_llm(&pdf, &prompt, page_idx),
+                ));
                 structured_surgical_handled = true;
             }
 
@@ -2875,10 +3224,10 @@ impl JinraiApp {
                     .as_ref()
                     .filter(|h| h.rel_path == rel)
                     .and_then(|_| self.doc.active_html_section);
-                messages.push(ChatMessage {
-                    role: "system".to_string(),
-                    content: build_html_context_for_llm(&html, &prompt, sec_idx),
-                });
+                messages.push(ChatMessage::text(
+                    "system",
+                    build_html_context_for_llm(&html, &prompt, sec_idx),
+                ));
                 structured_surgical_handled = true;
             }
 
@@ -2900,10 +3249,10 @@ impl JinraiApp {
                     .as_ref()
                     .filter(|w| w.rel_path == rel)
                     .and_then(|_| self.doc.active_word_section);
-                messages.push(ChatMessage {
-                    role: "system".to_string(),
-                    content: build_word_doc_context_for_llm(&word, &prompt, sec_idx),
-                });
+                messages.push(ChatMessage::text(
+                    "system",
+                    build_word_doc_context_for_llm(&word, &prompt, sec_idx),
+                ));
                 structured_surgical_handled = true;
             }
 
@@ -2925,10 +3274,10 @@ impl JinraiApp {
                 } else {
                     0
                 };
-                messages.push(ChatMessage {
-                    role: "system".to_string(),
-                    content: build_deck_context_for_llm(&deck, &prompt, slide_idx),
-                });
+                messages.push(ChatMessage::text(
+                    "system",
+                    build_deck_context_for_llm(&deck, &prompt, slide_idx),
+                ));
                 structured_surgical_handled = true;
             }
 
@@ -2948,20 +3297,14 @@ impl JinraiApp {
                     &self.workspace.files,
                     ws_write_armed,
                 );
-                messages.push(ChatMessage {
-                    role: "system".to_string(),
-                    content: sys_prompt,
-                });
+                messages.push(ChatMessage::text("system", sys_prompt));
             }
         }
         if let Some((tgt, line)) = pre_focus_structured {
             self.focus_structured_post_save(tgt.as_deref(), line, cx);
         }
         if let Some(extra_sys) = extra_system_prompt {
-            messages.push(ChatMessage {
-                role: "system".to_string(),
-                content: extra_sys,
-            });
+            messages.push(ChatMessage::text("system", extra_sys));
         }
         // Phase 27 + FSM intent scoping: inject the canonical Living Active Image Prompt (and
         // effective Negative Prompt) ONLY when this turn is image/render-related so it empowers
@@ -3125,24 +3468,18 @@ impl JinraiApp {
                                 .as_ref()
                                 .map(|(u, t)| (u.as_str(), t.as_str())),
                         );
-                        final_messages.insert(
-                            0,
-                            ChatMessage {
-                                role: "system".to_string(),
-                                content: web_ctx,
-                            },
-                        );
+                        final_messages.insert(0, ChatMessage::text("system", web_ctx));
                     }
                     Ok(_) => {}
                     Err(err) => {
                         final_messages.insert(
                             0,
-                            ChatMessage {
-                                role: "system".to_string(),
-                                content: format!(
+                            ChatMessage::text(
+                                "system",
+                                format!(
                                     "Live web search was unavailable ({err}). Answer honestly from local knowledge and note that live search could not be reached."
                                 ),
-                            },
+                            ),
                         );
                     }
                 }
@@ -3435,9 +3772,28 @@ impl JinraiApp {
                                 }
                             }
                             if auto_render_after_draw && app.comfy.diffusion_enabled {
-                                let render_cards =
+                                let mut render_cards =
                                     sanitize_draw_render_cards(&content, &app.comfy.workflows);
+                                let mut used_user_fallback = false;
+                                if render_cards.is_empty()
+                                    && let Some(fallback_prompt) =
+                                        extract_direct_render_fallback_prompt(
+                                            &prompt,
+                                            &app.comfy.workflows,
+                                        )
+                                {
+                                    render_cards.push(ParsedPromptCard {
+                                        prompt: fallback_prompt,
+                                        overrides: RenderOverrides::default(),
+                                    });
+                                    used_user_fallback = true;
+                                }
                                 if !render_cards.is_empty() {
+                                    if used_user_fallback {
+                                        app.status_text = SharedString::from(
+                                            "Model omitted ```prompt card — rendering your prompt directly in ComfyUI",
+                                        );
+                                    }
                                     app.sync_results_views(None, cx);
                                     if splice_tid.is_none() && app.results.autoscroll {
                                         app.results.scroll.scroll_to_bottom();
@@ -3458,9 +3814,19 @@ impl JinraiApp {
                                     );
                                     return;
                                 } else {
-                                    app.status_text = SharedString::from(
-                                        "Skipped ComfyUI render — reply wasn't a visual prompt block (use /comfy <prompt> to render directly)",
-                                    );
+                                    let warn_msg = "⚠ Model replied without a ```prompt card, so ComfyUI did not run. Use Alt+Enter or /comfy <prompt> to render directly.";
+                                    if let Ok(turn) = app.store.append_turn(
+                                        &session_id,
+                                        "error",
+                                        warn_msg,
+                                        "",
+                                        "ComfyUI",
+                                    ) && app.active_session_id == session_id
+                                    {
+                                        app.turns.push(turn);
+                                        app.sync_results_views(None, cx);
+                                    }
+                                    app.status_text = SharedString::from(warn_msg);
                                 }
                             }
                             if auto_render_mood_strip && app.comfy.diffusion_enabled {

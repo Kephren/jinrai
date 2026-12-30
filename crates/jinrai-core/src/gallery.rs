@@ -447,11 +447,85 @@ pub fn diff_deck_items(a: &DeckItem, b: &DeckItem) -> Vec<DeckMetaDiffEntry> {
     diffs
 }
 
-fn is_supported_image_ext(path: &Path) -> bool {
+pub fn is_supported_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .is_some_and(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+/// Copies one or more external image files (or immediate image files inside dropped folders)
+/// into the active session's Deck Gallery folder (`<output_dir>/<session_slug>/`) using
+/// collision-safe filenames so existing renders are never overwritten.
+///
+/// If a source image already resides inside the target session folder, it is returned as-is
+/// without creating a redundant copy.
+pub fn import_images_into_session_gallery(
+    output_dir_raw: &str,
+    active_session_name: &str,
+    sources: &[PathBuf],
+) -> anyhow::Result<Vec<PathBuf>> {
+    const MAX_IMPORT_BATCH: usize = 100;
+    let base_dir = expand_tilde_path(output_dir_raw);
+    let session_slug = sanitize_session_folder(active_session_name);
+    let dest_dir = base_dir.join(&session_slug);
+    std::fs::create_dir_all(&dest_dir)?;
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for src in sources {
+        if candidates.len() >= MAX_IMPORT_BATCH {
+            break;
+        }
+        if src.is_file() && is_supported_image_ext(src) {
+            candidates.push(src.clone());
+        } else if src.is_dir()
+            && let Ok(entries) = std::fs::read_dir(src)
+        {
+            let mut dir_imgs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && is_supported_image_ext(p))
+                .collect();
+            dir_imgs.sort();
+            for p in dir_imgs {
+                if candidates.len() >= MAX_IMPORT_BATCH {
+                    break;
+                }
+                candidates.push(p);
+            }
+        }
+    }
+
+    let canon_dest = std::fs::canonicalize(&dest_dir).unwrap_or_else(|_| dest_dir.clone());
+    let mut imported: Vec<PathBuf> = Vec::new();
+    for src in candidates {
+        // Already inside this session's gallery folder? Keep without duplicating.
+        if let Ok(canon_src) = std::fs::canonicalize(&src)
+            && canon_src.parent().is_some_and(|p| p == canon_dest)
+        {
+            imported.push(canon_src);
+            continue;
+        }
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("imported_image");
+        let ext = src
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let mut dst = dest_dir.join(format!("{stem}.{ext}"));
+        let mut suffix = 2u32;
+        while dst.exists() {
+            dst = dest_dir.join(format!("{stem}_{suffix}.{ext}"));
+            suffix += 1;
+        }
+        std::fs::copy(&src, &dst)?;
+        imported.push(dst);
+    }
+    Ok(imported)
 }
 
 /// Scans rendered images in `output_dir` for the requested [`DeckScope`], returning newest-first
@@ -1194,5 +1268,55 @@ mod tests {
         let gamma_sess = scan_deck_items(&out_s, "Gamma Studio", DeckScope::Session, &stars, None, 320, &mut cache);
         assert_eq!(gamma_sess.len(), 1);
         assert_eq!(gamma_sess[0].filename, "a1.png");
+    }
+
+    #[test]
+    fn import_images_into_session_gallery_copies_multiple_filters_non_images_and_avoids_overwrite() {
+        let tmp = std::env::temp_dir().join(format!(
+            "jinrai-gallery-import-{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src_dir = tmp.join("external");
+        let sub_dir = src_dir.join("folder_drop");
+        let out_dir = tmp.join("renders");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let p1 = src_dir.join("hero.png");
+        let p2 = src_dir.join("notes.txt");
+        let p3 = sub_dir.join("ref.webp");
+        let p4 = sub_dir.join("hero.png"); // intentional name collision
+        std::fs::write(&p1, b"img1").unwrap();
+        std::fs::write(&p2, b"not an image").unwrap();
+        std::fs::write(&p3, b"img3").unwrap();
+        std::fs::write(&p4, b"img4").unwrap();
+
+        let out_s = out_dir.to_string_lossy().to_string();
+        let imported = import_images_into_session_gallery(
+            &out_s,
+            "Import Studio",
+            &[p1.clone(), p2, sub_dir],
+        )
+        .unwrap();
+        assert_eq!(imported.len(), 3, "expected 3 images imported (skipping .txt)");
+        assert!(out_dir.join("Import_Studio/hero.png").is_file());
+        assert!(out_dir.join("Import_Studio/hero_2.png").is_file());
+        assert!(out_dir.join("Import_Studio/ref.webp").is_file());
+
+        // Re-dropping an already-imported file inside the session folder must NOT duplicate it
+        let existing = out_dir.join("Import_Studio/hero.png");
+        let reimport = import_images_into_session_gallery(
+            &out_s,
+            "Import Studio",
+            std::slice::from_ref(&existing),
+        )
+        .unwrap();
+        assert_eq!(reimport.len(), 1);
+        assert!(!out_dir.join("Import_Studio/hero_3.png").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

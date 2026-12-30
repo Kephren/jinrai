@@ -225,7 +225,7 @@ pub fn build_starter_example_markdown(session_name: &str) -> String {
                 "Alt+Y",
                 "Alt+N",
                 "Ctrl+Enter",
-                "Ctrl+Shift+Z",
+                "Ctrl+Alt+Z",
             )
         };
     format!(

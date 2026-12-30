@@ -350,7 +350,7 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         assert!(!app_entity.read(cx).layout.zen_mode);
 
         // 1. Ctrl+Shift+Z enters Zen Mode & auto-loads chapters/01-opening.md
-        window.press("ctrl-shift-z", cx);
+        window.press("ctrl-alt-z", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).layout.zen_mode);
         assert!(window.find("jinrai-zen-view").visible());
@@ -2194,7 +2194,7 @@ fn zen_proofread_real_diffs_anti_hallucination_noop_and_yolo_sync(cx: &mut TestA
     // Enter Zen Mode, open AI Companion (`Ctrl+I`), capture center column anchor X for zero-CLS check
     let center_x_before = cx
         .update_window(window_handle.into(), |_, window, cx| {
-            window.press("ctrl-shift-z", cx);
+            window.press("ctrl-alt-z", cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).layout.zen_mode);
             assert_eq!(
@@ -2547,7 +2547,7 @@ fn zen_theme_button_and_working_vs_reference_docs_with_ai_context(cx: &mut TestA
     // 1. Enter Zen Mode, verify single-icon Theme button in Zen bar toggles theme cleanly with 0px CLS
     let center_x_before = cx
         .update_window(window_handle.into(), |_, window, cx| {
-            window.press("ctrl-shift-z", cx);
+            window.press("ctrl-alt-z", cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).layout.zen_mode);
             assert_eq!(
@@ -3530,7 +3530,7 @@ fn phase30b_smart_ai_drawer_prompt_selection_doc_approval_and_zen_scratchpad(
                 ed.set_selections(vec![(scratch_draft.len()..scratch_draft.len(), false)], cx);
             });
         });
-        window.press("ctrl-shift-z", cx);
+        window.press("ctrl-alt-z", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).layout.zen_mode);
         assert!(app_entity.read(cx).workspace.dir.is_none());

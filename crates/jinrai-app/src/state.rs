@@ -222,6 +222,7 @@ pub(crate) enum HelpModalKind {
     Shortcuts,
     Vim,
     Lexicon,
+    Commands,
     Guides,
     WhatsNew,
 }
@@ -231,7 +232,8 @@ impl HelpModalKind {
         match self {
             Self::Shortcuts => Self::Vim,
             Self::Vim => Self::Lexicon,
-            Self::Lexicon => Self::Guides,
+            Self::Lexicon => Self::Commands,
+            Self::Commands => Self::Guides,
             Self::Guides => Self::WhatsNew,
             Self::WhatsNew => Self::Shortcuts,
         }
@@ -242,7 +244,8 @@ impl HelpModalKind {
             Self::Shortcuts => Self::WhatsNew,
             Self::Vim => Self::Shortcuts,
             Self::Lexicon => Self::Vim,
-            Self::Guides => Self::Lexicon,
+            Self::Commands => Self::Lexicon,
+            Self::Guides => Self::Commands,
             Self::WhatsNew => Self::Guides,
         }
     }
@@ -421,6 +424,8 @@ pub(crate) enum StashedDraft {
 pub(crate) enum ProvidersModalTab {
     Llm,
     ComfyUi,
+    ComfyEdit,
+    ComfyUpscale,
     Semantic,
 }
 
@@ -442,6 +447,10 @@ pub(crate) enum PickerKind {
     WorkspaceDoc,
     ZenReferenceDoc,
     ComfyWorkflow,
+    ComfyEditWorkflow,
+    ComfyUpscaleWorkflow,
+    ComfyEditRes,
+    ComfyUpscaleScale,
     ComfyAspect,
     ComfySampler,
     ComfyScheduler,
@@ -519,7 +528,11 @@ impl PickerKind {
             Self::Model => "Filter models…",
             Self::WorkspaceDoc => "Filter workspace files…",
             Self::ZenReferenceDoc => "Filter reference docs (Preview, Workspace, External)…",
-            Self::ComfyWorkflow => "Filter ComfyUI workflows…",
+            Self::ComfyWorkflow => "Filter Create workflows…",
+            Self::ComfyEditWorkflow => "Filter Image Edit workflows…",
+            Self::ComfyUpscaleWorkflow => "Filter Image Upscale workflows…",
+            Self::ComfyEditRes => "Filter edit resolutions…",
+            Self::ComfyUpscaleScale => "Filter upscale factors…",
             Self::ComfyAspect => "Filter aspect ratios…",
             Self::ComfySampler => "Filter samplers…",
             Self::ComfyScheduler => "Filter schedulers…",
@@ -574,7 +587,11 @@ impl PickerKind {
             Self::Model => "Models",
             Self::WorkspaceDoc => "Workspace Files",
             Self::ZenReferenceDoc => "Reference Document",
-            Self::ComfyWorkflow => "ComfyUI Workflow",
+            Self::ComfyWorkflow => "Image Create Workflow",
+            Self::ComfyEditWorkflow => "Image Edit Workflow",
+            Self::ComfyUpscaleWorkflow => "Image Upscale Workflow",
+            Self::ComfyEditRes => "Edit Resolution",
+            Self::ComfyUpscaleScale => "Upscale Scale",
             Self::ComfyAspect => "Aspect Ratio",
             Self::ComfySampler => "Sampler",
             Self::ComfyScheduler => "Scheduler",
@@ -629,7 +646,11 @@ impl PickerKind {
             Self::Model => 320.0,
             Self::WorkspaceDoc => 300.0,
             Self::ZenReferenceDoc => 320.0,
-            Self::ComfyWorkflow | Self::ComfyAspect => 320.0,
+            Self::ComfyWorkflow
+            | Self::ComfyEditWorkflow
+            | Self::ComfyUpscaleWorkflow
+            | Self::ComfyAspect => 320.0,
+            Self::ComfyEditRes | Self::ComfyUpscaleScale => 200.0,
             Self::ComfySampler | Self::ComfyScheduler => 240.0,
             Self::UiFont | Self::MonoFont | Self::DocFont => 320.0,
             Self::TableDelimiter => 220.0,
@@ -672,7 +693,11 @@ impl PickerKind {
             Self::Model => "Select active LLM model (Alt+M • F5 refreshes list)",
             Self::WorkspaceDoc => "Switch active Workspace file (Ctrl+P • Alt+←/→ cycles files)",
             Self::ZenReferenceDoc => "Pick read-only Reference document or current Preview (Alt+Shift+P)",
-            Self::ComfyWorkflow => "Select ComfyUI workflow JSON template",
+            Self::ComfyWorkflow => "Select ComfyUI Image Create workflow",
+            Self::ComfyEditWorkflow => "Select ComfyUI Image Edit workflow",
+            Self::ComfyUpscaleWorkflow => "Select ComfyUI Image Upscale workflow",
+            Self::ComfyEditRes => "Select Image Edit resolution override (✦ uses workflow default)",
+            Self::ComfyUpscaleScale => "Select Image Upscale multiplier override (✦ uses workflow default)",
             Self::ComfyAspect => "Select output image aspect ratio",
             Self::ComfySampler => "Select diffusion sampler override (Auto uses workflow default)",
             Self::ComfyScheduler => "Select diffusion scheduler override (Auto uses workflow default)",
@@ -741,7 +766,36 @@ pub(crate) struct PendingValidatorRepair {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModelBarMode {
     Llm,
+    /// ComfyUI Image Generator (Create workflows).
     Comfy,
+    /// ComfyUI Image Editor (Edit / Img2Img workflows).
+    ComfyEdit,
+    /// ComfyUI Image Upscaler (Upscale workflows).
+    ComfyUpscale,
+}
+
+impl ModelBarMode {
+    pub(crate) fn is_comfy(self) -> bool {
+        !matches!(self, Self::Llm)
+    }
+
+    pub(crate) fn short_label(self) -> &'static str {
+        match self {
+            Self::Llm => "LLM",
+            Self::Comfy => "Create",
+            Self::ComfyEdit => "Edit",
+            Self::ComfyUpscale => "Upscale",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Llm => Self::Comfy,
+            Self::Comfy => Self::ComfyEdit,
+            Self::ComfyEdit => Self::ComfyUpscale,
+            Self::ComfyUpscale => Self::Llm,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1060,6 +1114,8 @@ pub(crate) struct PromptState {
     pub(crate) last_cleared_prompt: String,
     pub(crate) intent_override: IntentOverride,
     pub(crate) alt_held: bool,
+    /// Phase 1.3B: Up to `VISION_MAX_ATTACHMENTS_PER_TURN` local image paths staged for the next Vision LLM turn.
+    pub(crate) vision_images: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1233,6 +1289,9 @@ pub(crate) struct LlmState {
     /// Cached live/catalog thinking support per `(provider_id, model_name)` from Ollama `/api/show`,
     /// OpenRouter `supported_parameters`, or local `llama-server /props`.
     pub(crate) thinking_caps_cache: HashMap<(String, String), bool>,
+    /// Cached live/catalog vision support per `(provider_id, model_name)` from Ollama `/api/show`,
+    /// OpenRouter `architecture.input_modalities`, or local `llama-server /props`.
+    pub(crate) vision_caps_cache: HashMap<(String, String), bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -1270,6 +1329,23 @@ pub(crate) enum QueuedComfyJob {
         active_workflow: Option<String>,
         session_negative: Option<String>,
     },
+    EditImage {
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        prompt_text: String,
+        workflow: Option<String>,
+        edit_resolution: Option<u32>,
+        batch_count: u8,
+        session_negative: Option<String>,
+    },
+    UpscaleImage {
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        workflow: Option<String>,
+        scale_factor: Option<f64>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1293,6 +1369,14 @@ impl QueuedComfyEntry {
             QueuedComfyJob::PromptCards { cards, .. } => format!("Cards ×{}", cards.len()),
             QueuedComfyJob::Matrix { spec, .. } => format!("Matrix · {}", spec.axis.label()),
             QueuedComfyJob::MoodStrip { frames, .. } => format!("Mood ×{}", frames.len()),
+            QueuedComfyJob::EditImage { batch_count, .. } => {
+                if *batch_count > 1 {
+                    format!("Edit ×{batch_count}")
+                } else {
+                    "Edit".to_string()
+                }
+            }
+            QueuedComfyJob::UpscaleImage { .. } => "Upscale".to_string(),
         }
     }
 
@@ -1324,13 +1408,23 @@ impl QueuedComfyEntry {
             | QueuedComfyJob::MoodStrip {
                 active_workflow, ..
             } => active_workflow.as_deref().unwrap_or(fallback).to_string(),
+            QueuedComfyJob::EditImage { workflow, .. }
+            | QueuedComfyJob::UpscaleImage { workflow, .. } => {
+                workflow.as_deref().unwrap_or(fallback).to_string()
+            }
         }
     }
 
     pub(crate) fn raw_prompt(&self) -> String {
         match &self.job {
             QueuedComfyJob::Single { prompt_text, .. }
-            | QueuedComfyJob::Matrix { prompt_text, .. } => prompt_text.clone(),
+            | QueuedComfyJob::Matrix { prompt_text, .. }
+            | QueuedComfyJob::EditImage { prompt_text, .. } => prompt_text.clone(),
+            QueuedComfyJob::UpscaleImage { source_path, .. } => source_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| format!("Upscale {n}"))
+                .unwrap_or_else(|| "Upscale image".to_string()),
             QueuedComfyJob::PromptCards { cards, .. } => cards
                 .first()
                 .map(|c| c.prompt.clone())
@@ -1381,6 +1475,10 @@ pub(crate) struct ComfyState {
     pub(crate) workflows_dir: Option<PathBuf>,
     pub(crate) workflows: Vec<ComfyWorkflowSummary>,
     pub(crate) active_workflow: Option<String>,
+    pub(crate) active_edit_workflow: Option<String>,
+    pub(crate) active_upscale_workflow: Option<String>,
+    /// Active source image attached for chained `✎ Edit Image` iterations (Option 1).
+    pub(crate) editing_source_image: Option<PathBuf>,
     pub(crate) server_info: ComfyServerInfo,
     pub(crate) conn_status: SharedString,
     pub(crate) progress: Option<ComfyProgress>,
@@ -1398,6 +1496,9 @@ pub(crate) struct ComfyState {
     pub(crate) active_prompt: Option<String>,
     pub(crate) active_prompt_source: ActivePromptSource,
     pub(crate) active_negative: Option<String>,
+    /// Passive per-session Active Image (pairs with Active Prompt; targeted by `/edit-image`
+    /// & `/upscale-image` and auto-updated on Comfy Create / Edit / Upscale completion).
+    pub(crate) active_image: Option<PathBuf>,
     pub(crate) negative_popover_open: Option<NegativePromptScope>,
     pub(crate) negative_input: Entity<TextareaState>,
 }
@@ -1673,7 +1774,7 @@ impl ModalKind {
     pub(crate) fn default_rect(self) -> ModalRect {
         match self {
             Self::Workspace => ModalRect { dx: 0.0, dy: 0.0, width: 560.0, height: None },
-            Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 820.0, height: None },
+            Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 900.0, height: None },
             Self::Skills => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
             Self::Fonts => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
             Self::Help => ModalRect { dx: 0.0, dy: 0.0, width: 1240.0, height: Some(840.0) },
@@ -1800,6 +1901,7 @@ pub(crate) struct OverlaysState {
     pub(crate) skills_scroll: ScrollHandle,
     pub(crate) help_modal: Option<HelpModalKind>,
     pub(crate) help_guide_journey: GuideJourney,
+    pub(crate) help_commands_category: Option<&'static str>,
     pub(crate) help_search_input: Entity<InputState>,
     pub(crate) help_scroll: ScrollHandle,
     pub(crate) recording_shortcut: Option<String>,

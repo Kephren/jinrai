@@ -10,6 +10,75 @@
 use crate::ollama::{ChatMessage, ChatOptions};
 use crate::providers::{LlmProtocol, LlmProviderConfig};
 use serde_json::{Map, Value, json};
+use std::io::Cursor;
+use std::path::Path;
+
+/// Maximum long-edge dimension (px) for vision images sent to LLMs (preserves aspect ratio).
+pub const VISION_MAX_EDGE_PX: u32 = 1536;
+/// Maximum images attached to a single user turn.
+pub const VISION_MAX_ATTACHMENTS_PER_TURN: usize = 4;
+/// Number of most-recent user turns with images kept as live pixel payloads in LLM history.
+pub const VISION_HISTORY_IMAGE_TURNS: usize = 2;
+
+/// Base64-encoded image ready for wire transmission across Ollama / OpenAI / Anthropic / Gemini.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedVisionImage {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+/// Loads a local image file, downscales preserving aspect ratio if its longest edge exceeds
+/// `max_edge_px`, encodes compactly (PNG for alpha/small graphics, JPEG q88 for larger photos/renders),
+/// and returns its MIME type and base64 payload.
+pub fn encode_vision_image(path: &Path, max_edge_px: u32) -> anyhow::Result<EncodedVisionImage> {
+    let img = image::open(path)
+        .map_err(|e| anyhow::anyhow!("failed to decode image '{}': {e}", path.display()))?;
+    let (w, h) = (img.width(), img.height());
+    let resized = if max_edge_px > 0 && w.max(h) > max_edge_px {
+        img.resize(
+            max_edge_px,
+            max_edge_px,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+    let (rw, rh) = (resized.width(), resized.height());
+    let use_png = resized.color().has_alpha() || (u64::from(rw) * u64::from(rh) <= 512 * 512);
+    let mut bytes = Vec::new();
+    let mime_type = if use_png {
+        resized
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .map_err(|e| anyhow::anyhow!("failed to encode PNG: {e}"))?;
+        "image/png".to_string()
+    } else {
+        let rgb = resized.to_rgb8();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 88);
+        enc.encode_image(&rgb)
+            .map_err(|e| anyhow::anyhow!("failed to encode JPEG: {e}"))?;
+        "image/jpeg".to_string()
+    };
+    Ok(EncodedVisionImage {
+        mime_type,
+        base64_data: crate::export::base64_encode(&bytes),
+    })
+}
+
+/// Retains `images` only on the most recent `max_vision_turns` user messages that contain images,
+/// clearing older image payloads so conversation history stays fast and within context budgets.
+pub fn prune_history_message_images(messages: &mut [ChatMessage], max_vision_turns: usize) {
+    let mut kept = 0usize;
+    for m in messages.iter_mut().rev() {
+        if m.images.is_empty() {
+            continue;
+        }
+        if kept < max_vision_turns {
+            kept += 1;
+        } else {
+            m.images.clear();
+        }
+    }
+}
 
 /// Explicit UI & transport capability flags derived from the active provider protocol and model ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,8 +95,58 @@ pub struct ProviderCapabilities {
     pub supports_temperature: bool,
     /// Whether the selected model supports native reasoning/thinking traces.
     pub supports_thinking: bool,
+    /// Whether the selected model supports multimodal image (vision) inputs.
+    pub supports_vision: bool,
     /// Whether the provider supports Anthropic-style explicit prompt caching on system blocks.
     pub supports_prompt_cache: bool,
+}
+
+/// Heuristic fallback for vision-capable model families when authoritative runtime/catalog
+/// probe metadata is not available.
+pub fn is_known_vision_model(model: &str) -> bool {
+    let low = model
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low.contains("-text") || low.contains("text-only") || low.contains("embed") {
+        return false;
+    }
+    low.contains("vision")
+        || low.contains("-vl")
+        || low.contains("vl-")
+        || low.contains("mmproj")
+        || low.contains("llava")
+        || low.contains("pixtral")
+        || low.contains("minicpm-v")
+        || low.contains("moondream")
+        || low.contains("internvl")
+        || low.contains("qwen2.5-vl")
+        || low.contains("qwen3-vl")
+        || low.contains("qwen3.5")
+        || low.contains("qwen3.6")
+        || low.contains("qwen3.8")
+        || low.contains("gemma3")
+        || low.contains("gemma-3")
+        || low.contains("gemma4")
+        || low.contains("gemma-4")
+        || low.starts_with("gpt-4o")
+        || low.starts_with("gpt-4.1")
+        || low.starts_with("gpt-4.5")
+        || low.starts_with("gpt-5")
+        || low.starts_with("o1")
+        || low.starts_with("o3")
+        || low.starts_with("o4")
+        || low.starts_with("claude-3")
+        || low.starts_with("claude-sonnet-4")
+        || low.starts_with("claude-opus-4")
+        || low.starts_with("claude-haiku-4")
+        || low.starts_with("claude-4")
+        || low.starts_with("gemini-")
 }
 
 /// Computes exact capabilities for a `(provider, model)` pair using protocol + model family rules.
@@ -36,17 +155,29 @@ pub fn provider_capabilities(
     model: &str,
     thinking_enabled: bool,
 ) -> ProviderCapabilities {
-    provider_capabilities_with_probe(provider, model, thinking_enabled, None)
+    provider_capabilities_with_probes(provider, model, thinking_enabled, None, None)
 }
 
 /// Computes exact capabilities for a `(provider, model)` pair, preferring an authoritative
-/// runtime/catalog `probed_thinking` result (e.g. Ollama `/api/show`, OpenRouter
-/// `supported_parameters`, or llama-server `/props`) whenever available.
+/// runtime/catalog `probed_thinking` result whenever available.
 pub fn provider_capabilities_with_probe(
     provider: &LlmProviderConfig,
     model: &str,
     thinking_enabled: bool,
     probed_thinking: Option<bool>,
+) -> ProviderCapabilities {
+    provider_capabilities_with_probes(provider, model, thinking_enabled, probed_thinking, None)
+}
+
+/// Computes exact capabilities for a `(provider, model)` pair, preferring authoritative
+/// runtime/catalog `probed_thinking` and `probed_vision` results (Ollama `/api/show`,
+/// OpenRouter model metadata, or `llama-server /props`) whenever available.
+pub fn provider_capabilities_with_probes(
+    provider: &LlmProviderConfig,
+    model: &str,
+    thinking_enabled: bool,
+    probed_thinking: Option<bool>,
+    probed_vision: Option<bool>,
 ) -> ProviderCapabilities {
     match provider.protocol {
         LlmProtocol::Ollama => ProviderCapabilities {
@@ -57,6 +188,7 @@ pub fn provider_capabilities_with_probe(
             supports_temperature: true,
             supports_thinking: probed_thinking
                 .unwrap_or_else(|| ollama_default_supports_thinking(model)),
+            supports_vision: probed_vision.unwrap_or_else(|| is_known_vision_model(model)),
             supports_prompt_cache: false,
         },
         LlmProtocol::OpenAiCompatible => {
@@ -67,6 +199,7 @@ pub fn provider_capabilities_with_probe(
             let reasoning = is_openai_reasoning_model(model);
             let supports_thinking = probed_thinking
                 .unwrap_or_else(|| reasoning || is_known_thinking_model(model));
+            let supports_vision = probed_vision.unwrap_or_else(|| is_known_vision_model(model));
             ProviderCapabilities {
                 supports_preload: false,
                 supports_num_ctx: false,
@@ -75,6 +208,7 @@ pub fn provider_capabilities_with_probe(
                 // OpenAI o1/o3/o4/gpt-5 reject custom `temperature` with HTTP 400.
                 supports_temperature: !(is_official_oai && reasoning),
                 supports_thinking,
+                supports_vision,
                 supports_prompt_cache: false,
             }
         }
@@ -88,6 +222,7 @@ pub fn provider_capabilities_with_probe(
                 // Anthropic rejects custom `temperature` whenever `thinking` is enabled.
                 supports_temperature: !(can_think && thinking_enabled),
                 supports_thinking: can_think,
+                supports_vision: probed_vision.unwrap_or(true),
                 supports_prompt_cache: true,
             }
         }
@@ -101,6 +236,7 @@ pub fn provider_capabilities_with_probe(
                 supports_gpu_telemetry: false,
                 supports_temperature: true,
                 supports_thinking: can_think,
+                supports_vision: probed_vision.unwrap_or_else(|| is_known_vision_model(model)),
                 supports_prompt_cache: false,
             }
         }
@@ -295,22 +431,24 @@ pub fn gemini_thinking_mode(model: &str) -> GeminiThinkingMode {
 }
 
 /// Coalesces non-system chat turns into a strictly alternating sequence (`user` / `assistant_role`)
-/// that always starts with `user`, as strictly required by Anthropic `/v1/messages` and
-/// Google Gemini `:streamGenerateContent`.
-pub fn coalesce_strict_alternating_turns(
+/// preserving multimodal image attachments on user turns, as required by Anthropic `/v1/messages`
+/// and Google Gemini `:streamGenerateContent`.
+fn coalesce_strict_alternating_multimodal_turns(
     messages: &[ChatMessage],
     assistant_role: &'static str,
-) -> (Vec<String>, Vec<(String, String)>) {
+) -> (Vec<String>, Vec<(String, String, Vec<String>)>) {
     let mut system_parts: Vec<String> = Vec::new();
-    let mut turns: Vec<(String, String)> = Vec::new();
+    let mut turns: Vec<(String, String, Vec<String>)> = Vec::new();
 
     for m in messages {
         let content = m.content.trim();
-        if content.is_empty() {
+        if content.is_empty() && m.images.is_empty() {
             continue;
         }
         if m.role == "system" {
-            system_parts.push(content.to_string());
+            if !content.is_empty() {
+                system_parts.push(content.to_string());
+            }
             continue;
         }
         let role = if m.role == "assistant" || m.role == "model" {
@@ -318,21 +456,40 @@ pub fn coalesce_strict_alternating_turns(
         } else {
             "user".to_string()
         };
-        if let Some((last_role, last_text)) = turns.last_mut()
+        if let Some((last_role, last_text, last_imgs)) = turns.last_mut()
             && *last_role == role
         {
-            last_text.push_str("\n\n");
-            last_text.push_str(content);
+            if !content.is_empty() {
+                if !last_text.is_empty() {
+                    last_text.push_str("\n\n");
+                }
+                last_text.push_str(content);
+            }
+            if !m.images.is_empty() {
+                last_imgs.extend(m.images.iter().cloned());
+            }
             continue;
         }
-        turns.push((role, content.to_string()));
+        turns.push((role, content.to_string(), m.images.clone()));
     }
 
-    if turns.first().map(|(r, _)| r.as_str()) != Some("user") {
-        turns.insert(0, ("user".to_string(), "Continue.".to_string()));
+    if turns.first().map(|(r, _, _)| r.as_str()) != Some("user") {
+        turns.insert(0, ("user".to_string(), "Continue.".to_string(), Vec::new()));
     }
 
     (system_parts, turns)
+}
+
+/// Coalesces non-system chat turns into a strictly alternating sequence (`user` / `assistant_role`)
+/// that always starts with `user`, as strictly required by Anthropic `/v1/messages` and
+/// Google Gemini `:streamGenerateContent`.
+pub fn coalesce_strict_alternating_turns(
+    messages: &[ChatMessage],
+    assistant_role: &'static str,
+) -> (Vec<String>, Vec<(String, String)>) {
+    let (sys, multi) = coalesce_strict_alternating_multimodal_turns(messages, assistant_role);
+    let plain = multi.into_iter().map(|(r, t, _)| (r, t)).collect();
+    (sys, plain)
 }
 
 // ---------------------------------------------------------------------------
@@ -357,17 +514,44 @@ impl OpenAiAdapter {
 
         let wire_msgs: Vec<Value> = messages
             .iter()
-            .filter(|m| !m.content.trim().is_empty())
+            .filter(|m| !m.content.trim().is_empty() || !m.images.is_empty())
             .map(|m| {
                 let role = if m.role == "system" && use_developer_role {
                     "developer"
                 } else {
                     m.role.as_str()
                 };
-                json!({
-                    "role": role,
-                    "content": m.content,
-                })
+                let encoded: Vec<EncodedVisionImage> = m
+                    .images
+                    .iter()
+                    .filter_map(|p| encode_vision_image(Path::new(p), VISION_MAX_EDGE_PX).ok())
+                    .collect();
+                if encoded.is_empty() {
+                    json!({
+                        "role": role,
+                        "content": m.content,
+                    })
+                } else {
+                    let mut parts: Vec<Value> = Vec::with_capacity(encoded.len() + 1);
+                    let text = if m.content.trim().is_empty() {
+                        "Describe this image."
+                    } else {
+                        m.content.as_str()
+                    };
+                    parts.push(json!({ "type": "text", "text": text }));
+                    for img in encoded {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
+                            }
+                        }));
+                    }
+                    json!({
+                        "role": role,
+                        "content": parts,
+                    })
+                }
             })
             .collect();
 
@@ -409,13 +593,40 @@ impl AnthropicAdapter {
         think: Option<bool>,
         options: &ChatOptions,
     ) -> Value {
-        let (sys_parts, turns) = coalesce_strict_alternating_turns(messages, "assistant");
+        let (sys_parts, turns) = coalesce_strict_alternating_multimodal_turns(messages, "assistant");
         let can_think = anthropic_supports_thinking(model);
         let enable_thinking = think == Some(true) && can_think;
 
         let wire_msgs: Vec<Value> = turns
             .into_iter()
-            .map(|(role, content)| json!({ "role": role, "content": content }))
+            .map(|(role, content, images)| {
+                let encoded: Vec<EncodedVisionImage> = images
+                    .iter()
+                    .filter_map(|p| encode_vision_image(Path::new(p), VISION_MAX_EDGE_PX).ok())
+                    .collect();
+                if encoded.is_empty() {
+                    json!({ "role": role, "content": content })
+                } else {
+                    let mut blocks: Vec<Value> = Vec::with_capacity(encoded.len() + 1);
+                    for img in encoded {
+                        blocks.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": img.mime_type,
+                                "data": img.base64_data,
+                            }
+                        }));
+                    }
+                    let text = if content.trim().is_empty() {
+                        "Describe this image.".to_string()
+                    } else {
+                        content
+                    };
+                    blocks.push(json!({ "type": "text", "text": text }));
+                    json!({ "role": role, "content": blocks })
+                }
+            })
             .collect();
 
         let max_tokens: u32 = if enable_thinking { 8192 } else { 4096 };
@@ -468,7 +679,7 @@ impl GeminiAdapter {
             .strip_prefix("models/")
             .unwrap_or(model.trim());
         let is_gemma = model_clean.to_ascii_lowercase().starts_with("gemma-");
-        let (sys_parts, mut turns) = coalesce_strict_alternating_turns(messages, "model");
+        let (sys_parts, mut turns) = coalesce_strict_alternating_multimodal_turns(messages, "model");
 
         // Gemma models on Google's Generative Language API reject `systemInstruction` — fold cleanly
         // into the opening `user` turn instead.
@@ -476,8 +687,12 @@ impl GeminiAdapter {
         if !sys_parts.is_empty() {
             let sys_joined = sys_parts.join("\n\n");
             if is_gemma {
-                if let Some((_, first_user)) = turns.first_mut() {
-                    *first_user = format!("{sys_joined}\n\n{first_user}");
+                if let Some((_, first_user, _)) = turns.first_mut() {
+                    if first_user.is_empty() {
+                        *first_user = sys_joined;
+                    } else {
+                        *first_user = format!("{sys_joined}\n\n{first_user}");
+                    }
                 }
             } else {
                 top_level_system = Some(sys_joined);
@@ -486,10 +701,31 @@ impl GeminiAdapter {
 
         let contents: Vec<Value> = turns
             .into_iter()
-            .map(|(role, text)| {
+            .map(|(role, text, images)| {
+                let encoded: Vec<EncodedVisionImage> = images
+                    .iter()
+                    .filter_map(|p| encode_vision_image(Path::new(p), VISION_MAX_EDGE_PX).ok())
+                    .collect();
+                let mut parts: Vec<Value> = Vec::with_capacity(encoded.len() + 1);
+                for img in encoded {
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": img.mime_type,
+                            "data": img.base64_data,
+                        }
+                    }));
+                }
+                let final_text = if text.trim().is_empty() && !parts.is_empty() {
+                    "Describe this image.".to_string()
+                } else {
+                    text
+                };
+                if !final_text.is_empty() {
+                    parts.push(json!({ "text": final_text }));
+                }
                 json!({
                     "role": role,
-                    "parts": [{ "text": text }]
+                    "parts": parts
                 })
             })
             .collect();
@@ -571,10 +807,7 @@ mod tests {
     use super::*;
 
     fn msg(role: &str, content: &str) -> ChatMessage {
-        ChatMessage {
-            role: role.to_string(),
-            content: content.to_string(),
-        }
+        ChatMessage::text(role, content)
     }
 
     #[test]
@@ -830,5 +1063,155 @@ mod tests {
             })),
             Some(false)
         );
+    }
+
+    #[test]
+    fn vision_encoding_history_pruning_probes_and_all_four_protocol_payloads() {
+        // 1. Ollama /api/show vision capability detection
+        assert_eq!(
+            crate::ollama::parse_ollama_show_vision(&json!({
+                "capabilities": ["completion", "vision", "tools", "thinking"]
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            crate::ollama::parse_ollama_show_vision(&json!({
+                "capabilities": ["completion", "tools", "thinking"]
+            })),
+            Some(false)
+        );
+        assert_eq!(
+            crate::ollama::parse_ollama_show_vision(&json!({
+                "projector_info": { "clip.vision.block_count": 24 }
+            })),
+            Some(true)
+        );
+
+        // 2. ProviderCapabilities supports_vision respects probe override over heuristic
+        let ollama = LlmProviderConfig::preset_ollama("http://localhost:11434");
+        assert!(provider_capabilities(&ollama, "qwen3.5-9B-rana:Q8_0", true).supports_vision);
+        assert!(!provider_capabilities(&ollama, "llama3.2:latest", false).supports_vision);
+        assert!(
+            !provider_capabilities_with_probes(
+                &ollama,
+                "qwen3.5-9B-textonly:Q8_0",
+                true,
+                Some(true),
+                Some(false),
+            )
+            .supports_vision
+        );
+
+        // 3. Oversized image auto-downscales cleanly to <= 1536px and encodes valid base64
+        let tmp = tempfile::tempdir().unwrap();
+        let big_path = tmp.path().join("big_render.png");
+        let img = image::RgbImage::from_fn(2400, 1200, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        img.save(&big_path).unwrap();
+        let enc = encode_vision_image(&big_path, VISION_MAX_EDGE_PX).unwrap();
+        assert_eq!(enc.mime_type, "image/jpeg");
+        assert!(!enc.base64_data.is_empty());
+
+        let small_path = tmp.path().join("tiny.png");
+        let tiny = image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]));
+        tiny.save(&small_path).unwrap();
+        let enc_small = encode_vision_image(&small_path, VISION_MAX_EDGE_PX).unwrap();
+        assert_eq!(enc_small.mime_type, "image/png");
+        assert!(!enc_small.base64_data.is_empty());
+
+        let p_str = small_path.to_string_lossy().to_string();
+
+        // 4. History image pruning keeps only the latest 2 vision turns
+        let mut hist = vec![
+            ChatMessage::with_images("user", "First image", vec![p_str.clone()]),
+            ChatMessage::text("assistant", "Reply 1"),
+            ChatMessage::with_images("user", "Second image", vec![p_str.clone()]),
+            ChatMessage::text("assistant", "Reply 2"),
+            ChatMessage::with_images("user", "Third image", vec![p_str.clone()]),
+        ];
+        prune_history_message_images(&mut hist, VISION_HISTORY_IMAGE_TURNS);
+        assert!(hist[0].images.is_empty(), "oldest 3rd vision turn must be pruned");
+        assert_eq!(hist[2].images.len(), 1);
+        assert_eq!(hist[4].images.len(), 1);
+
+        // 5. All 4 protocol wire serializers emit exact multimodal schemas
+        let multi = vec![
+            ChatMessage::text("system", "Be helpful."),
+            ChatMessage::with_images("user", "What color is this?", vec![p_str.clone()]),
+        ];
+        let opts = ChatOptions::default();
+
+        // 5a. Ollama wire messages
+        let ollama_wire = crate::ollama::build_ollama_wire_messages(&multi, VISION_MAX_EDGE_PX);
+        assert!(ollama_wire[0].images.is_empty());
+        assert_eq!(ollama_wire[1].images.len(), 1);
+        assert_eq!(ollama_wire[1].images[0], enc_small.base64_data);
+
+        // 5b. OpenAI-Compatible
+        let oai = OpenAiAdapter::build_chat_payload(
+            "https://api.openai.com/v1",
+            "gpt-4.1",
+            &multi,
+            None,
+            &opts,
+        );
+        let oai_parts = oai["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(oai_parts[0]["type"], "text");
+        assert_eq!(oai_parts[1]["type"], "image_url");
+        assert!(
+            oai_parts[1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+
+        // 5c. Anthropic
+        let ant = AnthropicAdapter::build_messages_payload(
+            "claude-sonnet-4-6",
+            &multi,
+            Some(false),
+            &opts,
+        );
+        let ant_blocks = ant["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(ant_blocks[0]["type"], "image");
+        assert_eq!(ant_blocks[0]["source"]["type"], "base64");
+        assert_eq!(ant_blocks[0]["source"]["media_type"], "image/png");
+        assert_eq!(ant_blocks[1]["type"], "text");
+
+        // 5d. Google Gemini
+        let gem = GeminiAdapter::build_generate_payload(
+            "gemini-2.5-flash",
+            &multi,
+            Some(false),
+            &opts,
+        );
+        let gem_parts = gem["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(gem_parts[0]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(gem_parts[0]["inlineData"]["data"], enc_small.base64_data);
+        assert_eq!(gem_parts[1]["text"], "What color is this?");
+
+        // 6. SQLite turn image persistence + duplication preservation
+        let db = crate::JinraiStore::open(&tmp.path().join("vision.db")).unwrap();
+        let sess = db
+            .create_session("Vision Test", "http://localhost:11434", "qwen3.5-9B-rana:Q8_0")
+            .unwrap();
+        let saved = db
+            .append_turn_with_kind_and_images(
+                &sess.id,
+                "user",
+                "Inspect this",
+                "",
+                "",
+                crate::TurnKind::Chat,
+                std::slice::from_ref(&p_str),
+            )
+            .unwrap();
+        assert_eq!(saved.images, vec![p_str.clone()]);
+        let reloaded = db.list_turns(&sess.id).unwrap();
+        assert_eq!(reloaded[0].images, vec![p_str.clone()]);
+        let forked = db.fork_session_at_turn(&sess.id, &saved.id).unwrap();
+        let forked_turns = db.list_turns(&forked.id).unwrap();
+        assert_eq!(forked_turns[0].images, vec![p_str]);
     }
 }

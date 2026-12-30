@@ -797,15 +797,25 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert!(window.find("jinrai-help-search-wrap").visible());
         assert!(window.find("jinrai-help-match-count").visible());
 
-        // Compact-key query ("ctrl+shift+z") filters to Zen Mode and hides unrelated rows
+        // Compact-key query ("ctrl+alt+z") filters to Zen Mode and hides unrelated rows
+        app_entity.update(cx, |app, cx| {
+            app.overlays.help_search_input.update(cx, |inp, cx| {
+                inp.set_value("ctrl+alt+z", window, cx);
+            });
+        });
+        window.render_frame(cx);
+        assert!(window.find("help-row-Focus, Zoom & App-0").visible());
+        assert!(window.try_find("help-row-Sessions, Search & Timeline-0").is_none());
+
+        // Compact-key query ("ctrl+shift+z") filters to Redo in Prompt
         app_entity.update(cx, |app, cx| {
             app.overlays.help_search_input.update(cx, |inp, cx| {
                 inp.set_value("ctrl+shift+z", window, cx);
             });
         });
         window.render_frame(cx);
-        assert!(window.find("help-row-Focus, Zoom & App-0").visible());
-        assert!(window.try_find("help-row-Sessions, Search & Timeline-0").is_none());
+        assert!(window.find("help-row-Prompt, Send & History-17").visible());
+        assert!(window.try_find("help-row-Focus, Zoom & App-0").is_none());
 
         // Fuzzy & misspelled queries ("thesauras", "pluk", "csz") match cleanly!
         assert!(help_row_matches_fuzzy(
@@ -875,7 +885,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.click("help-modal-close", cx);
         assert!(app_entity.read(cx).overlays.help_modal.is_none());
 
-        // F1 cycles cleanly through all 5 help tabs: Shortcuts -> Vim -> Lexicon -> Guides -> WhatsNew -> Shortcuts
+        // F1 cycles cleanly through all 6 help tabs: Shortcuts -> Vim -> Lexicon -> Commands -> Guides -> WhatsNew -> Shortcuts
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
@@ -884,6 +894,10 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Lexicon));
         window.render_frame(cx);
         assert!(window.find("help-row-Quick Dictionary & Synonyms  (Alt + L)-0").visible());
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Commands));
+        window.render_frame(cx);
+        assert!(window.find("help-commands-scroll").visible());
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Guides));
         window.render_frame(cx);
@@ -2265,8 +2279,14 @@ fn phase23_app_guide_fts_slash_guide_f1_tab_and_global_search(cx: &mut TestAppCo
                 .find("help-guide-card-playbook-comfy-active-prompt")
                 .visible());
             assert!(window
-                .find("help-guide-card-playbook-comfy-matrix-compare")
+                .find("help-guide-card-playbook-vision-multimodal")
                 .visible());
+            assert!(
+                window
+                    .try_find("help-guide-card-playbook-comfy-matrix-compare")
+                    .is_some(),
+                "Visual journey must include the Matrix & Compare playbook"
+            );
             assert!(
                 window
                     .try_find("help-guide-card-playbook-timeline-render-queue")
@@ -2609,17 +2629,29 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
     );
     assert_eq!(
         crate::keybindings::localize_shortcut_hint_for_platform(
-            "Toggle Document (Alt+D) • Collage (Alt+Shift+D) • Zen (Ctrl+Shift+Z) • Vim (Alt+Shift+V) • Yank (Ctrl+Shift+Y)",
+            "Toggle Document (Alt+D) • Collage (Alt+Shift+D) • Zen (Ctrl+Alt+Z) • Undo (Ctrl+Z) • Redo (Ctrl+Shift+Z) • Vim (Alt+Shift+V) • Yank (Ctrl+Shift+Y)",
             true
         ),
-        "Toggle Document (⌃⇧D) • Collage (⌘⌥⇧D) • Zen (⌘⌥Z) • Vim (⌃⇧V) • Yank (⌃⇧Y)"
+        "Toggle Document (⌃⇧D) • Collage (⌘⌥⇧D) • Zen (⌘⌥Z) • Undo (⌘Z) • Redo (⌘⇧Z) • Vim (⌃⇧V) • Yank (⌃⇧Y)"
     );
     assert_eq!(
         crate::keybindings::localize_shortcut_hint_for_platform(
-            "Toggle Document (Alt+D) • Zen (Ctrl+Shift+Z) • Fix (Ctrl+Space)",
+            "Toggle Document (Alt+D) • Zen (Ctrl+Alt+Z) • Fix (Ctrl+Space)",
             false
         ),
-        "Toggle Document (Alt+D) • Zen (Ctrl+Shift+Z) • Fix (Ctrl+Space)"
+        "Toggle Document (Alt+D) • Zen (Ctrl+Alt+Z) • Fix (Ctrl+Space)"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Z", true),
+        "⌘Z"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Shift + Z / Ctrl + Y", true),
+        "⌘⇧Z"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Alt + Z", true),
+        "⌘⌥Z"
     );
     assert_eq!(
         crate::keybindings::localize_shortcut_hint_for_platform(
@@ -2646,6 +2678,10 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
     );
     assert_eq!(
         crate::keybindings::format_combo_for_platform("Ctrl + Shift + Z", true),
+        "⌘⇧Z"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Alt + Z", true),
         "⌘⌥Z"
     );
     assert_eq!(
@@ -2745,13 +2781,19 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             window.render_frame(cx);
             assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
 
-            // Swap back to LLM bar -> Alt+Shift+N opens Session scope, Esc closes immediately
-            #[cfg(target_os = "macos")]
-            window.press("cmd-alt-x", cx);
-            #[cfg(not(target_os = "macos"))]
-            window.press("alt-x", cx);
-            window.render_frame(cx);
-            assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+            // Cycle Comfy Create -> Comfy Edit -> Comfy Upscale -> back to LLM bar (4-way Alt+X)
+            for expected in [
+                ModelBarMode::ComfyEdit,
+                ModelBarMode::ComfyUpscale,
+                ModelBarMode::Llm,
+            ] {
+                #[cfg(target_os = "macos")]
+                window.press("cmd-alt-x", cx);
+                #[cfg(not(target_os = "macos"))]
+                window.press("alt-x", cx);
+                window.render_frame(cx);
+                assert_eq!(app_entity.read(cx).layout.model_bar_mode, expected);
+            }
 
             #[cfg(target_os = "macos")]
             window.press("cmd-alt-shift-n", cx);
@@ -2829,7 +2871,7 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             assert!(window.find("slash-hit-0").visible());
             {
                 let app = app_entity.read(cx);
-                assert_eq!(app.prompt.slash_matches.len(), 35);
+                assert_eq!(app.prompt.slash_matches.len(), 41);
                 assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/unpin"));
                 assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/undo-edit"));
             }
@@ -3270,6 +3312,7 @@ fn dropdown_popovers_auto_size_for_long_labels_and_resize_smoothly(cx: &mut Test
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
                 OllamaModelInfo {
                     name: "gemma4:latest".to_string(),
@@ -3278,6 +3321,7 @@ fn dropdown_popovers_auto_size_for_long_labels_and_resize_smoothly(cx: &mut Test
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
             ];
             app.open_picker(PickerKind::Model, window, cx);
@@ -3311,7 +3355,7 @@ fn dropdown_popovers_auto_size_for_long_labels_and_resize_smoothly(cx: &mut Test
         );
         window.dispatch_event(
             gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
-                position: point(corner_pt.x + px(110.), corner_pt.y + px(95.)),
+                position: point(corner_pt.x + px(90.), corner_pt.y + px(95.)),
                 pressed_button: Some(MouseButton::Left),
                 modifiers: gpui_kit::Modifiers::default(),
             }),
@@ -3320,7 +3364,7 @@ fn dropdown_popovers_auto_size_for_long_labels_and_resize_smoothly(cx: &mut Test
         window.dispatch_event(
             gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
                 button: MouseButton::Left,
-                position: point(corner_pt.x + px(110.), corner_pt.y + px(95.)),
+                position: point(corner_pt.x + px(90.), corner_pt.y + px(95.)),
                 modifiers: gpui_kit::Modifiers::default(),
                 click_count: 1,
             }),
@@ -3873,4 +3917,786 @@ fn customizable_keybindings_live_rebind_conflict_persist_and_reset(cx: &mut Test
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn tooltip_wrapping_bounds_long_prompts_paths_and_line_count() {
+    // 1. Short tooltip passes through unchanged
+    let short = "Clear Active Image";
+    assert_eq!(compact_tooltip(short), short);
+
+    // 2. Ultra-long single-line Active Image Prompt wraps strictly within TOOLTIP_MAX_COLS and max_lines
+    let long_prompt = "A sun-drenched Japanese coastal train station at golden hour with weathered cedar timber eaves, vintage enamel signage, dramatic cumulus clouds reflecting off wet asphalt, intricate architectural details, warm Kodak Portra 400 grain, shallow depth of field, cinematic composition, soft atmospheric haze across distant mountain silhouettes and fishing boats in the harbor.";
+    let wrapped = wrap_tooltip_text(long_prompt, TOOLTIP_MAX_COLS, 4);
+    let lines: Vec<&str> = wrapped.lines().collect();
+    assert_eq!(lines.len(), 4, "expected 4-line cap, got: {wrapped}");
+    for line in &lines {
+        assert!(
+            line.chars().count() <= TOOLTIP_MAX_COLS,
+            "line exceeded {TOOLTIP_MAX_COLS} chars: {line:?}"
+        );
+    }
+    assert!(
+        lines.last().unwrap().ends_with('…'),
+        "truncated tooltip must end with ellipsis: {wrapped}"
+    );
+
+    // 3. Long unbroken file path breaks cleanly without exceeding column limit
+    let long_path = "~/.local/share/jinrai/sessions/2026-12-29/renders/comfyui_qwen_edit_quality_00042_upscaled_4x_final_output.png";
+    let wrapped_path = compact_tooltip(long_path);
+    assert!(
+        wrapped_path.lines().count() >= 2,
+        "long path must wrap onto multiple lines: {wrapped_path}"
+    );
+    for line in wrapped_path.lines() {
+        assert!(
+            line.chars().count() <= TOOLTIP_MAX_COLS,
+            "wrapped path line exceeded {TOOLTIP_MAX_COLS} chars: {line:?}"
+        );
+    }
+
+    // 4. Paragraph separation preserved when combining Active Prompt + Negative
+    let combined = format!(
+        "Active Prompt (Edited):\n{}\n\nNegative (Session):\n{}",
+        wrap_tooltip_text(long_prompt, TOOLTIP_MAX_COLS, 4),
+        wrap_tooltip_text("blurry, low quality, watermark, oversaturated neon glare, cropped limbs", TOOLTIP_MAX_COLS, 2),
+    );
+    let final_tip = compact_tooltip(&combined);
+    assert!(
+        final_tip.contains("\n\nNegative (Session):\n"),
+        "expected blank line before Negative section: {final_tip}"
+    );
+    assert!(
+        final_tip.lines().count() <= TOOLTIP_MAX_LINES,
+        "tooltip exceeded max line cap: {final_tip}"
+    );
+    for line in final_tip.lines() {
+        assert!(
+            line.chars().count() <= TOOLTIP_MAX_COLS,
+            "combined tooltip line exceeded {TOOLTIP_MAX_COLS} chars: {line:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn slash_commands_help_popover_filters_categories_and_yanks_multiline_examples(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-slash-help-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Typing "/" opens slash popup with the `?` Slash Commands Help trigger
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("/".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-slash-popup").visible());
+        assert!(window.find("slash-help-btn").visible());
+
+        // 2. Clicking `?` inside `/` popup opens the dedicated Slash Commands Help popover
+        window.click("slash-help-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Commands)
+        );
+        assert!(window.find("help-commands-scroll").visible());
+        assert!(window.find("help-cmd-cat-comfy").visible());
+
+        // 3. Filtering by category narrows cards to Comfy only
+        window.click("help-cmd-cat-comfy", cx);
+        window.render_frame(cx);
+        assert!(window.find("help-cmd-card-edit-image").visible());
+        assert!(window.try_find("help-cmd-card-export").is_none());
+
+        // 4. Clicking an example card closes the popover and yanks the multiline command into Prompt
+        window.click("help-cmd-ex-edit-image-0", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.help_modal.is_none());
+        let yanked = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        assert!(
+            yanked.starts_with("/edit-image") && yanked.contains('\n'),
+            "expected multiline /edit-image example yanked into Prompt, got: {yanked:?}"
+        );
+
+        // 5. Typing `/commands` and submitting via Ctrl+Enter opens Commands Help directly
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/commands upscale", window, cx);
+                ed.focus(window, cx);
+            });
+        });
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Commands)
+        );
+        assert!(window.find("help-cmd-card-upscale-image").visible());
+        assert!(window.try_find("help-cmd-card-web").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn gallery_multi_import_and_external_drops_across_deck_prompt_and_doc(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-import-drop-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let renders_dir = tmp_dir.join("renders");
+    let drop_src = tmp_dir.join("external_imgs");
+    let ws_drop = tmp_dir.join("ws_folder");
+    let ext_doc = tmp_dir.join("extra_notes.md");
+    std::fs::create_dir_all(&renders_dir).unwrap();
+    std::fs::create_dir_all(&drop_src).unwrap();
+    std::fs::create_dir_all(&ws_drop).unwrap();
+    let img_a = drop_src.join("scene_a.png");
+    let img_b = drop_src.join("scene_b.webp");
+    let img_c = drop_src.join("portrait_c.png");
+    let ignored = drop_src.join("readme.txt");
+    std::fs::write(&img_a, b"pngA").unwrap();
+    std::fs::write(&img_b, b"webpB").unwrap();
+    std::fs::write(&img_c, b"pngC").unwrap();
+    std::fs::write(&ignored, b"ignore").unwrap();
+    std::fs::write(ws_drop.join("intro.md"), "# Intro\nHello workspace.\n").unwrap();
+    std::fs::write(&ext_doc, "# Extra\nDropped note.\n").unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = renders_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Empty Deck Gallery shows both header `deck-import-btn` and empty-state `deck-empty-import-btn`
+        app_entity.update(cx, |app, cx| {
+            app.layout.collage_mode = true;
+            app.comfy.diffusion_enabled = true;
+            app.deck.view = DeckViewMode::Grid;
+            app.deck.scope = DeckScope::Session;
+            app.refresh_deck_items();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("deck-import-btn").visible());
+        assert!(window.find("deck-empty-import-btn").visible());
+
+        // 2. Dropping multiple files onto Deck imports only valid images & sets last as Active Image
+        app_entity.update(cx, |app, cx| {
+            app.handle_external_drop_on_deck(
+                &[img_a.clone(), ignored.clone(), img_b.clone()],
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.deck.items.len(), 2);
+            let active = app
+                .comfy
+                .active_image
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str());
+            assert_eq!(active, Some("scene_b.webp"));
+        }
+        assert!(window.find("jinrai-active-image-chip").visible());
+
+        // 3a. Mode-aware Prompt drop in default LLM mode attaches image for Vision chat (with 1-click Edit flip)
+        app_entity.update(cx, |app, cx| {
+            app.layout.model_bar_mode = ModelBarMode::Llm;
+            app.handle_external_drop_on_prompt(std::slice::from_ref(&img_c), window, cx);
+        });
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.deck.items.len(), 3);
+            assert_eq!(app.prompt.vision_images.len(), 1);
+            assert!(app.comfy.editing_source_image.is_none());
+            let attached = app.prompt.vision_images[0]
+                .file_name()
+                .and_then(|s| s.to_str());
+            assert_eq!(attached, Some("portrait_c.png"));
+        }
+        assert!(window.find("jinrai-vision-attach-bar").visible());
+        assert!(window.try_find("jinrai-edit-image-bar").is_none());
+
+        // 3b. Mode-aware Prompt drop while top bar is in ComfyEdit mode arms chained Image Edit directly
+        app_entity.update(cx, |app, cx| {
+            app.clear_vision_images(cx);
+            app.layout.model_bar_mode = ModelBarMode::ComfyEdit;
+            app.handle_external_drop_on_prompt(std::slice::from_ref(&img_c), window, cx);
+        });
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.prompt.vision_images.is_empty());
+            let editing = app
+                .comfy
+                .editing_source_image
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str());
+            assert!(
+                editing.is_some_and(|n| n.starts_with("portrait_c")),
+                "expected portrait_c* edit source, got {editing:?}"
+            );
+        }
+        assert!(window.find("jinrai-edit-image-bar").visible());
+
+        // 4. Dropping a folder onto Document column attaches it as Workspace; dropping external .md imports & opens it
+        app_entity.update(cx, |app, cx| {
+            app.layout.collage_mode = false;
+            app.layout.doc_col_open = true;
+            app.handle_external_drop_on_doc(std::slice::from_ref(&ws_drop), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).workspace.dir.is_some());
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("intro.md")
+        );
+
+        app_entity.update(cx, |app, cx| {
+            app.handle_external_drop_on_doc(std::slice::from_ref(&ext_doc), window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("extra_notes.md")
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::gpui::test]
+fn phase_1_3b_multimodal_vision_strip_flip_paste_active_eye_and_256k_ctx(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-vision-13b-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let renders_dir = tmp_dir.join("renders");
+    std::fs::create_dir_all(&renders_dir).unwrap();
+
+    // Valid minimal 1x1 blue PNG bytes (no external image crate needed in jinrai-app tests)
+    let png_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+        0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+        0xD7, 0x63, 0x60, 0x60, 0xF8, 0x0F, 0x00, 0x01, 0x04, 0x01, 0x00, 0x2F, 0xDE, 0x78,
+        0x2D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let sample_img = renders_dir.join("sample_vision.png");
+    std::fs::write(&sample_img, &png_bytes).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = renders_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.comfy.diffusion_enabled = true;
+            app.llm.models = vec![
+                OllamaModelInfo {
+                    name: "llama3.2:latest".into(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                    is_cloud: false,
+                    supports_thinking: Some(false),
+                    supports_vision: Some(false),
+                },
+                OllamaModelInfo {
+                    name: "qwen3.5-9B-rana:Q8_0".into(),
+                    size_bytes: 0,
+                    parameter_size: Some("9B".into()),
+                    quantization_level: Some("Q8_0".into()),
+                    is_cloud: false,
+                    supports_thinking: Some(true),
+                    supports_vision: Some(true),
+                },
+            ];
+            app.llm.selected_model = "llama3.2:latest".to_string();
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. 256K Context ceiling is present in CTX_PRESETS and selectable
+        assert!(
+            CTX_PRESETS.iter().any(|v| *v == Some(262144)),
+            "256K (262144) context preset must exist in CTX_PRESETS"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.set_active_comfy_image(Some(sample_img.clone()), cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-active-image-chip").visible());
+        assert!(window.find("active-image-vision-btn").visible());
+        assert!(window.find("rail-attach-image-btn").visible());
+
+        // 2. Clicking Active Image `👁` button attaches it for Vision chat (explicit attach only)
+        window.click("active-image-vision-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-vision-attach-bar").visible());
+        assert!(window.find("jinrai-vision-status-badge").visible());
+        assert!(window.find("vision-attach-chip-0").visible());
+        assert!(window.find("vision-action-describe-btn").visible());
+        assert!(window.find("vision-action-critique-btn").visible());
+        assert!(window.find("vision-action-reverse-btn").visible());
+        assert!(window.find("vision-flip-to-edit-btn").visible());
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.prompt.vision_images.len(), 1);
+            assert!(app.comfy.editing_source_image.is_none());
+            // Non-vision model reports supports_vision == false without silently switching models
+            assert_eq!(app.llm.selected_model, "llama3.2:latest");
+            assert!(!app.active_provider_capabilities().supports_vision);
+        }
+
+        // 3. Switching to vision-capable model flips capabilities to vision-ready
+        app_entity.update(cx, |app, cx| {
+            app.llm.selected_model = "qwen3.5-9B-rana:Q8_0".to_string();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).active_provider_capabilities().supports_vision);
+
+        // 4. 1-click Vision ↔ ComfyUI Image Edit flip buttons work both ways via real clicks
+        window.click("vision-flip-to-edit-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-edit-image-bar").visible());
+        assert!(window.find("edit-flip-to-vision-btn").visible());
+        assert!(window.try_find("jinrai-vision-attach-bar").is_none());
+        assert!(app_entity.read(cx).prompt.vision_images.is_empty());
+        assert!(app_entity.read(cx).comfy.editing_source_image.is_some());
+
+        window.click("edit-flip-to-vision-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-vision-attach-bar").visible());
+        assert!(window.try_find("jinrai-edit-image-bar").is_none());
+        assert_eq!(app_entity.read(cx).prompt.vision_images.len(), 1);
+        assert!(app_entity.read(cx).comfy.editing_source_image.is_none());
+
+        // 5. Clicking remove `×` clears the chip cleanly
+        window.click("vision-attach-remove-0", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.vision_images.is_empty());
+        assert!(window.try_find("jinrai-vision-attach-bar").is_none());
+
+        // 6. Image Context Menu `Ask Vision` attaches image and closes menu
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(
+                sample_img.clone(),
+                point(px(220.), px(220.)),
+                false,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-ask-vision").visible());
+        assert!(window.find("img-ctx-vision-describe").visible());
+        assert!(window.find("img-ctx-vision-critique").visible());
+        assert!(window.find("img-ctx-vision-reverse").visible());
+        window.click("img-ctx-ask-vision", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+        assert_eq!(app_entity.read(cx).prompt.vision_images.len(), 1);
+
+        // 7. Lightbox `👁` Vision button attaches image and closes Lightbox
+        app_entity.update(cx, |app, cx| {
+            app.clear_vision_images(cx);
+            app.open_image_lightbox(sample_img.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("lightbox-vision-btn").visible());
+        window.click("lightbox-vision-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+        assert_eq!(app_entity.read(cx).prompt.vision_images.len(), 1);
+
+        // 8. Real clipboard image paste (`Ctrl+V` / `⌘V`) attaches PNG; negative invariant: plain text paste does NOT attach an image
+        app_entity.update(cx, |app, cx| {
+            app.clear_vision_images(cx);
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("", window, cx);
+                ed.focus(window, cx);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        let paste_key = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(gpui_kit::Image {
+                format: ImageFormat::Png,
+                bytes: png_bytes.clone(),
+                id: 9001,
+            })],
+        });
+        window.press(paste_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.vision_images.len(),
+            1,
+            "pasting a clipboard image via {paste_key} must attach it to vision_images"
+        );
+        assert!(window.find("jinrai-vision-attach-bar").visible());
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+            "",
+            "negative invariant: clipboard image paste must not inject garbage text into Prompt"
+        );
+
+        // Negative invariant: pasting plain text must insert text and leave vision_images unchanged
+        cx.write_to_clipboard(ClipboardItem::new_string("Describe the lighting".to_string()));
+        window.press(paste_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.vision_images.len(),
+            1,
+            "negative invariant: plain text paste must not add vision attachments"
+        );
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+            "Describe the lighting"
+        );
+
+        // 9. Persisting a user turn with vision images stores them in SQLite and renders Markdown thumbnails in Results
+        let persisted_path = app_entity.read(cx).prompt.vision_images[0]
+            .to_string_lossy()
+            .to_string();
+        let md = app_entity.update(cx, |app, cx| {
+            let sid = app.active_session_id.clone();
+            app.store
+                .append_turn_with_kind_and_images(
+                    &sid,
+                    "user",
+                    "Describe the lighting",
+                    "",
+                    "",
+                    TurnKind::Chat,
+                    std::slice::from_ref(&persisted_path),
+                )
+                .unwrap();
+            app.turns = app.store.list_turns(&sid).unwrap();
+            cx.notify();
+            app.build_transcript_markdown()
+        });
+        assert_eq!(app_entity.read(cx).turns.last().unwrap().images, vec![persisted_path.clone()]);
+        let expected_uri = path_to_file_uri(std::path::Path::new(&persisted_path));
+        assert!(
+            md.contains(&format!("]({expected_uri})]({expected_uri})")),
+            "Results transcript Markdown must emit linked image [![fname](uri)](uri) for context menu & Lightbox: {md}"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click_with_event(
+                &expected_uri,
+                1,
+                true,
+                Some(point(px(260.), px(260.))),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(
+            window.find("img-ctx-ask-vision").visible(),
+            "Right-clicking persisted user vision image in Results must open full image context menu"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.close_image_context_menu(window, cx);
+        });
+
+        // 10. Slash commands `/describe`, `/critique`, `/reverse-prompt` handle missing image safely,
+        //     auto-fallback to Active Image, and prepare DrawPrompt + consume_vision_images
+        app_entity.update(cx, |app, cx| {
+            app.clear_vision_images(cx);
+            app.set_active_comfy_image(None, cx);
+            let mut p = "/describe".to_string();
+            assert!(
+                app.try_dispatch_slash_or_direct(&mut p, true, window, cx)
+                    .is_none(),
+                "/describe with no image or Active Image must not dispatch"
+            );
+            assert!(app.status_text.contains("/describe"));
+
+            app.set_active_comfy_image(Some(sample_img.clone()), cx);
+            let mut rev = "/reverse-prompt qwen moody neon".to_string();
+            let prep = app
+                .try_dispatch_slash_or_direct(&mut rev, false, window, cx)
+                .expect("/reverse-prompt must auto-attach Active Image and prepare LLM turn");
+            assert_eq!(rev, "/reverse-prompt qwen moody neon");
+            assert!(prep.consume_vision_images);
+            assert_eq!(prep.reply_turn_kind, TurnKind::DrawPrompt);
+            assert!(prep
+                .extra_system_prompt
+                .as_deref()
+                .is_some_and(|s| s.contains("Qwen-Image") && s.contains("```prompt")));
+            assert_eq!(app.prompt.vision_images.len(), 1);
+            app.clear_vision_images(cx);
+        });
+
+        // 11. Searchable App Guide metadata indexes Vision actions/commands AND Slash Commands Help hub
+        let (has_cmd_hub, has_rev_cmd, has_vision_pb) = app_entity.read_with(cx, |app, _| {
+            let h1 = app
+                .store
+                .search_app_guide("slash commands examples", 8)
+                .unwrap_or_default();
+            let h2 = app
+                .store
+                .search_app_guide("reverse prompt", 8)
+                .unwrap_or_default();
+            let h3 = app
+                .store
+                .search_app_guide("vision critique describe", 8)
+                .unwrap_or_default();
+            (
+                h1.iter().any(|h| h.id == "ctl:help-commands"),
+                h2.iter().any(|h| h.id == "cmd:/reverse-prompt"),
+                h3.iter()
+                    .any(|h| h.id == "playbook-vision-multimodal" || h.id == "cmd:/critique"),
+            )
+        });
+        assert!(has_cmd_hub, "Slash Commands help hub must be searchable in app_guide_fts");
+        assert!(has_rev_cmd, "/reverse-prompt must be searchable in app_guide_fts");
+        assert!(has_vision_pb, "Vision playbook/commands must be searchable in app_guide_fts");
+
+        // Opening `help:commands` via deep-link opens HelpModalKind::Commands with Vision category pill
+        app_entity.update(cx, |app, cx| {
+            app.execute_guide_open_action("help:commands", window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Commands)
+        );
+        assert!(window.find("help-cmd-cat-vision").visible());
+
+        // 12. Standard Prompt Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, macOS `⌘Z` / `⌘⇧Z`)
+        //     works through real key dispatch and `Ctrl+Shift+Z` does NOT trigger Zen Mode!
+        app_entity.update(cx, |app, cx| {
+            app.overlays.help_modal = None;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("", window, cx);
+                ed.focus(window, cx);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        window.input("Hello world", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+            "Hello world"
+        );
+
+        let undo_key = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+        let redo_key = if cfg!(target_os = "macos") { "cmd-shift-z" } else { "ctrl-shift-z" };
+        let zen_key = if cfg!(target_os = "macos") { "cmd-alt-z" } else { "ctrl-alt-z" };
+
+        window.press(undo_key, cx);
+        window.render_frame(cx);
+        assert_ne!(
+            app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+            "Hello world",
+            "{undo_key} must undo typed text in Prompt"
+        );
+
+        window.press(redo_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+            "Hello world",
+            "{redo_key} must redo undone text in Prompt"
+        );
+        assert!(
+            !app_entity.read(cx).layout.zen_mode,
+            "negative invariant: {redo_key} must NOT toggle Zen Mode"
+        );
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            window.press("ctrl-z", cx);
+            window.render_frame(cx);
+            assert_ne!(
+                app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+                "Hello world"
+            );
+            window.press("ctrl-y", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().to_string(),
+                "Hello world",
+                "ctrl-y must also redo on Linux/Windows"
+            );
+        }
+
+        // Zen Mode now toggles cleanly via `Ctrl+Alt+Z` (macOS `⌘⌥Z`)
+        window.press(zen_key, cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).layout.zen_mode,
+            "{zen_key} must toggle Zen Mode"
+        );
+        window.press(zen_key, cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.zen_mode);
+
+        // 13. Deck A/B Compare 1-click Vision button (`deck-compare-vision-btn`), Vision strip
+        //     `vision-action-compare-btn` (visible only at 2+ images), & `/compare` slash command
+        let sample_img_b = renders_dir.join("sample_vision_b.png");
+        std::fs::write(&sample_img_b, &png_bytes).unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.clear_vision_images(cx);
+            app.layout.collage_mode = true;
+            app.deck.view = DeckViewMode::Compare;
+            app.deck.compare_a = Some(sample_img.clone());
+            app.deck.compare_b = Some(sample_img_b.clone());
+            app.refresh_deck_items();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("deck-compare-vision-btn").visible());
+
+        // `/compare` auto-pulls Deck Compare A & B into vision_images in order
+        app_entity.update(cx, |app, cx| {
+            let mut cmp = "/compare lighting and framing".to_string();
+            let prep = app
+                .try_dispatch_slash_or_direct(&mut cmp, false, window, cx)
+                .expect("/compare must auto-load Deck Compare A & B");
+            assert_eq!(cmp, "/compare lighting and framing");
+            assert!(prep.consume_vision_images);
+            assert!(prep
+                .extra_system_prompt
+                .as_deref()
+                .is_some_and(|s| s.contains("Image 1 = A, Image 2 = B") && s.contains("lighting and framing")));
+            assert_eq!(app.prompt.vision_images.len(), 2);
+            assert_eq!(app.prompt.vision_images[0], sample_img);
+            assert_eq!(app.prompt.vision_images[1], sample_img_b);
+        });
+        window.render_frame(cx);
+        assert!(window.find("vision-action-compare-btn").visible());
+
+        // Negative invariant: `cmd:/compare` is indexed in searchable app_guide_fts
+        let has_cmp_cmd = app_entity.read_with(cx, |app, _| {
+            app.store
+                .search_app_guide("compare ab images side by side", 8)
+                .unwrap_or_default()
+                .iter()
+                .any(|h| h.id == "cmd:/compare")
+        });
+        assert!(has_cmp_cmd, "/compare must be searchable in app_guide_fts");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 

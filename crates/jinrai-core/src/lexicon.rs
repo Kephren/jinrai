@@ -3155,14 +3155,8 @@ pub fn build_ai_reverse_prompt(
     }
     user.push_str("Best matching words:");
     vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: system.to_string(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: user,
-        },
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
     ]
 }
 
@@ -3323,14 +3317,8 @@ pub fn build_ai_fit_prompt(
         list
     );
     vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: system.to_string(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: user,
-        },
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
     ]
 }
 
@@ -3371,14 +3359,8 @@ pub fn build_lexicon_nuance_prompt(
         user.push_str(&format!("Etymology: {et}\n"));
     }
     vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: system.to_string(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: user,
-        },
+        ChatMessage::text("system", system),
+        ChatMessage::text("user", user),
     ]
 }
 

@@ -61,7 +61,7 @@ impl JinraiApp {
                     .xsmall()
                     .checked(checked)
                     .disabled(disabled)
-                    .tooltip(tip_str)
+                    .tooltip(compact_tooltip(&tip_str))
                     .accessibility_label(label)
                     .on_click(cx.listener(move |this, next, window, cx| {
                         (on_toggle_sw)(this, next, window, cx);
@@ -75,8 +75,7 @@ impl JinraiApp {
                     .items_center()
                     .gap_1p5()
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip_for_lbl.clone())
-                            .build(window, cx)
+                        build_tooltip(&tip_for_lbl, window, cx)
                     })
                     .when(!disabled, |el| {
                         el.cursor_pointer().on_click(cx.listener(
@@ -175,9 +174,9 @@ impl JinraiApp {
                     })
                     .child({
                         let global_tip = if global_on {
-                            "Global Online is ON — external LLM & ComfyUI providers unlocked (toggle OFF to lock back to Local-Only; independent of session Search)"
+                            "Global Online ON — external providers unlocked\nToggle OFF for Local-Only (independent of Search)"
                         } else {
-                            "Global Online is OFF — Local / LAN / Tailscale only (toggle ON to unlock external LLM & ComfyUI providers; independent of session Search)"
+                            "Global Online OFF — Local / LAN / Tailscale only\nToggle ON to unlock external providers"
                         };
                         let online_kbd = self.is_kbd_focused(KbdFocusTarget::ToggleOnlineBtn);
                         div()
@@ -223,8 +222,7 @@ impl JinraiApp {
                                     .gap_1p5()
                                     .cursor_pointer()
                                     .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(global_tip)
-                                            .build(window, cx)
+                                        build_tooltip(global_tip, window, cx)
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.request_toggle_global_online(cx);
@@ -368,9 +366,9 @@ impl JinraiApp {
                                 IconName::Leaf
                             }))
                             .tooltip(sc_hint(if self.layout.zen_mode {
-                                "Return from Zen Mode (Ctrl+Shift+Z / F11)"
+                                "Return from Zen Mode (Ctrl+Alt+Z / F11)"
                             } else {
-                                "Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)"
+                                "Focus / Zen Writing Mode (Ctrl+Alt+Z / F11)"
                             }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_zen_mode(window, cx);
@@ -425,11 +423,11 @@ impl JinraiApp {
                             .items_center()
                             .gap_1p5()
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(format!(
-                                    "About jinr.ai • {}",
-                                    env!("JINRAI_BUILD_VERSION")
-                                ))
-                                .build(window, cx)
+                                build_tooltip(
+                                    format!("About jinr.ai • {}", env!("JINRAI_BUILD_VERSION")),
+                                    window,
+                                    cx,
+                                )
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.overlays.about_modal_open = !this.overlays.about_modal_open;
@@ -548,7 +546,7 @@ impl JinraiApp {
             .justify_between()
             .gap_1p5()
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                build_tooltip(tip.as_ref(), window, cx)
             })
             .on_prepaint(move |bounds, _window, _cx| {
                 bounds_cell.set(bounds);
@@ -637,20 +635,20 @@ impl JinraiApp {
             .outline()
             .xsmall()
             .icon(Icon::new(IconName::Database))
-            .tooltip(sc_hint("Context size / num_ctx (Alt+C, saved per model) — click or Alt+Shift+C to reset to Auto (✦)"))
+            .tooltip(sc_hint("Context size / num_ctx (Alt+C)\nSaved per model • click or Alt+Shift+C for Auto (✦)"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_ctx(cx);
             }));
 
         let fam_hint = model_family_hint(&self.llm.selected_model);
-        let temp_tip = sc_hint(&if let Some(ref h) = fam_hint {
+        let temp_tip = compact_tooltip(sc_hint(&if let Some(ref h) = fam_hint {
             format!(
-                "Temperature (Alt+T, saved per model) — Auto (✦) uses {} default {:.1} (click or Alt+Shift+T to reset)",
+                "Temperature (Alt+T, per model)\nAuto (✦): {} default {:.1} • click/Alt+Shift+T reset",
                 h.family, h.recommended_temp
             )
         } else {
-            "Temperature (Alt+T, saved per model) — click or Alt+Shift+T to reset to Auto (✦)".to_string()
-        });
+            "Temperature (Alt+T, per model)\nClick or Alt+Shift+T to reset to Auto (✦)".to_string()
+        }));
         let temp_auto_btn = Button::new("temp-auto-btn")
             .outline()
             .xsmall()
@@ -661,18 +659,18 @@ impl JinraiApp {
             }));
 
         let rep_warn = repeat_penalty_warning(&self.llm.selected_model, self.llm.repeat_penalty);
-        let rep_tip = sc_hint(&if let Some(ref w) = rep_warn {
+        let rep_tip = compact_tooltip(sc_hint(&if let Some(ref w) = rep_warn {
             format!("⚠ {w}")
         } else if let Some(ref h) = fam_hint {
             format!(
-                "Repeat penalty (Alt+R, saved per model) — Auto (✦) uses {} default {} • {}",
+                "Repeat penalty (Alt+R, per model)\nAuto (✦): {} default {}\n{}",
                 h.family,
                 format_float_clean(f64::from(h.recommended_rep)),
                 h.note
             )
         } else {
-            "Repeat penalty (Alt+R, saved per model) — click or Alt+Shift+R to reset to Auto (✦)".to_string()
-        });
+            "Repeat penalty (Alt+R, per model)\nClick or Alt+Shift+R to reset to Auto (✦)".to_string()
+        }));
         let rep_auto_btn = Button::new("rep-auto-btn")
             .outline()
             .xsmall()
@@ -687,21 +685,66 @@ impl JinraiApp {
             rep_auto_btn
         };
 
-        let is_comfy_bar = self.layout.model_bar_mode == ModelBarMode::Comfy;
-        let mode_flip_btn = {
-            let tip = if is_comfy_bar {
-                "Switch bar back to LLM Model controls (Alt+X • Provider, Model, Ctx, Temp, Rep)"
-            } else {
-                "Switch bar to ComfyUI render controls (Alt+X • Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler)"
-            };
-            Button::new("model-bar-mode-btn")
-                .outline()
-                .xsmall()
-                .icon(Icon::new(IconName::ArrowLeftRight))
-                .tooltip(sc_hint(tip))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_config_bar_mode(window, cx);
-                }))
+        let bar_mode = self.layout.model_bar_mode;
+        let is_comfy_bar = bar_mode.is_comfy();
+        let (mode_badge_icon, mode_badge_label, mode_badge_inner_id) = match bar_mode {
+            ModelBarMode::Llm => (IconName::PlugZap, "LLM", "llm-bar-mode-badge"),
+            ModelBarMode::Comfy => (IconName::Paintbrush, "Create", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyEdit => (IconName::Pencil, "Edit", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyUpscale => (IconName::Scaling, "Upscale", "comfy-bar-mode-badge"),
+        };
+        let unified_mode_btn = {
+            let next_mode = bar_mode.next();
+            let tip = sc_hint(&format!(
+                "Bar mode: {} — click or Alt+X → {}\nLLM → Create → Edit → Upscale",
+                bar_mode.short_label(),
+                next_mode.short_label()
+            ));
+            div()
+                .id("model-bar-mode-btn")
+                .test_support()
+                .flex_shrink_0()
+                .h(px(28.))
+                .px_2()
+                .rounded_md()
+                .bg(theme.primary.opacity(0.14))
+                .border_1()
+                .border_color(theme.primary.opacity(0.45))
+                .hover(|s| {
+                    s.bg(theme.primary.opacity(0.22))
+                        .border_color(theme.primary)
+                })
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_base()
+                .font_semibold()
+                .text_color(theme.primary)
+                .tooltip(move |window, cx| build_tooltip(&tip, window, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.toggle_config_bar_mode(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    Icon::new(mode_badge_icon)
+                        .size_3p5()
+                        .text_color(theme.primary),
+                )
+                .child(
+                    div()
+                        .id(mode_badge_inner_id)
+                        .test_support()
+                        .child(mode_badge_label),
+                )
+                .child(
+                    Icon::new(IconName::ArrowLeftRight)
+                        .size_3()
+                        .text_color(theme.primary.opacity(0.8)),
+                )
         };
 
         if is_comfy_bar {
@@ -712,10 +755,26 @@ impl JinraiApp {
                 active_comfy.scope_badge(),
                 active_comfy.url
             ));
+            let (wf_picker_kind, wf_placeholder) = match bar_mode {
+                ModelBarMode::ComfyEdit => (PickerKind::ComfyEditWorkflow, "Edit Workflow…"),
+                ModelBarMode::ComfyUpscale => {
+                    (PickerKind::ComfyUpscaleWorkflow, "Upscale Workflow…")
+                }
+                _ => (PickerKind::ComfyWorkflow, "Create Workflow…"),
+            };
             let wf_tip = self
-                .active_comfy_workflow_summary()
-                .map(|w| format!("Workflow defaults ({AUTO_SYMBOL}): {}", w.info.summary_line()))
-                .unwrap_or_else(|| "Select ComfyUI workflow JSON template".to_string());
+                .active_bar_workflow_summary()
+                .map(|w| {
+                    format!(
+                        "{} workflow defaults ({AUTO_SYMBOL}): {}",
+                        mode_badge_label,
+                        w.info.summary_line()
+                    )
+                })
+                .unwrap_or_else(|| format!("Select ComfyUI {mode_badge_label} workflow JSON template"));
+            let is_create_bar = bar_mode == ModelBarMode::Comfy;
+            let is_edit_bar = bar_mode == ModelBarMode::ComfyEdit;
+            let is_upscale_bar = bar_mode == ModelBarMode::ComfyUpscale;
             return div()
                 .id("jinrai-comfy-bar")
                 .test_support()
@@ -740,19 +799,7 @@ impl JinraiApp {
                         .items_center()
                         .gap_x_2()
                         .gap_y_1()
-                        .child(
-                            Button::new("comfy-bar-reload-btn")
-                                .outline()
-                                .xsmall()
-                                .icon(Icon::new(IconName::RefreshCw))
-                                .tooltip(format!(
-                                    "Reload ComfyUI workflows from {}",
-                                    display_config_subpath("comfy-workflows")
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.reload_comfy_workflows(cx);
-                                })),
-                        )
+                        .child(unified_mode_btn)
                         .child(
                             div()
                                 .id("comfy-bar-select-wrap")
@@ -761,10 +808,7 @@ impl JinraiApp {
                                 .min_w(px(190.))
                                 .max_w(px(280.))
                                 .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        comfy_srv_tip.clone(),
-                                    )
-                                    .build(window, cx)
+                                    build_tooltip(&comfy_srv_tip, window, cx)
                                 })
                                 .child(self.render_picker_trigger(
                                     PickerKind::ComfyBar,
@@ -775,125 +819,203 @@ impl JinraiApp {
                                 )),
                         )
                         .child(
+                            Button::new("comfy-bar-reload-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::RefreshCw))
+                                .tooltip(compact_tooltip(format!(
+                                    "Reload ComfyUI workflows from\n{}",
+                                    display_config_subpath("comfy-workflows")
+                                )))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reload_comfy_workflows(cx);
+                                })),
+                        )
+                        .child(
                             div()
                                 .id("comfy-bar-wf-wrap")
                                 .flex_1()
-                                .min_w(px(170.))
-                                .max_w(px(280.))
+                                .min_w(px(160.))
+                                .max_w(px(260.))
                                 .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(wf_tip.clone())
-                                        .build(window, cx)
+                                    build_tooltip(&wf_tip, window, cx)
                                 })
                                 .child(self.render_picker_trigger(
-                                    PickerKind::ComfyWorkflow,
+                                    wf_picker_kind,
                                     "comfy-wf-select",
-                                    "Workflow…",
+                                    wf_placeholder,
                                     false,
                                     cx,
                                 )),
                         )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("comfy-ar-auto-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Ratio))
-                                        .tooltip("Aspect ratio (saved per workflow) — click to reset to Auto (✦)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reset_comfy_aspect(cx);
-                                        })),
-                                )
-                                .child(
-                                    div().w(px(78.)).flex_shrink_0().child(
-                                        self.render_picker_trigger(
-                                            PickerKind::ComfyAspect,
-                                            "comfy-ar-select",
-                                            AUTO_SYMBOL,
-                                            false,
-                                            cx,
+                        .when(is_create_bar, |bar| {
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-ar-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Ratio))
+                                            .tooltip("Aspect ratio (saved per workflow) — click to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reset_comfy_aspect(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div().w(px(78.)).flex_shrink_0().child(
+                                            self.render_picker_trigger(
+                                                PickerKind::ComfyAspect,
+                                                "comfy-ar-select",
+                                                AUTO_SYMBOL,
+                                                false,
+                                                cx,
+                                            ),
                                         ),
                                     ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("comfy-mp-auto-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Scaling))
-                                        .tooltip("Megapixels (saved per workflow) — click to reset to Auto (✦)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.reset_comfy_mp(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-mp-select-wrap")
-                                        .w(px(74.))
-                                        .flex_shrink_0()
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Target output resolution in megapixels (✦ uses workflow default)",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.mp_select)
-                                                .id("comfy-bar-mp-select")
-                                                .small()
-                                                .text_base()
-                                                .accessibility_label("Megapixels")
-                                                .menu_width(self.select_menu_width(116.)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-mp-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Scaling))
+                                            .tooltip("Megapixels (saved per workflow) — click to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_comfy_mp(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("comfy-mp-select-wrap")
+                                            .w(px(74.))
+                                            .flex_shrink_0()
+                                            .tooltip(|window, cx| {
+                                                build_tooltip(
+                                                    "Output resolution in megapixels\n✦ uses workflow default",
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .child(
+                                                Select::new(&self.comfy.mp_select)
+                                                    .id("comfy-bar-mp-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Megapixels")
+                                                    .menu_width(self.select_menu_width(116.)),
+                                            ),
+                                    ),
+                            )
+                        })
+                        .when(is_edit_bar, |bar| {
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-edit-res-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Frame))
+                                            .tooltip("Edit target resolution (per edit workflow)\nClick to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reset_comfy_edit_res(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div().w(px(96.)).flex_shrink_0().child(
+                                            self.render_picker_trigger(
+                                                PickerKind::ComfyEditRes,
+                                                "comfy-edit-res-select",
+                                                AUTO_SYMBOL,
+                                                false,
+                                                cx,
+                                            ),
                                         ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("comfy-batch-auto-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Layers))
-                                        .tooltip("Batch count (1–4, saved per workflow) — click to reset to ×1")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.reset_comfy_batch(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-batch-select-wrap")
-                                        .w(px(58.))
-                                        .flex_shrink_0()
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Images generated per render request (1–4)",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.batch_select)
-                                                .id("comfy-bar-batch-select")
-                                                .small()
-                                                .text_base()
-                                                .accessibility_label("Batch count")
-                                                .menu_width(self.select_menu_width(92.)),
+                                    ),
+                            )
+                        })
+                        .when(is_upscale_bar, |bar| {
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-upscale-scale-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Scaling))
+                                            .tooltip("Upscale factor (per upscale workflow)\nClick to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reset_comfy_upscale_scale(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div().w(px(84.)).flex_shrink_0().child(
+                                            self.render_picker_trigger(
+                                                PickerKind::ComfyUpscaleScale,
+                                                "comfy-upscale-scale-select",
+                                                AUTO_SYMBOL,
+                                                false,
+                                                cx,
+                                            ),
                                         ),
-                                ),
-                        )
+                                    ),
+                            )
+                        })
+                        .when(is_create_bar || is_edit_bar, |bar| {
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-batch-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Layers))
+                                            .tooltip("Batch count (1–4, saved per workflow) — click to reset to ×1")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_comfy_batch(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("comfy-batch-select-wrap")
+                                            .w(px(58.))
+                                            .flex_shrink_0()
+                                            .tooltip(|window, cx| {
+                                                build_tooltip(
+                                                    "Images generated per render request (1–4)",
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .child(
+                                                Select::new(&self.comfy.batch_select)
+                                                    .id("comfy-bar-batch-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Batch count")
+                                                    .menu_width(self.select_menu_width(92.)),
+                                            ),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -916,10 +1038,11 @@ impl JinraiApp {
                                         .w(px(66.))
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Sampling steps override (✦ uses workflow default)",
+                                            build_tooltip(
+                                                "Sampling steps override (✦ = workflow default)",
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         })
                                         .child(
                                             Select::new(&self.comfy.steps_select)
@@ -953,10 +1076,11 @@ impl JinraiApp {
                                         .w(px(72.))
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "CFG guidance scale override (✦ uses workflow default)",
+                                            build_tooltip(
+                                                "CFG guidance scale override (✦ = workflow default)",
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         })
                                         .child(
                                             Select::new(&self.comfy.cfg_select)
@@ -1024,24 +1148,26 @@ impl JinraiApp {
                                     ),
                                 ),
                         )
-                        .child({
+                        .when(is_create_bar || is_edit_bar, |bar| {
                             let (eff_neg, neg_src) = self.effective_negative_prompt_display();
-                            let neg_supported = self.active_comfy_workflow_summary().is_none()
+                            let neg_supported = self.active_bar_workflow_summary().is_none()
                                 || self.active_workflow_supports_negative();
                             let has_override = self.config.comfyui.negative_prompt.is_some()
                                 || self.comfy.active_negative.is_some();
                             let neg_tip = if !neg_supported {
-                                "Negative prompt (Alt+Shift+N) — active workflow has no negative input (click to inspect)".to_string()
+                                "Negative prompt (Alt+Shift+N)\nWorkflow has no negative input — click to inspect".to_string()
                             } else if let Some(ref neg) = eff_neg {
-                                let preview: String = neg.chars().take(80).collect();
-                                format!("Negative prompt ({neg_src} • Alt+Shift+N) — click to edit\n{preview}")
+                                format!(
+                                    "Negative prompt ({neg_src} • Alt+Shift+N)\n{}",
+                                    wrap_tooltip_text(neg, TOOLTIP_MAX_COLS, 3)
+                                )
                             } else {
-                                "Negative prompt (Default ✦ • Alt+Shift+N) — click to set workflow baseline or session override".to_string()
+                                "Negative prompt (Default ✦ • Alt+Shift+N)\nClick to set workflow or session override".to_string()
                             };
                             let btn = Button::new("comfy-neg-btn")
                                 .xsmall()
                                 .icon(Icon::new(IconName::CircleMinus))
-                                .tooltip(sc_hint(&neg_tip))
+                                .tooltip(compact_tooltip(sc_hint(&neg_tip)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_negative_prompt_popover(
                                         NegativePromptScope::Workflow,
@@ -1049,24 +1175,17 @@ impl JinraiApp {
                                         cx,
                                     );
                                 }));
-                            div()
-                                .flex_shrink_0()
-                                .opacity(if neg_supported { 1.0 } else { 0.5 })
-                                .child(if has_override {
-                                    btn.primary()
-                                } else {
-                                    btn.outline()
-                                })
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .opacity(if neg_supported { 1.0 } else { 0.5 })
+                                    .child(if has_override {
+                                        btn.primary()
+                                    } else {
+                                        btn.outline()
+                                    }),
+                            )
                         }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .flex_shrink_0()
-                        .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
-                        .child(mode_flip_btn),
                 )
                 .into_any_element();
         }
@@ -1087,7 +1206,7 @@ impl JinraiApp {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                // Left partition: Refresh + Preload + LLM Provider + Model + Model settings (Ctx / Temp / Rep)
+                // Unified bar: Mode Switcher + LLM Provider + Refresh + Model + Preload + Model settings (Ctx / Temp / Rep)
                 div()
                     .flex_1()
                     .min_w_0()
@@ -1096,6 +1215,18 @@ impl JinraiApp {
                     .items_center()
                     .gap_x_2()
                     .gap_y_1()
+                    .child(unified_mode_btn)
+                    .child(
+                        div().min_w(px(150.)).max_w(px(220.)).flex_shrink_0().child(
+                            self.render_picker_trigger(
+                                PickerKind::Provider,
+                                "provider-select",
+                                "Provider…",
+                                false,
+                                cx,
+                            ),
+                        ),
+                    )
                     .child(
                         Button::new("refresh-models")
                             .outline()
@@ -1105,6 +1236,17 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_models(cx);
                             })),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(160.)).max_w(px(320.)).child(
+                            self.render_picker_trigger(
+                                PickerKind::Model,
+                                "model-select",
+                                "Select model…",
+                                false,
+                                cx,
+                            ),
+                        ),
                     )
                     .when(caps.supports_preload, |el| {
                         el.child(
@@ -1118,28 +1260,6 @@ impl JinraiApp {
                                 })),
                         )
                     })
-                    .child(
-                        div().min_w(px(150.)).max_w(px(220.)).flex_shrink_0().child(
-                            self.render_picker_trigger(
-                                PickerKind::Provider,
-                                "provider-select",
-                                "Provider…",
-                                false,
-                                cx,
-                            ),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().min_w(px(160.)).max_w(px(320.)).child(
-                            self.render_picker_trigger(
-                                PickerKind::Model,
-                                "model-select",
-                                "Select model…",
-                                false,
-                                cx,
-                            ),
-                        ),
-                    )
                     .when(caps.supports_num_ctx, |el| {
                         el.child(
                             div()
@@ -1154,10 +1274,11 @@ impl JinraiApp {
                                         .w(px(108.))
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Context window size in tokens (Alt+C cycle • Alt+Shift+C Auto)"),
+                                            build_tooltip(
+                                                sc_hint("Context window in tokens\nAlt+C cycle • Alt+Shift+C Auto"),
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         })
                                         .child(
                                             Select::new(&self.llm.ctx_select)
@@ -1183,10 +1304,11 @@ impl JinraiApp {
                                         .w(px(84.))
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Sampling temperature (Alt+T cycle • Alt+Shift+T Auto)"),
+                                            build_tooltip(
+                                                sc_hint("Sampling temperature\nAlt+T cycle • Alt+Shift+T Auto"),
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         })
                                         .child(
                                             Select::new(&self.llm.temp_select)
@@ -1212,10 +1334,11 @@ impl JinraiApp {
                                         .w(px(90.))
                                         .flex_shrink_0()
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Repeat penalty (Alt+R cycle • Alt+Shift+R Auto)"),
+                                            build_tooltip(
+                                                sc_hint("Repeat penalty\nAlt+R cycle • Alt+Shift+R Auto"),
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         })
                                         .child(
                                             Select::new(&self.llm.rep_select)
@@ -1227,16 +1350,6 @@ impl JinraiApp {
                                 ),
                         )
                     }),
-            )
-            .child(
-                // Right partition: Vertical divider + Bar Mode Swap (⇄)
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .flex_shrink_0()
-                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
-                    .child(mode_flip_btn),
             )
             .into_any_element()
     }
@@ -1325,10 +1438,10 @@ impl JinraiApp {
         };
         let ctx_tip = sc_hint(&match effective_ctx {
             Some(c) => format!(
-                "Estimated context usage: ~{est_tokens} / {c} tk (Alt+C window • Ctrl+Shift+K compact)"
+                "Context usage: ~{est_tokens} / {c} tk\nAlt+C window • Ctrl+Shift+K compact"
             ),
             None => format!(
-                "Estimated context usage: ~{est_tokens} tk (Alt+C window • Ctrl+Shift+K compact)"
+                "Context usage: ~{est_tokens} tk\nAlt+C window • Ctrl+Shift+K compact"
             ),
         });
 
@@ -1364,7 +1477,7 @@ impl JinraiApp {
             .text_color(gpu_color)
             .tooltip({
                 let tip = self.llm.gpu_tooltip.clone();
-                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                move |window, cx| build_tooltip(tip.as_ref(), window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.refresh_gpu_telemetry(cx);
@@ -1387,8 +1500,7 @@ impl JinraiApp {
                     .text_base()
                     .text_color(if ctx_near_full { danger } else { muted_fg })
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(ctx_tip.clone())
-                            .build(window, cx)
+                        build_tooltip(&ctx_tip, window, cx)
                     })
                     .child(ctx_label),
             )
@@ -1429,8 +1541,7 @@ impl JinraiApp {
                         .font_semibold()
                         .text_color(primary)
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tps_tip.clone())
-                                .build(window, cx)
+                            build_tooltip(&tps_tip, window, cx)
                         })
                         .child(format!("{tps:.1} tk/s")),
                 )
@@ -1539,6 +1650,14 @@ impl JinraiApp {
             .when(show_results_hdr, |row| row.child(results_header))
             .when(show_right_hdr, |row| {
                 row.child(if self.layout.collage_mode && !doc_is_max {
+                let deck_import_btn = Button::new("deck-import-btn")
+                    .outline()
+                    .xsmall()
+                    .icon(Icon::new(IconName::FilePlus))
+                    .tooltip("Import images into Deck Gallery\nSelect one or more files (or drag & drop)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prompt_import_images_to_gallery(window, cx);
+                    }));
                 let deck_refresh_btn = Button::new("deck-refresh-btn")
                     .outline()
                     .xsmall()
@@ -1633,10 +1752,11 @@ impl JinraiApp {
                                             .w(px(116.))
                                             .flex_shrink_0()
                                             .tooltip(|window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    sc_hint("Switch Deck view: Gallery • Inspect • Compare • Matrix • Word-Web • Spark (Alt+Shift+[ / Alt+Shift+])"),
+                                                build_tooltip(
+                                                    sc_hint("Switch Deck view (Alt+Shift+[ / ])\nGallery • Inspect • Compare • Matrix • Word-Web • Spark"),
+                                                    window,
+                                                    cx,
                                                 )
-                                                .build(window, cx)
                                             })
                                             .child(
                                                 Select::new(&self.deck.view_select)
@@ -1654,10 +1774,11 @@ impl JinraiApp {
                                                 .w(px(114.))
                                                 .flex_shrink_0()
                                                 .tooltip(|window, cx| {
-                                                    gpui_kit::component::tooltip::Tooltip::new(
-                                                        "Filter renders by scope: Session • Favorites • All • Trash",
+                                                    build_tooltip(
+                                                        "Filter renders by scope\nSession • Favorites • All • Trash",
+                                                        window,
+                                                        cx,
                                                     )
-                                                    .build(window, cx)
                                                 })
                                                 .child(
                                                     Select::new(&self.deck.scope_select)
@@ -1668,6 +1789,7 @@ impl JinraiApp {
                                                         .menu_width(self.select_menu_width(160.)),
                                                 ),
                                         )
+                                        .child(deck_import_btn)
                                         .child(deck_refresh_btn)
                                     })
                                     .when_some(self.deck_visible_counter_label(), |row, count_lbl| {
@@ -1885,7 +2007,7 @@ impl JinraiApp {
                     .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::Hand))
-                    .tooltip(format!("Yank highlighted key/value/node into Prompt — validates & splices back ({yank_key} • /yank)"))
+                    .tooltip(format!("Yank highlighted node into Prompt ({yank_key} • /yank)\nValidates & splices back"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
                     }));
@@ -2130,7 +2252,7 @@ impl JinraiApp {
             .items_center()
             .gap_0p5()
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone()).build(window, cx)
+                build_tooltip(tooltip_text.as_ref(), window, cx)
             })
             .on_prepaint(move |bounds, _window, _cx| {
                 bounds_cell.set(bounds);
@@ -2238,8 +2360,7 @@ impl JinraiApp {
                     .text_color(primary)
                     .truncate()
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(insert_tip.clone())
-                            .build(window, cx)
+                        build_tooltip(&insert_tip, window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.doc.active_table_selected_cell.is_some() {
@@ -2277,8 +2398,7 @@ impl JinraiApp {
                     .items_center()
                     .justify_center()
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(picker_tip.clone())
-                            .build(window, cx)
+                        build_tooltip(picker_tip.as_ref(), window, cx)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.toggle_picker(picker_kind, window, cx);
@@ -2363,7 +2483,7 @@ impl JinraiApp {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.list_hover.opacity(0.45)))
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip_title.clone()).build(window, cx)
+                    build_tooltip(&tip_title, window, cx)
                 })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2956,7 +3076,7 @@ impl JinraiApp {
                             .outline()
                             .small()
                             .label(format!("↩ {base}"))
-                            .tooltip(tip)
+                            .tooltip(compact_tooltip(&tip))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.return_to_previous_doc(window, cx);
                             })),
@@ -2980,7 +3100,7 @@ impl JinraiApp {
                     .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::CornerDownLeft))
-                    .tooltip(tip_icon)
+                    .tooltip(compact_tooltip(&tip_icon))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.workspace.active_doc.is_none()
                             && this.doc.title.as_ref() == "No document open"

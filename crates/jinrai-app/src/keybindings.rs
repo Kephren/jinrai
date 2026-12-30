@@ -123,8 +123,10 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("popup_nav_down", "Next item in popup / search", PopupNavDown, &["ctrl-j"], &["ctrl-j"], CTX_GLOBAL),
     action_spec!("popup_nav_up", "Previous item in popup / search", PopupNavUp, &["ctrl-k"], &["ctrl-k"], CTX_GLOBAL),
     action_spec!("paste_input", "Paste into Prompt / input", InputPaste, &["ctrl-shift-v"], &["cmd-v", "cmd-shift-v"], CTX_INPUT),
+    action_spec!("undo_input", "Undo in Prompt / input", InputUndo, &["ctrl-z"], &["cmd-z"], CTX_INPUT),
+    action_spec!("redo_input", "Redo in Prompt / input", InputRedo, &["ctrl-shift-z", "ctrl-y"], &["cmd-shift-z"], CTX_INPUT),
     // Focus, Zoom & App
-    action_spec!("toggle_zen_mode", "Toggle Focus / Zen Mode", ToggleZenMode, &["ctrl-shift-z", "f11"], &["cmd-alt-z"], CTX_ALL_INPUTS),
+    action_spec!("toggle_zen_mode", "Toggle Focus / Zen Mode", ToggleZenMode, &["ctrl-alt-z", "f11"], &["cmd-alt-z"], CTX_ALL_INPUTS),
     action_spec!("save_workspace_doc", "Save active file", SaveWorkspaceDoc, &["ctrl-s"], &["cmd-s", "ctrl-s"], CTX_GLOBAL),
     action_spec!("zoom_in", "Zoom in", ZoomIn, &["ctrl-=", "ctrl-+"], &["cmd-=", "cmd-+", "ctrl-="], CTX_GLOBAL),
     action_spec!("zoom_out", "Zoom out", ZoomOut, &["ctrl--"], &["cmd--", "ctrl--"], CTX_GLOBAL),
@@ -309,7 +311,9 @@ pub(crate) fn action_ids_for_shortcut_row(combo: &str) -> &'static [&'static str
         "F8 / Shift + F8" => &["next_writing_issue", "prev_writing_issue"],
         "Ctrl + J / K" => &["popup_nav_down", "popup_nav_up"],
         "Ctrl + Shift + V" => &["paste_input"],
-        "Ctrl + Shift + Z" => &["toggle_zen_mode"],
+        "Ctrl + Z" => &["undo_input"],
+        "Ctrl + Shift + Z / Ctrl + Y" => &["redo_input"],
+        "Ctrl + Alt + Z" => &["toggle_zen_mode"],
         "Ctrl + S" => &["save_workspace_doc"],
         "Ctrl + = / - / 0" => &["zoom_in", "zoom_out", "zoom_reset"],
         "F1" => &["cycle_help"],
@@ -444,7 +448,9 @@ pub(crate) fn action_ids_for_help_tab(kind: HelpModalKind) -> Vec<&'static str> 
         HelpModalKind::Shortcuts => &SHORTCUTS_COLS,
         HelpModalKind::Vim => &VIM_COLS,
         HelpModalKind::Lexicon => &LEXICON_COLS,
-        HelpModalKind::Guides | HelpModalKind::WhatsNew => return Vec::new(),
+        HelpModalKind::Commands | HelpModalKind::Guides | HelpModalKind::WhatsNew => {
+            return Vec::new();
+        }
     };
     let mut out = Vec::new();
     for col in cols {
@@ -963,6 +969,7 @@ pub(crate) fn localize_shortcut_hint_for_platform(text: &str, is_macos: bool) ->
     }
     text.replace(" • macOS: Cmd+Opt+I", "")
         .replace(" (or F11)", "")
+        .replace("Ctrl+Alt+Z", "⌘⌥Z")
         .replace("Alt+Shift+Enter", "⌥⇧Enter")
         .replace("Alt+Enter", "⌥Enter")
         .replace("Alt+Shift+V", "⌃⇧V")
@@ -972,7 +979,6 @@ pub(crate) fn localize_shortcut_hint_for_platform(text: &str, is_macos: bool) ->
         .replace("Alt+D", "⌃⇧D")
         .replace("Alt+", "⌘⌥")
         .replace("Ctrl+Space", "⌘⇧Space / ⌃Space")
-        .replace("Ctrl+Shift+Z", "⌘⌥Z")
         .replace("Ctrl+Shift+L", "⌃⇧L")
         .replace("Ctrl+Shift+Y", "⌃⇧Y")
         .replace("Ctrl+Shift+↑", "⌃⇧↑")
@@ -996,7 +1002,8 @@ pub(crate) fn format_combo_for_platform(combo: &str, is_macos: bool) -> String {
         "Alt + Shift + V" => return "⌃⇧V".to_string(),
         "Ctrl + ↑ / ↓" => return "⌃⇧P / ⌃⇧N".to_string(),
         "Ctrl + Space" => return "⌘⇧Space".to_string(),
-        "Ctrl + Shift + Z" => return "⌘⌥Z".to_string(),
+        "Ctrl + Alt + Z" => return "⌘⌥Z".to_string(),
+        "Ctrl + Shift + Z / Ctrl + Y" => return "⌘⇧Z".to_string(),
         "Ctrl + Shift + L" => return "⌃⇧L".to_string(),
         "Ctrl + Shift + Y" => return "⌃⇧Y".to_string(),
         "Ctrl + Shift + ↑" => return "⌃⇧↑".to_string(),
@@ -1071,13 +1078,15 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("F8 / Shift + F8", "Open Triage Walk Bar & step next / previous Spelling or Grammar note"),
                 ("Ctrl + J / K", "Next / prev item in active popup or search"),
                 ("Tab / →", "Accept ghost, slash, or completion (Tab/Shift+Tab cycles Global Search scope tabs)"),
+                ("Ctrl + Z", "Undo in Prompt / input"),
+                ("Ctrl + Shift + Z / Ctrl + Y", "Redo in Prompt / input"),
                 ("Ctrl + Shift + V", "Paste into Prompt or input"),
             ],
         ),
         (
             "Focus, Zoom & App",
             &[
-                ("Ctrl + Shift + Z", "Toggle Focus / Zen Mode (or F11)"),
+                ("Ctrl + Alt + Z", "Toggle Focus / Zen Mode (or F11)"),
                 ("Ctrl + S", "Save active file or snippet in place (:w)"),
                 ("Ctrl + = / - / 0", "Zoom UI & editor font in / out / reset"),
                 ("F1", "Open & cycle Help (Tab / Shift+Tab switches tabs)"),

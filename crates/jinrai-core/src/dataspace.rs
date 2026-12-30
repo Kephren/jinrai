@@ -872,6 +872,7 @@ pub fn classify_prompt_intent(
     let addrs = extract_dataspace_addresses(trimmed);
     let addr_file = addrs.iter().find_map(|a| a.file.clone());
     let mentioned_file = addr_file.or_else(|| find_mentioned_workspace_file(trimmed, workspace_files));
+    let has_mentioned_file = mentioned_file.is_some();
     let target_file = mentioned_file.or_else(|| active_doc.map(ToString::to_string));
     let target_is_readonly = target_file
         .as_deref()
@@ -919,6 +920,16 @@ pub fn classify_prompt_intent(
     });
     if !addrs.is_empty() && !target_is_readonly && verb_re.is_match(trimmed) {
         return PromptIntent::WorkspaceEdit { target_file };
+    }
+
+    // 5b. Leading natural ComfyUI render intent (`render ...`, `draw ...`) wins over implicit
+    // Workspace write heuristics when Diffusion is ON and no workspace file/address was named!
+    if diffusion_enabled
+        && !has_mentioned_file
+        && addrs.is_empty()
+        && detect_natural_render_intent(trimmed)
+    {
+        return PromptIntent::ComfyRender { target_image: None };
     }
 
     // 6. Tight Workspace write intent (blocked on read-only PDF/HTML/PPTX/ODP unless creating another file)

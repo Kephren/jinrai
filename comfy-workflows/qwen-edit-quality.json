@@ -1,0 +1,199 @@
+{
+  "62": {
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.73"
+    }
+  },
+  "63": {
+    "inputs": {
+      "vae_name": "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.73"
+    }
+  },
+  "69": {
+    "inputs": {
+      "shift": 3.5,
+      "sampling": "flow",
+      "model": [
+        "120",
+        0
+      ]
+    },
+    "class_type": "ModelSamplingAuraFlow",
+    "_meta": {
+      "title": "ModelSamplingAuraFlow",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.64"
+    }
+  },
+  "70": {
+    "inputs": {
+      "seed": [
+        "91",
+        0
+      ],
+      "steps": 25,
+      "cfg": 2,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "69",
+        0
+      ],
+      "positive": [
+        "122",
+        0
+      ],
+      "negative": [
+        "122",
+        1
+      ],
+      "latent_image": [
+        "122",
+        2
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.64"
+    }
+  },
+  "72": {
+    "inputs": {
+      "unet_name": "qwen-image-2.1-Q8_0.gguf"
+    },
+    "class_type": "UnetLoaderGGUF",
+    "_meta": {
+      "title": "Unet Loader (GGUF)",
+      "aux_id": "leejet/ComfyUI-GGUF",
+      "ver": "373048b8403a7820620065210a691263d4da0a61"
+    }
+  },
+  "88": {
+    "inputs": {
+      "samples": [
+        "70",
+        0
+      ],
+      "vae": [
+        "63",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.0"
+    }
+  },
+  "91": {
+    "inputs": {
+      "seed": 589300965509572
+    },
+    "class_type": "SeedNode",
+    "_meta": {
+      "title": "Seed",
+      "cnr_id": "comfy-core",
+      "ver": "0.43.0"
+    }
+  },
+  "94": {
+    "inputs": {
+      "filename_prefix": "qwen-edit-quality",
+      "images": [
+        "88",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Image",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.64"
+    }
+  },
+  "116": {
+    "inputs": {
+      "clean_cache": true,
+      "image_pass": [
+        "88",
+        0
+      ]
+    },
+    "class_type": "CacheCleaner",
+    "_meta": {
+      "title": "Cache Cleaner",
+      "cnr_id": "cache-cleaner",
+      "ver": "1.0.1"
+    }
+  },
+  "120": {
+    "inputs": {
+      "device": "auto",
+      "dtype": "default",
+      "model": [
+        "72",
+        0
+      ]
+    },
+    "class_type": "QwenImage21Cache",
+    "_meta": {
+      "title": "Qwen 2.1 Reference KV Cache",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "121": {
+    "inputs": {
+      "image": "1000067044.jpg"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Input Image to Edit",
+      "cnr_id": "comfy-core",
+      "ver": "0.48.0"
+    }
+  },
+  "122": {
+    "inputs": {
+      "prompt": "Change the lighting to warm golden hour sunset while keeping the subject and details unchanged",
+      "negative_prompt": " ",
+      "resolution": 1024,
+      "clip": [
+        "62",
+        0
+      ],
+      "images.image_1": [
+        "121",
+        0
+      ],
+      "vae": [
+        "63",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {
+      "title": "Edit Prompt (Qwen Image 2.1)",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  }
+}

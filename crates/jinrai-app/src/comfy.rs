@@ -266,7 +266,13 @@ impl JinraiApp {
         };
         let prompt_for_comfy = if let Some((spec, arg)) = parse_slash_command(&target.content) {
             match spec.cmd {
-                "/comfy" => arg,
+                "/comfy" => parse_comfy_multiline_command(
+                    &target.content,
+                    "/comfy",
+                    &self.comfy.workflows,
+                )
+                .map(|p| p.body)
+                .unwrap_or(arg),
                 "/render" => extract_latest_prompt_card(&self.turns).unwrap_or(arg),
                 _ => extract_latest_prompt_card(&self.turns)
                     .unwrap_or_else(|| target.content.clone()),
@@ -285,18 +291,123 @@ impl JinraiApp {
     pub(crate) fn reload_comfy_workflows(&mut self, cx: &mut Context<Self>) {
         if let Some(dir) = self.comfy.workflows_dir.as_deref() {
             self.comfy.workflows = list_comfy_workflows(dir);
+            let create_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Create);
             if self
-                .comfy.active_workflow
+                .comfy
+                .active_workflow
                 .as_deref()
-                .map(|cur| !self.comfy.workflows.iter().any(|w| w.stem == cur))
+                .map(|cur| {
+                    if create_wfs.is_empty() {
+                        !self.comfy.workflows.iter().any(|w| w.stem == cur)
+                    } else {
+                        !create_wfs.iter().any(|w| w.stem == cur)
+                    }
+                })
                 .unwrap_or(true)
             {
-                self.comfy.active_workflow =
-                    resolve_comfy_workflow(&self.comfy.workflows, "").map(|w| w.stem);
+                self.comfy.active_workflow = resolve_comfy_workflow_for_role(
+                    &self.comfy.workflows,
+                    WorkflowRole::Create,
+                    None,
+                )
+                .or_else(|| resolve_comfy_workflow(&self.comfy.workflows, ""))
+                .map(|w| w.stem);
+            }
+            let edit_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Edit);
+            if self
+                .comfy
+                .active_edit_workflow
+                .as_deref()
+                .map(|cur| !edit_wfs.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy.active_edit_workflow = resolve_comfy_workflow_for_role(
+                    &self.comfy.workflows,
+                    WorkflowRole::Edit,
+                    self.config.comfyui.default_edit_workflow.as_deref(),
+                )
+                .map(|w| w.stem);
+            }
+            let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
+            if self
+                .comfy
+                .active_upscale_workflow
+                .as_deref()
+                .map(|cur| !up_wfs.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy.active_upscale_workflow = resolve_comfy_workflow_for_role(
+                    &self.comfy.workflows,
+                    WorkflowRole::Upscale,
+                    self.config.comfyui.default_upscale_workflow.as_deref(),
+                )
+                .map(|w| w.stem);
             }
             self.comfy.params_dirty = true;
         }
         cx.notify();
+    }
+
+    pub(crate) fn active_comfy_edit_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let req = self
+            .comfy
+            .active_edit_workflow
+            .as_deref()
+            .or(self.config.comfyui.default_edit_workflow.as_deref());
+        resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Edit, req)
+    }
+
+    pub(crate) fn active_comfy_upscale_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let req = self
+            .comfy
+            .active_upscale_workflow
+            .as_deref()
+            .or(self.config.comfyui.default_upscale_workflow.as_deref());
+        resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Upscale, req)
+    }
+
+    pub(crate) fn active_comfy_edit_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_edit_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| self.comfy.active_edit_workflow.clone())
+    }
+
+    pub(crate) fn active_comfy_upscale_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_upscale_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| self.comfy.active_upscale_workflow.clone())
+    }
+
+    /// Returns the workflow currently represented by the ComfyUI configuration controls
+    /// (respecting the active Providers modal tab when open, or the 4-way `Alt+X` bar mode).
+    pub(crate) fn active_bar_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        if self.comfy.modal_open {
+            return match self.llm.providers_modal_tab {
+                ProvidersModalTab::ComfyEdit => self.active_comfy_edit_workflow_summary(),
+                ProvidersModalTab::ComfyUpscale => self.active_comfy_upscale_workflow_summary(),
+                _ => self.active_comfy_workflow_summary(),
+            };
+        }
+        match self.layout.model_bar_mode {
+            ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_summary(),
+            ModelBarMode::ComfyUpscale => self.active_comfy_upscale_workflow_summary(),
+            ModelBarMode::Llm | ModelBarMode::Comfy => self.active_comfy_workflow_summary(),
+        }
+    }
+
+    pub(crate) fn active_bar_workflow_stem(&self) -> Option<String> {
+        if self.comfy.modal_open {
+            return match self.llm.providers_modal_tab {
+                ProvidersModalTab::ComfyEdit => self.active_comfy_edit_workflow_stem(),
+                ProvidersModalTab::ComfyUpscale => self.active_comfy_upscale_workflow_stem(),
+                _ => self.active_comfy_workflow_stem(),
+            };
+        }
+        match self.layout.model_bar_mode {
+            ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_stem(),
+            ModelBarMode::ComfyUpscale => self.active_comfy_upscale_workflow_stem(),
+            ModelBarMode::Llm | ModelBarMode::Comfy => self.active_comfy_workflow_stem(),
+        }
     }
 
 
@@ -314,17 +425,102 @@ impl JinraiApp {
     }
 
     pub(crate) fn persist_active_comfy_workflow_profile(&mut self) {
-        if let Some(stem) = self.active_comfy_workflow_stem() {
+        if let Some(stem) = self.active_bar_workflow_stem() {
             self.config.comfyui.save_workflow_profile(&stem);
         }
         self.persist_config();
     }
 
     pub(crate) fn apply_active_comfy_workflow_profile(&mut self) {
-        if let Some(stem) = self.active_comfy_workflow_stem() {
+        if let Some(stem) = self.active_bar_workflow_stem() {
             self.config.comfyui.apply_workflow_profile(&stem);
         }
         self.comfy.params_dirty = true;
+    }
+
+    pub(crate) fn reset_comfy_edit_res(&mut self, cx: &mut Context<Self>) {
+        self.config.comfyui.edit_resolution = None;
+        if let Some(stem) = self.active_comfy_edit_workflow_stem() {
+            let mut prof = self.config.comfyui.profile_for(&stem);
+            prof.edit_resolution = None;
+            self.config.comfyui.set_profile_for(&stem, prof);
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Edit resolution: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_comfy_upscale_scale(&mut self, cx: &mut Context<Self>) {
+        self.config.comfyui.scale_factor = None;
+        if let Some(stem) = self.active_comfy_upscale_workflow_stem() {
+            let mut prof = self.config.comfyui.profile_for(&stem);
+            prof.scale_factor = None;
+            self.config.comfyui.set_profile_for(&stem, prof);
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Upscale factor: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
+    pub(crate) fn set_edit_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let Some(found) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Edit,
+            Some(workflow_req),
+        ) else {
+            self.status_text = SharedString::from(format!(
+                "Image Edit workflow '{}' not found",
+                workflow_req
+            ));
+            cx.notify();
+            return;
+        };
+        self.comfy.active_edit_workflow = Some(found.stem.clone());
+        self.config.comfyui.default_edit_workflow = Some(found.stem.clone());
+        if self.layout.model_bar_mode == ModelBarMode::ComfyEdit
+            || (self.comfy.modal_open && self.llm.providers_modal_tab == ProvidersModalTab::ComfyEdit)
+        {
+            self.config.comfyui.apply_workflow_profile(&found.stem);
+            self.comfy.params_dirty = true;
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Image Edit workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn set_upscale_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let Some(found) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Upscale,
+            Some(workflow_req),
+        ) else {
+            self.status_text = SharedString::from(format!(
+                "Image Upscale workflow '{}' not found",
+                workflow_req
+            ));
+            cx.notify();
+            return;
+        };
+        self.comfy.active_upscale_workflow = Some(found.stem.clone());
+        self.config.comfyui.default_upscale_workflow = Some(found.stem.clone());
+        if self.layout.model_bar_mode == ModelBarMode::ComfyUpscale
+            || (self.comfy.modal_open
+                && self.llm.providers_modal_tab == ProvidersModalTab::ComfyUpscale)
+        {
+            self.config.comfyui.apply_workflow_profile(&found.stem);
+            self.comfy.params_dirty = true;
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Image Upscale workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
     }
 
     pub(crate) fn reset_comfy_aspect(&mut self, cx: &mut Context<Self>) {
@@ -416,6 +612,7 @@ impl JinraiApp {
                 .update_session_comfy_workflow(&s.id, Some(&found.stem));
         }
         self.persist_config();
+        self.schedule_grammar_check(cx);
         self.status_text = SharedString::from(format!(
             "ComfyUI workflow: {} ({})",
             found.stem,
@@ -456,7 +653,7 @@ impl JinraiApp {
         if let Some(chosen) = self.comfy.cfg_select.read(cx).selected_value() {
             self.config.comfyui.cfg = parse_comfy_cfg_label(chosen.as_ref());
         }
-        if let Some(stem) = self.active_comfy_workflow_stem() {
+        if let Some(stem) = self.active_bar_workflow_stem() {
             self.config.comfyui.save_workflow_profile(&stem);
         }
         self.save_current_comfy_profile_edit(cx);
@@ -470,6 +667,9 @@ impl JinraiApp {
             self.cancel_provider_browser_auth(cx);
             self.stop_provider_discovery(cx);
             self.comfy.modal_open = false;
+            // Restore the active top-bar workflow's profile into config.comfyui so leaving
+            // Image Edit / Image Upscale tabs never leaves stale steps/cfg in Create scratchpad.
+            self.apply_active_comfy_workflow_profile();
         }
         self.status_text = SharedString::from(format!(
             "Saved Providers & ComfyUI settings ({})",
@@ -478,6 +678,65 @@ impl JinraiApp {
         cx.notify();
     }
 
+
+    pub(crate) fn import_comfy_workflow_paths(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let Ok(wf_dir) = default_comfy_workflows_dir() else {
+            self.status_text = SharedString::from("Could not determine workflows folder");
+            cx.notify();
+            return 0;
+        };
+        if let Err(err) = std::fs::create_dir_all(&wf_dir) {
+            self.status_text = SharedString::from(format!(
+                "Could not create workflows folder: {err}"
+            ));
+            cx.notify();
+            return 0;
+        }
+        let mut imported: Vec<String> = Vec::new();
+        for src in paths {
+            let is_json = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            if !is_json || !src.is_file() {
+                continue;
+            }
+            if let Some(fname) = src.file_name() {
+                let dst = wf_dir.join(fname);
+                if std::fs::copy(src, &dst).is_ok()
+                    && let Some(stem) = dst.file_stem().and_then(|s| s.to_str())
+                {
+                    imported.push(stem.to_string());
+                }
+            }
+        }
+        if imported.is_empty() {
+            self.status_text = SharedString::from(
+                "Drop or select one or more ComfyUI API workflow .json files to import",
+            );
+        } else {
+            self.reload_comfy_workflows(cx);
+            if let Some(first) = imported.first() {
+                self.comfy.active_workflow = Some(first.clone());
+                let _ = self.store.update_session_comfy_workflow(
+                    &self.active_session_id,
+                    Some(first.as_str()),
+                );
+            }
+            self.status_text = SharedString::from(format!(
+                "Imported {} workflow{} into {}",
+                imported.len(),
+                if imported.len() == 1 { "" } else { "s" },
+                wf_dir.display()
+            ));
+        }
+        cx.notify();
+        imported.len()
+    }
 
     pub(crate) fn import_comfy_workflow_json(
         &mut self,
@@ -494,62 +753,8 @@ impl JinraiApp {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
             };
-            let Ok(wf_dir) = default_comfy_workflows_dir() else {
-                let _ = this.update_in(cx, |app, _, cx| {
-                    app.status_text = SharedString::from("Could not determine workflows folder");
-                    cx.notify();
-                });
-                return;
-            };
-            if let Err(err) = std::fs::create_dir_all(&wf_dir) {
-                let _ = this.update_in(cx, |app, _, cx| {
-                    app.status_text = SharedString::from(format!(
-                        "Could not create workflows folder: {err}"
-                    ));
-                    cx.notify();
-                });
-                return;
-            }
-            let mut imported: Vec<String> = Vec::new();
-            for src in paths {
-                let is_json = src
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-                if !is_json || !src.is_file() {
-                    continue;
-                }
-                if let Some(fname) = src.file_name() {
-                    let dst = wf_dir.join(fname);
-                    if std::fs::copy(&src, &dst).is_ok()
-                        && let Some(stem) = dst.file_stem().and_then(|s| s.to_str())
-                    {
-                        imported.push(stem.to_string());
-                    }
-                }
-            }
             let _ = this.update_in(cx, |app, _, cx| {
-                if imported.is_empty() {
-                    app.status_text = SharedString::from(
-                        "Select one or more ComfyUI API workflow .json files to import",
-                    );
-                } else {
-                    app.reload_comfy_workflows(cx);
-                    if let Some(first) = imported.first() {
-                        app.comfy.active_workflow = Some(first.clone());
-                        let _ = app.store.update_session_comfy_workflow(
-                            &app.active_session_id,
-                            Some(first.as_str()),
-                        );
-                    }
-                    app.status_text = SharedString::from(format!(
-                        "Imported {} workflow{} into {}",
-                        imported.len(),
-                        if imported.len() == 1 { "" } else { "s" },
-                        wf_dir.display()
-                    ));
-                }
-                cx.notify();
+                app.import_comfy_workflow_paths(&paths, cx);
             });
         })
         .detach();
@@ -588,7 +793,7 @@ impl JinraiApp {
     /// Rebuilds the 4 ComfyUI bar dropdowns (`MP`, `Batch`, `Steps`, `CFG`) so
     /// index 0 shows `<workflow default> ✦` (e.g. `1.0MP ✦`, `4st ✦`, `cfg 1.0 ✦`).
     pub(crate) fn sync_comfy_param_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wf = self.active_comfy_workflow_summary();
+        let wf = self.active_bar_workflow_summary();
 
         let mut mp_items: Vec<SharedString> = vec![comfy_default_mp_label(wf.as_ref())];
         mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| format_comfy_mp_item(s)));
@@ -724,11 +929,9 @@ impl JinraiApp {
             .active_comfy_workflow_summary()
             .map(|wf| wf.stem)
             .or_else(|| self.comfy.active_workflow.clone());
-        let available = self
-            .comfy
-            .workflows
-            .iter()
-            .map(|wf| wf.stem.clone())
+        let available = workflows_for_role(&self.comfy.workflows, WorkflowRole::Create)
+            .into_iter()
+            .map(|wf| wf.stem)
             .collect();
         ComfyDrawContext {
             active_workflow: active,
@@ -963,7 +1166,724 @@ impl JinraiApp {
                     cx,
                 );
             }
+            QueuedComfyJob::EditImage {
+                session_id,
+                session_name,
+                source_path,
+                prompt_text,
+                workflow,
+                edit_resolution,
+                batch_count,
+                session_negative,
+            } => {
+                self.start_edit_image_comfy_render(
+                    session_id,
+                    session_name,
+                    source_path,
+                    prompt_text,
+                    workflow,
+                    edit_resolution,
+                    batch_count,
+                    session_negative,
+                    cx,
+                );
+            }
+            QueuedComfyJob::UpscaleImage {
+                session_id,
+                session_name,
+                source_path,
+                workflow,
+                scale_factor,
+            } => {
+                self.start_upscale_image_comfy_render(
+                    session_id,
+                    session_name,
+                    source_path,
+                    workflow,
+                    scale_factor,
+                    cx,
+                );
+            }
         }
+    }
+
+    /// Enters Image Edit mode for `path` (Option 1 chained editing): attaches the source image
+    /// strip above Prompt without switching the top config bar, and focuses Prompt so the user
+    /// can type an edit instruction and press `Alt+Enter`.
+    pub(crate) fn start_edit_image_from_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.image_context_menu = None;
+        self.overlays.image_lightbox = None;
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image")
+            .to_string();
+        let wf_lbl = self
+            .active_comfy_edit_workflow_stem()
+            .unwrap_or_else(|| "no edit workflow".to_string());
+        self.comfy.editing_source_image = Some(path.clone());
+        self.set_active_comfy_image(Some(path), cx);
+        self.prompt.intent_override = IntentOverride::Auto;
+        if !self.comfy.diffusion_enabled {
+            self.comfy.diffusion_enabled = true;
+            self.persist_session_toggles();
+        }
+        self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        self.status_text = SharedString::from(sc_hint(&format!(
+            "Editing {fname} ({wf_lbl}) — type your edit & press Ctrl+Enter (Esc exits)"
+        )));
+        cx.notify();
+    }
+
+    pub(crate) fn clear_prompt_transient_ui(&mut self) {
+        self.prompt.active_signature_help = None;
+        self.prompt.slash_matches.clear();
+        self.prompt.predictive_popup_open = false;
+        self.prompt.predictive_items.clear();
+        self.prompt.history_popup_open = false;
+        self.prompt.history_cursor = None;
+        self.prompt.ghost_suggestion = None;
+        self.prompt.grammar_issues.clear();
+        self.prompt.grammar_hover = None;
+    }
+
+    /// Dispatches an Image Edit instruction directly to ComfyUI (zero LLM), clearing Prompt
+    /// and all transient slash/syntax/predictive overlays cleanly.
+    pub(crate) fn dispatch_edit_image_from_prompt(
+        &mut self,
+        edit_src: PathBuf,
+        instruction: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let instruction = instruction.trim().to_string();
+        if instruction.is_empty() {
+            return;
+        }
+        self.prompt.input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        self.clear_prompt_transient_ui();
+        let session_id = self.active_session_id.clone();
+        let _ = self.store.push_prompt_history(&session_id, &instruction);
+        self.prompt.history.push(instruction.clone());
+        let fname = edit_src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image");
+        if let Ok(turn) = self.store.append_turn(
+            &session_id,
+            "user",
+            &format!("/edit-image {fname}: {instruction}"),
+            "",
+            "",
+        ) {
+            self.turns.push(turn);
+            self.sync_results_views(Some(window), cx);
+        }
+        self.edit_image_in_comfy(edit_src, instruction, None, None, None, cx);
+    }
+
+    pub(crate) fn clear_edit_image_source(&mut self, cx: &mut Context<Self>) {
+        if self.comfy.editing_source_image.take().is_some() {
+            self.status_text = SharedString::from("Cleared Image Edit source");
+            cx.notify();
+        }
+    }
+
+    fn ensure_comfy_network_allowed(&self) -> Result<(), String> {
+        let url = self.config.comfyui.url.trim();
+        if !is_local_or_lan_url(url) && !self.config.providers.global_online {
+            return Err(format!(
+                "ComfyUI server '{url}' is external — enable Global Online (top-left) to connect"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn edit_image_in_comfy(
+        &mut self,
+        source_path: PathBuf,
+        instruction: String,
+        workflow_override: Option<String>,
+        edit_res_override: Option<u32>,
+        batch_override: Option<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        let instruction = instruction.trim().to_string();
+        if instruction.is_empty() {
+            self.status_text = SharedString::from("Type an edit instruction for Image Edit");
+            cx.notify();
+            return;
+        }
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let wf_req = workflow_override
+            .or_else(|| self.active_comfy_edit_workflow_stem());
+        let batch_count = batch_override
+            .or_else(|| wf_req.as_deref().and_then(|s| self.config.comfyui.profile_for(s).batch_count))
+            .unwrap_or(1)
+            .clamp(1, 4);
+        let session_negative = self.comfy.active_negative.clone();
+        if self.comfy.busy || self.comfy.queue_paused {
+            let qid = self.push_comfy_queue_job(QueuedComfyJob::EditImage {
+                session_id,
+                session_name,
+                source_path,
+                prompt_text: instruction,
+                workflow: wf_req,
+                edit_resolution: edit_res_override,
+                batch_count,
+                session_negative,
+            });
+            self.status_text = SharedString::from(format!(
+                "Queued Image Edit #{qid} ({} waiting)",
+                self.comfy.queue.len()
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return;
+        }
+        self.start_edit_image_comfy_render(
+            session_id,
+            session_name,
+            source_path,
+            instruction,
+            wf_req,
+            edit_res_override,
+            batch_count,
+            session_negative,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_edit_image_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        prompt_text: String,
+        workflow_req: Option<String>,
+        edit_res_override: Option<u32>,
+        batch_count: u8,
+        session_negative: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let report_edit_err = |this: &mut Self, err_msg: String, cx: &mut Context<Self>| {
+            let is_active = this.active_session_id == session_id;
+            if let Ok(turn) =
+                this.store
+                    .append_turn(&session_id, "error", &err_msg, "", "ComfyUI Edit")
+                && is_active
+            {
+                this.turns.push(turn);
+                this.sync_results_views(None, cx);
+            }
+            this.status_text = SharedString::from(err_msg);
+            cx.notify();
+            this.drain_comfy_queue(cx);
+        };
+        if let Err(msg) = self.ensure_comfy_network_allowed() {
+            report_edit_err(self, msg, cx);
+            return;
+        }
+        let Some(wf) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Edit,
+            workflow_req.as_deref(),
+        ) else {
+            report_edit_err(
+                self,
+                "No Image Edit workflow found — add a LoadImage + Prompt workflow (e.g. qwen-edit-quality.json) in Alt+G → Image Edit".to_string(),
+                cx,
+            );
+            return;
+        };
+        let prof = self.config.comfyui.profile_for(&wf.stem);
+        let neg = session_negative
+            .or(prof.negative_prompt.clone())
+            .or_else(|| wf.info.defaults.negative_prompt.clone());
+        let patch_opts = ComfyPatchOptions {
+            prompt: prompt_text.clone(),
+            negative_prompt: neg,
+            seed: None,
+            megapixels: None,
+            aspect_ratio: None,
+            max_mp: self.config.comfyui.max_mp as f64,
+            steps: prof.steps,
+            cfg: prof.cfg.map(|v| v as f64),
+            sampler_name: prof.sampler_name.clone(),
+            scheduler: prof.scheduler.clone(),
+            clean_cache: None,
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            input_image_name: None, // populated after upload_image
+            edit_resolution: edit_res_override.or(prof.edit_resolution),
+            denoise: prof.denoise.map(|v| v as f64),
+            scale_factor: None,
+        };
+        let batch_count = batch_count.clamp(1, 4);
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
+        let global_online = self.config.providers.global_online;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
+        let init_prog = ComfyProgress {
+            workflow: wf.stem.clone(),
+            batch_index: 1,
+            batch_total: batch_count,
+            stage: "uploading image".to_string(),
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
+        let wf_path = wf.path.clone();
+        let wf_stem = wf.stem.clone();
+        let src_bg = source_path.clone();
+        let rt = self.rt.clone();
+        let cancel_check = cancel.clone();
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
+            let uploaded_name = client.upload_image(&src_bg).await?;
+            let mut opts_with_img = patch_opts;
+            opts_with_img.input_image_name = Some(uploaded_name);
+            client
+                .run_batch(
+                    &wf_path,
+                    &wf_stem,
+                    &opts_with_img,
+                    batch_count,
+                    &out_root,
+                    &session_name,
+                    thumb_px,
+                    &cancel,
+                    |prog| {
+                        let _ = progress_tx.send(prog);
+                    },
+                )
+                .await
+        });
+
+        let wf_label = wf.stem.clone();
+        let orig_source = source_path;
+        cx.spawn(async move |this, cx| {
+            while let Some(prog) = progress_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy.progress = Some(prog);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
+            let _ = this.update(cx, |app, cx| {
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
+                let model_tag = format!("ComfyUI Edit ({wf_label})");
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        let count = images.len();
+                        if let Some(first_out) = images.first() {
+                            if is_active {
+                                app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                            } else {
+                                let _ = app.store.update_session_active_comfy_image(
+                                    &session_id,
+                                    Some(&first_out.path.to_string_lossy()),
+                                );
+                            }
+                            // Option 1: chain editing — advance editing_source_image to the newest edited output!
+                            if app.comfy.editing_source_image.as_ref() == Some(&orig_source) {
+                                app.comfy.editing_source_image = Some(first_out.path.clone());
+                            }
+                        }
+                        let md = format_rendered_images_markdown(&images, &prompt_text);
+                        if let Ok(turn) = app.store.append_turn_with_kind(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            &model_tag,
+                            TurnKind::ComfyRender,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                        }
+                        if is_active {
+                            app.refresh_predictive_sources();
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
+                        }
+                        if app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
+                        }
+                        app.status_text = SharedString::from(format!(
+                            "Image Edit ({wf_label}): rendered {count} {} (source advanced for chained edits)",
+                            if count == 1 { "image" } else { "images" }
+                        ));
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from(if was_cancelled {
+                            "Image Edit cancelled"
+                        } else {
+                            "Image Edit produced no output images"
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("Image Edit ({wf_label}) error: {err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                    Err(join_err) => {
+                        let msg = format!("Image Edit ({wf_label}) task failed: {join_err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                }
+                cx.notify();
+                app.drain_comfy_queue(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 1-click Image Upscale into the FIFO ComfyUI render queue (never touches Prompt draft).
+    pub(crate) fn upscale_image_in_comfy(
+        &mut self,
+        source_path: PathBuf,
+        workflow_override: Option<String>,
+        scale_override: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.image_context_menu = None;
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let wf_req = workflow_override.or_else(|| self.active_comfy_upscale_workflow_stem());
+        if self.comfy.busy || self.comfy.queue_paused {
+            let qid = self.push_comfy_queue_job(QueuedComfyJob::UpscaleImage {
+                session_id,
+                session_name,
+                source_path,
+                workflow: wf_req,
+                scale_factor: scale_override,
+            });
+            self.status_text = SharedString::from(format!(
+                "Queued Image Upscale #{qid} ({} waiting)",
+                self.comfy.queue.len()
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return;
+        }
+        self.start_upscale_image_comfy_render(
+            session_id,
+            session_name,
+            source_path,
+            wf_req,
+            scale_override,
+            cx,
+        );
+    }
+
+    fn start_upscale_image_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        workflow_req: Option<String>,
+        scale_override: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let report_up_err = |this: &mut Self, err_msg: String, cx: &mut Context<Self>| {
+            let is_active = this.active_session_id == session_id;
+            if let Ok(turn) =
+                this.store
+                    .append_turn(&session_id, "error", &err_msg, "", "ComfyUI Upscale")
+                && is_active
+            {
+                this.turns.push(turn);
+                this.sync_results_views(None, cx);
+            }
+            this.status_text = SharedString::from(err_msg);
+            cx.notify();
+            this.drain_comfy_queue(cx);
+        };
+        if let Err(msg) = self.ensure_comfy_network_allowed() {
+            report_up_err(self, msg, cx);
+            return;
+        }
+        let Some(wf) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Upscale,
+            workflow_req.as_deref(),
+        ) else {
+            report_up_err(
+                self,
+                "No Image Upscale workflow found — add an Upscale workflow (e.g. seedvr2-upscale.json) in Alt+G → Image Upscale".to_string(),
+                cx,
+            );
+            return;
+        };
+        let prof = self.config.comfyui.profile_for(&wf.stem);
+        let scale_used = scale_override.or(prof.scale_factor.map(|v| v as f64));
+        let patch_opts = ComfyPatchOptions {
+            prompt: String::new(),
+            negative_prompt: None,
+            seed: None,
+            megapixels: None,
+            aspect_ratio: None,
+            max_mp: self.config.comfyui.max_mp as f64,
+            steps: prof.steps,
+            cfg: prof.cfg.map(|v| v as f64),
+            sampler_name: prof.sampler_name.clone(),
+            scheduler: prof.scheduler.clone(),
+            clean_cache: None,
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            input_image_name: None,
+            edit_resolution: None,
+            denoise: None,
+            scale_factor: scale_used,
+        };
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
+        let global_online = self.config.providers.global_online;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
+        let init_prog = ComfyProgress {
+            workflow: wf.stem.clone(),
+            batch_index: 1,
+            batch_total: 1,
+            stage: "uploading image".to_string(),
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
+        let wf_path = wf.path.clone();
+        let wf_stem = wf.stem.clone();
+        let src_bg = source_path.clone();
+        let rt = self.rt.clone();
+        let cancel_check = cancel.clone();
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
+            let uploaded_name = client.upload_image(&src_bg).await?;
+            let mut opts_with_img = patch_opts;
+            opts_with_img.input_image_name = Some(uploaded_name);
+            client
+                .run_batch(
+                    &wf_path,
+                    &wf_stem,
+                    &opts_with_img,
+                    1,
+                    &out_root,
+                    &session_name,
+                    thumb_px,
+                    &cancel,
+                    |prog| {
+                        let _ = progress_tx.send(prog);
+                    },
+                )
+                .await
+        });
+
+        let wf_label = wf.stem.clone();
+        let src_name = source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image")
+            .to_string();
+        cx.spawn(async move |this, cx| {
+            while let Some(prog) = progress_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy.progress = Some(prog);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
+            let _ = this.update(cx, |app, cx| {
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
+                let model_tag = format!("ComfyUI Upscale ({wf_label})");
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        if let Some(first_out) = images.first() {
+                            if is_active {
+                                app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                            } else {
+                                let _ = app.store.update_session_active_comfy_image(
+                                    &session_id,
+                                    Some(&first_out.path.to_string_lossy()),
+                                );
+                            }
+                        }
+                        let caption = format!("Upscaled {src_name}");
+                        let md = format_rendered_images_markdown(&images, &caption);
+                        if let Ok(turn) = app.store.append_turn_with_kind(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            &model_tag,
+                            TurnKind::ComfyRender,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                        }
+                        if is_active {
+                            app.refresh_predictive_sources();
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
+                        }
+                        if app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
+                        }
+                        app.status_text = SharedString::from(format!(
+                            "Image Upscale ({wf_label}): upscaled {src_name}"
+                        ));
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from(if was_cancelled {
+                            "Image Upscale cancelled"
+                        } else {
+                            "Image Upscale produced no output images"
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("Image Upscale ({wf_label}) error: {err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                    Err(join_err) => {
+                        let msg = format!("Image Upscale ({wf_label}) task failed: {join_err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                }
+                cx.notify();
+                app.drain_comfy_queue(cx);
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn render_prompt_cards_in_comfy(
@@ -1110,6 +2030,7 @@ impl JinraiApp {
                     .or_else(|| self.config.comfyui.scheduler.clone()),
                 clean_cache: None,
                 valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+                ..ComfyPatchOptions::default()
             };
             jobs.push(QueuedCardJob {
                 wf,
@@ -1317,6 +2238,16 @@ impl JinraiApp {
                             let model_tag = format!("ComfyUI ({wf_stem})");
                             let md = format_rendered_images_markdown(&images, &prompt);
                             let is_active = app.active_session_id == session_id;
+                            if let Some(first_out) = images.first() {
+                                if is_active {
+                                    app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                                } else {
+                                    let _ = app.store.update_session_active_comfy_image(
+                                        &session_id,
+                                        Some(&first_out.path.to_string_lossy()),
+                                    );
+                                }
+                            }
                             if card_idx == 0
                                 && let Some(ref uid) = in_place_user_turn_id
                             {
@@ -1584,6 +2515,7 @@ impl JinraiApp {
                 .or_else(|| self.config.comfyui.scheduler.clone()),
             clean_cache: None,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            ..ComfyPatchOptions::default()
         };
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1723,6 +2655,16 @@ impl JinraiApp {
                 match res {
                     Ok(Ok(images)) if !images.is_empty() => {
                         let count = images.len();
+                        if let Some(first_out) = images.first() {
+                            if is_active {
+                                app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                            } else {
+                                let _ = app.store.update_session_active_comfy_image(
+                                    &session_id,
+                                    Some(&first_out.path.to_string_lossy()),
+                                );
+                            }
+                        }
                         let md = format_rendered_images_markdown(&images, &clean_prompt);
                         let was_in_place = in_place_user_turn_id.is_some();
                         if let Some(ref uid) = in_place_user_turn_id {
@@ -1851,7 +2793,7 @@ impl JinraiApp {
             // Natural-language tweak instructions route through Ollama /draw
             let tweak = overrides.leftover_text.clone();
             self.prompt.input.update(cx, |inp, cx| {
-                inp.set_value(format!("/draw {tweak}"), window, cx);
+                inp.set_value(format!("/draw\n{tweak}"), window, cx);
             });
             self.send_prompt(window, cx);
             return;
@@ -1921,22 +2863,49 @@ impl JinraiApp {
         if raw.is_empty() {
             return;
         }
-        let (stored_user, clean_prompt) =
-            if let Some((spec, arg)) = parse_slash_command(&raw) && spec.cmd == "/comfy" {
-                if arg.is_empty() {
-                    self.status_text = SharedString::from("Usage: /comfy <exact image prompt>");
-                    cx.notify();
-                    return;
+        // When an Image Edit source is attached above Prompt, send plain text or `/comfy\n<text>`
+        // directly to the active Image Edit workflow (Option 1 chained editing, zero LLM)!
+        if let Some(edit_src) = self.comfy.editing_source_image.clone() {
+            let edit_instruction = if let Some((spec, _)) = parse_slash_command(&raw)
+                && spec.cmd == "/comfy"
+            {
+                match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                    Ok(p) => Some(p.body),
+                    Err(err) => {
+                        self.status_text = SharedString::from(err.display_message());
+                        cx.notify();
+                        return;
+                    }
                 }
-                (format!("/comfy {arg}"), arg)
-            } else if self.prompt.editing_turn.is_some() {
-                (raw.clone(), raw)
+            } else if !raw.starts_with('/') {
+                Some(raw.clone())
             } else {
-                (format!("/comfy {raw}"), raw)
+                None
+            };
+            if let Some(instruction) = edit_instruction {
+                self.dispatch_edit_image_from_prompt(edit_src, instruction, window, cx);
+                return;
+            }
+        }
+        let (stored_user, clean_prompt, direct_overrides) =
+            if let Some((spec, _)) = parse_slash_command(&raw) && spec.cmd == "/comfy" {
+                match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                    Ok(p) => (raw.clone(), p.body, p.overrides),
+                    Err(err) => {
+                        self.status_text = SharedString::from(err.display_message());
+                        cx.notify();
+                        return;
+                    }
+                }
+            } else if self.prompt.editing_turn.is_some() {
+                (raw.clone(), raw, RenderOverrides::default())
+            } else {
+                (format!("/comfy\n{raw}"), raw, RenderOverrides::default())
             };
         self.prompt.input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
+        self.clear_prompt_transient_ui();
         let session_id = self.active_session_id.clone();
         let _ = self.store.push_prompt_history(&session_id, &clean_prompt);
         self.prompt.history.push(clean_prompt.clone());
@@ -1958,7 +2927,7 @@ impl JinraiApp {
             }
             None
         };
-        self.render_in_comfy(clean_prompt, RenderOverrides::default(), in_place_uid, cx);
+        self.render_in_comfy(clean_prompt, direct_overrides, in_place_uid, cx);
     }
 
     /// Resolves a Matrix workflow token: accepts 1-based workflow index (`1`, `2`, `3`, `4`)
@@ -2063,6 +3032,7 @@ impl JinraiApp {
                 scheduler: self.config.comfyui.scheduler.clone(),
                 clean_cache,
                 valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+                ..ComfyPatchOptions::default()
             }
         };
 
@@ -2254,6 +3224,16 @@ impl JinraiApp {
                 match res {
                     Ok(Ok(images)) if !images.is_empty() => {
                         let count = images.len();
+                        if let Some(first_out) = images.first() {
+                            if is_active {
+                                app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                            } else {
+                                let _ = app.store.update_session_active_comfy_image(
+                                    &session_id,
+                                    Some(&first_out.path.to_string_lossy()),
+                                );
+                            }
+                        }
                         let md = format_rendered_images_markdown(&images, &clean_prompt);
                         if let Ok(turn) = app.store.append_turn_with_kind(
                             &session_id,
@@ -2436,6 +3416,7 @@ impl JinraiApp {
                         scheduler: self.config.comfyui.scheduler.clone(),
                         clean_cache: Some(idx + 1 == frames.len()),
                         valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+                        ..ComfyPatchOptions::default()
                     },
                 )
             })
@@ -2619,6 +3600,50 @@ impl JinraiApp {
         .detach();
     }
 
+    /// Persists and activates (or clears) the session's Active Image (paired with Active Prompt).
+    pub(crate) fn set_active_comfy_image(
+        &mut self,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = path.filter(|p| p.is_file());
+        let path_str = clean.as_ref().map(|p| p.to_string_lossy().to_string());
+        let sid = self.active_session_id.clone();
+        let _ = self
+            .store
+            .update_session_active_comfy_image(&sid, path_str.as_deref());
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+            s.active_comfy_image = path_str;
+        }
+        self.comfy.active_image = clean;
+        cx.notify();
+    }
+
+    /// Resolves the target image for `/edit-image` and `/upscale-image`:
+    /// 1. Currently armed Editing source image (`editing_source_image`)
+    /// 2. Session's Active Image (`active_image`)
+    /// 3. Most recent rendered local image in the current session's turns
+    pub(crate) fn resolve_target_active_image(&self) -> Option<PathBuf> {
+        if let Some(ref p) = self.comfy.editing_source_image
+            && p.is_file()
+        {
+            return Some(p.clone());
+        }
+        if let Some(ref p) = self.comfy.active_image
+            && p.is_file()
+        {
+            return Some(p.clone());
+        }
+        for turn in self.turns.iter().rev() {
+            for p in extract_local_file_paths(&turn.content).into_iter().rev() {
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
     // ── Phase 27: Living Active Image Prompt & Dual-Layer Negative Prompt ────────
 
     /// Persists and activates (or clears) the session's Living Active Image Prompt.
@@ -2670,7 +3695,9 @@ impl JinraiApp {
         let cleaned = if let Some((spec, arg)) = parse_slash_command(&raw)
             && spec.cmd == "/comfy"
         {
-            arg
+            parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows)
+                .map(|p| p.body)
+                .unwrap_or(arg)
         } else if let Some(card) = extract_prompt_cards(&raw).into_iter().next() {
             card
         } else {
@@ -2704,13 +3731,13 @@ impl JinraiApp {
 
     /// Returns true if the currently selected ComfyUI workflow JSON exposes a negative prompt input.
     pub(crate) fn active_workflow_supports_negative(&self) -> bool {
-        self.active_comfy_workflow_summary()
+        self.active_bar_workflow_summary()
             .is_some_and(|wf| wf.info.negative_id.is_some())
     }
 
     /// Returns the workflow JSON's built-in default negative prompt (if any).
     pub(crate) fn active_workflow_json_default_negative(&self) -> Option<String> {
-        self.active_comfy_workflow_summary()
+        self.active_bar_workflow_summary()
             .and_then(|wf| wf.info.defaults.negative_prompt.clone())
     }
 
@@ -2763,7 +3790,7 @@ impl JinraiApp {
     /// Returns the effective negative prompt text & origin label for display & LLM context.
     /// Returns `(None, "Unsupported")` when the active workflow has no negative prompt node.
     pub(crate) fn effective_negative_prompt_display(&self) -> (Option<String>, &'static str) {
-        if self.active_comfy_workflow_summary().is_some() && !self.active_workflow_supports_negative() {
+        if self.active_bar_workflow_summary().is_some() && !self.active_workflow_supports_negative() {
             return (None, "Unsupported");
         }
         if let Some(ref sess_neg) = self.comfy.active_negative {
@@ -2788,16 +3815,30 @@ impl JinraiApp {
         (None, "Default ✦")
     }
 
-    /// Swaps the top configuration bar between LLM Model controls and ComfyUI Render controls (`Alt+X` / `⌘⌥X`).
+    /// Cycles the top configuration bar across all 4 modes (`Alt+X` / `⌘⌥X`):
+    /// `LLM → Comfy Image Generator (Create) → Comfy Image Editor → Comfy Image Upscaler → LLM`.
     pub(crate) fn toggle_config_bar_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.layout.model_bar_mode = match self.layout.model_bar_mode {
-            ModelBarMode::Llm => {
-                self.sync_comfy_param_selects(window, cx);
-                self.comfy.params_dirty = false;
-                ModelBarMode::Comfy
+        // Persist current workflow profile before switching away from a Comfy bar mode
+        if self.layout.model_bar_mode.is_comfy() {
+            self.persist_active_comfy_workflow_profile();
+        }
+        self.layout.model_bar_mode = self.layout.model_bar_mode.next();
+        if let Some(stem) = self.active_bar_workflow_stem() {
+            self.config.comfyui.apply_workflow_profile(&stem);
+        }
+        if self.layout.model_bar_mode.is_comfy() {
+            self.sync_comfy_param_selects(window, cx);
+            self.comfy.params_dirty = false;
+        }
+        self.status_text = SharedString::from(format!(
+            "Config bar: {}",
+            match self.layout.model_bar_mode {
+                ModelBarMode::Llm => "LLM Model",
+                ModelBarMode::Comfy => "Comfy Image Generator (Create)",
+                ModelBarMode::ComfyEdit => "Comfy Image Editor",
+                ModelBarMode::ComfyUpscale => "Comfy Image Upscaler",
             }
-            ModelBarMode::Comfy => ModelBarMode::Llm,
-        };
+        ));
         cx.notify();
     }
 

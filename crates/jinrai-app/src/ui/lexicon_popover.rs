@@ -154,7 +154,7 @@ impl JinraiApp {
                                     .px_2()
                                     .disabled(installing)
                                     .label("Install Full + Wiktionary (~75 MB)")
-                                    .tooltip("WordNet + Moby + streamed English Wiktionary (IPA, etymology & register tags)")
+                                    .tooltip("WordNet + Moby + English Wiktionary\nIncludes IPA, etymology & register tags")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_lexicon_install(LexiconPack::Full, cx);
                                     })),
@@ -222,7 +222,7 @@ impl JinraiApp {
                                                 .disabled(installing)
                                                 .label("Force Install (Ignore TLS Cert)")
                                                 .tooltip(
-                                                    "Retry download ignoring TLS certificate errors (for corporate proxies or custom Mac/Windows CAs; CLI: --insecure or JINRAI_INSECURE_TLS=1)",
+                                                    "Retry download ignoring TLS errors\nFor corporate proxies / custom CAs (--insecure)",
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.start_lexicon_install_with_tls(
@@ -311,7 +311,7 @@ impl JinraiApp {
                                 "Smart Lookup"
                             })
                             .tooltip(sc_hint(
-                                "Run Smart Lookup for tip-of-the-tongue matches verified against your local dictionary (Alt+Enter)",
+                                "Smart Lookup (Alt+Enter)\nTip-of-the-tongue matches verified locally",
                             ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.run_lexicon_ai_reverse(cx);
@@ -645,10 +645,11 @@ impl JinraiApp {
                                                 .text_color(theme.foreground)
                                                 .hover(|s| s.text_color(theme.primary).underline())
                                                 .tooltip(move |window, cx| {
-                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                    build_tooltip(
                                                         format!("Click or press Enter to {insert_verb}"),
+                                                        window,
+                                                        cx,
                                                     )
-                                                    .build(window, cx)
                                                 })
                                                 .on_mouse_down(
                                                     MouseButton::Left,
@@ -906,10 +907,11 @@ impl JinraiApp {
                                         .id("lexicon-register-select-wrap")
                                         .w(px(124.))
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Filter synonyms by Register: Prose • Ideation • Literary • Technical (Alt+R)"),
+                                            build_tooltip(
+                                                sc_hint("Filter by Register (Alt+R)\nProse • Ideation • Literary • Technical"),
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         })
                                         .child(
                                             Select::new(&self.lexicon.register_select)
@@ -1154,10 +1156,11 @@ impl JinraiApp {
                                 })
                                 .hover(|s| s.underline())
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Rank synonyms for your active sentence using the selected LLM",
+                                    build_tooltip(
+                                        "Rank synonyms for your active sentence\nusing the selected LLM",
+                                        window,
+                                        cx,
                                     )
-                                    .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -1194,10 +1197,11 @@ impl JinraiApp {
                                 })
                                 .hover(|s| s.underline())
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Ask the active LLM to explain subtle connotations and usage nuance",
+                                    build_tooltip(
+                                        "Ask the active LLM to explain subtle\nconnotations and usage nuance",
+                                        window,
+                                        cx,
                                     )
-                                    .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -1235,10 +1239,11 @@ impl JinraiApp {
                                 .text_color(theme.primary)
                                 .hover(|s| s.underline())
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Explore this word in the Deck Word-Web constellation",
+                                    build_tooltip(
+                                        "Explore this word in the Deck Word-Web",
+                                        window,
+                                        cx,
                                     )
-                                    .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -1679,8 +1684,7 @@ impl JinraiApp {
                             .rounded_sm()
                             .hover(|s| s.bg(bg.opacity(0.45)))
                             .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                    .build(window, cx)
+                                build_tooltip(tip.as_ref(), window, cx)
                             })
                             .flex()
                             .items_center()

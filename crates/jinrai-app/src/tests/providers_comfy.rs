@@ -63,17 +63,39 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
-        // 1. Default LLM bar has ONLY the swap button on the right (no duplicate comfy-bar-select)
+        // 1. Default LLM bar has unified mode switcher on far left & refresh between Provider and Model
         assert!(window.find("jinrai-llm-bar").visible());
         assert!(window.try_find("comfy-bar-select").is_none());
-        let mode_btn_x_before = window.find("model-bar-mode-btn").bounds().origin.x;
+        let mode_btn_b = window.find("model-bar-mode-btn").bounds();
+        let prov_b = window.find("provider-select").bounds();
+        let refresh_b = window.find("refresh-models").bounds();
+        let model_b = window.find("model-select").bounds();
+        assert!(
+            mode_btn_b.right() <= prov_b.origin.x + px(1.0),
+            "Unified bar mode switcher must sit on far left before Provider ({mode_btn_b:?} vs {prov_b:?})"
+        );
+        assert!(
+            prov_b.right() <= refresh_b.origin.x + px(1.0)
+                && refresh_b.right() <= model_b.origin.x + px(1.0),
+            "Model refresh button must sit between Provider and Model ({prov_b:?} -> {refresh_b:?} -> {model_b:?})"
+        );
+        let mode_btn_x_before = mode_btn_b.origin.x;
         window.click("model-bar-mode-btn", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-comfy-bar").visible());
         assert!(window.find("comfy-bar-select").visible());
         assert!(window.try_find("comfy-bar-settings-btn").is_none());
         assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Comfy);
-        let mode_btn_x_after = window.find("model-bar-mode-btn").bounds().origin.x;
+        let comfy_mode_b = window.find("model-bar-mode-btn").bounds();
+        let comfy_srv_b = window.find("comfy-bar-select").bounds();
+        let comfy_reload_b = window.find("comfy-bar-reload-btn").bounds();
+        let comfy_wf_b = window.find("comfy-wf-select").bounds();
+        assert!(
+            comfy_srv_b.right() <= comfy_reload_b.origin.x + px(1.0)
+                && comfy_reload_b.right() <= comfy_wf_b.origin.x + px(1.0),
+            "Workflow refresh button must sit between ComfyUI server and Workflow ({comfy_srv_b:?} -> {comfy_reload_b:?} -> {comfy_wf_b:?})"
+        );
+        let mode_btn_x_after = comfy_mode_b.origin.x;
         assert!(
             (mode_btn_x_before - mode_btn_x_after).abs() <= px(1.0),
             "Mode flip button must stay pinned at identical x coordinate ({mode_btn_x_before:?} vs {mode_btn_x_after:?})"
@@ -253,10 +275,16 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
             "euler ✦"
         );
 
-        // Flip back to LLM bar via exact same button!
-        window.click("model-bar-mode-btn", cx);
-        window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+        // Cycle Create -> Edit -> Upscale -> back to LLM bar via exact same button!
+        for expected in [
+            ModelBarMode::ComfyEdit,
+            ModelBarMode::ComfyUpscale,
+            ModelBarMode::Llm,
+        ] {
+            window.click("model-bar-mode-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).layout.model_bar_mode, expected);
+        }
         assert!(window.find("jinrai-llm-bar").visible());
 
         // Restore moss-quality active workflow for remaining session persistence assertions below
@@ -442,11 +470,11 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
             app.llm.busy = false;
         });
 
-        // 3. Edit Entry #2 (/comfy ...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
+        // 3. Edit Entry #2 (/comfy\n...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
         app_entity.update(cx, |app, cx| {
             app.start_edit_turn_by_id(&u2.id, window, cx);
             app.set_prompt_text_at_end(
-                "/comfy Crimson maple leaves on wet stone".into(),
+                "/comfy\nCrimson maple leaves on wet stone".into(),
                 true,
                 window,
                 cx,
@@ -457,7 +485,7 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
         assert_eq!(app_entity.read(cx).turns.len(), 6);
         assert_eq!(
             app_entity.read(cx).turns[2].content,
-            "/comfy Crimson maple leaves on wet stone"
+            "/comfy\nCrimson maple leaves on wet stone"
         );
         assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
 
@@ -3593,6 +3621,7 @@ fn online_only_models_gray_out_when_offline_show_globe_and_unlock_online(
                     quantization_level: Some("Q4_K_M".into()),
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
                 OllamaModelInfo {
                     name: "qwen3-coder:480b-cloud".into(),
@@ -3601,6 +3630,7 @@ fn online_only_models_gray_out_when_offline_show_globe_and_unlock_online(
                     quantization_level: None,
                     is_cloud: true,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
             ];
             app.llm.selected_model = "gemma4:26b".to_string();
@@ -5333,6 +5363,7 @@ fn thinking_auto_toggles_by_model_capability_and_saves_session_pref(cx: &mut Tes
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
                 OllamaModelInfo {
                     name: "llama3.2:latest".into(),
@@ -5341,6 +5372,7 @@ fn thinking_auto_toggles_by_model_capability_and_saves_session_pref(cx: &mut Tes
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
                 OllamaModelInfo {
                     name: "custom-writer:latest".into(),
@@ -5349,6 +5381,7 @@ fn thinking_auto_toggles_by_model_capability_and_saves_session_pref(cx: &mut Tes
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: Some(false),
+                    supports_vision: None,
                 },
             ];
             app
@@ -5706,8 +5739,673 @@ fn comfy_modal_installs_bundled_sample_workflows_without_overwriting_existing(
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase_1_2_comfy_image_prompt_linter_prompt_triage_and_results_card_pill(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-comfy-lint-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    let _ = install_sample_comfy_workflows(&wf_dir);
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // Setup workflows (qwen-quality active) and turn OFF prose grammar + Diffusion to verify
+        // zero false positives on ordinary prose!
+        app_entity.update(cx, |app, cx| {
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.set_session_comfy_workflow("qwen-quality", cx);
+            app.comfy.diffusion_enabled = false;
+            app.prompt.grammar_enabled = false;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(
+                    "Please generate an image of no blur (sharp:1.3) in 8k masterpiece.",
+                    window,
+                    cx,
+                );
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.grammar_issues.is_empty(),
+            "Comfy linter must NOT fire on ordinary prose when Diffusion is OFF"
+        );
+
+        // 1. Typing a multiline `/comfy\n...` draft activates workflow-aware Qwen linting on Line 2+
+        //    even with grammar OFF (never linting Line 1 settings)!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(
+                    "/comfy qwen-quality 2mp\nPlease generate an image of a pitch black night alley with bright midday sunlight, soft boke, (sharp:1.3), and a sign that says OPEN LATE.",
+                    window,
+                    cx,
+                );
+                ed.set_selections(vec![(0..0, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        {
+            let issues = &app_entity.read(cx).prompt.grammar_issues;
+            assert!(
+                issues.iter().any(|i| i.rule_name == "ComfyFillerWaste"),
+                "Expected ComfyFillerWaste, got: {issues:?}"
+            );
+            assert!(issues.iter().any(|i| i.rule_name == "ComfyContradiction"));
+            assert!(issues.iter().any(|i| i.rule_name == "ComfyTokenTypo"));
+            assert!(issues.iter().any(|i| i.rule_name == "ComfyWeightSyntax"));
+            assert!(issues.iter().any(|i| i.rule_name == "ComfyQwenUnquotedText"));
+        }
+        assert!(window.find("prompt-grammar-pill").visible());
+
+        // 2. Real F8 opens Triage Walk Bar on the first Comfy lint issue and pressing '1' applies
+        //    the non-destructive quick-fix (strips "Please generate an image of ")!
+        window.press("f8", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.triage_open);
+        window.press("1", cx);
+        window.render_frame(cx);
+        let after_fix = app_entity
+            .read(cx)
+            .prompt
+            .input
+            .read(cx)
+            .value()
+            .to_string();
+        assert!(
+            !after_fix.contains("Please generate an image of"),
+            "Triage key '1' must apply Comfy quick-fix cleanly, got: {after_fix}"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 3. Switching active workflow to `moss-quality` activates MOSS weak-adjective craft check!
+        app_entity.update(cx, |app, cx| {
+            app.set_session_comfy_workflow("moss-quality", cx);
+            app.comfy.diffusion_enabled = true;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("A stunning 35mm photograph of rain on cedar.", window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .grammar_issues
+                .iter()
+                .any(|i| i.rule_name == "ComfyMossWeakAdjective"),
+            "MOSS workflow must flag vague weak adjective 'stunning'"
+        );
+
+        // 4. LLM-generated ```prompt cards in Results:
+        //    - Clean prompt card -> NO lint pill rendered (zero clutter)
+        //    - Dirty prompt card -> amber `⚠ N` pill rendered; clicking it Yanks into Prompt & opens F8 Triage!
+        let clean_body = "A clean Swiss poster on matte cream paper. Centered at the top, bold lettering reads \"8K NO ENTRY\".";
+        let dirty_body = "A portrait with soft boke, (sharp:1.3), and without watermark.";
+        let clean_hash = fnv1a_hash(clean_body);
+        let dirty_hash = fnv1a_hash(dirty_body);
+        app_entity.update(cx, |app, cx| {
+            app.set_session_comfy_workflow("qwen-quality", cx);
+            app.comfy.diffusion_enabled = false;
+            app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
+            app.on_prompt_changed(cx);
+            let sid = app.active_session_id.clone();
+            let reply = format!(
+                "Clean card:\n\n```prompt\n{clean_body}\n```\n\nDirty card:\n\n```prompt\n{dirty_body}\n```"
+            );
+            let t = app.store.append_turn(&sid, "assistant", &reply, "", "test").unwrap();
+            app.turns.push(t);
+            app.sync_results_views(Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        assert!(
+            window
+                .try_find(SharedString::from(format!("code-lint-{clean_hash:016x}")))
+                .is_none(),
+            "Clean ```prompt card must NOT show a lint warning pill"
+        );
+        let dirty_pill_id = SharedString::from(format!("code-lint-{dirty_hash:016x}"));
+        assert!(
+            window.find(dirty_pill_id.clone()).visible(),
+            "Dirty ```prompt card must show the amber lint warning pill"
+        );
+
+        // Clicking the dirty card's `⚠ N` pill yanks it into Prompt and opens F8 Triage immediately!
+        window.click(dirty_pill_id, cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            let val = app.prompt.input.read(cx).value().to_string();
+            assert!(
+                val.starts_with("/comfy\n") && val.contains("soft boke"),
+                "Clicking Results card lint pill must yank prompt into Prompt on Line 2, got: {val}"
+            );
+            assert!(
+                app.prompt.triage_open,
+                "Clicking Results card lint pill must open F8 Triage Walk Bar on the first finding"
+            );
+            assert!(
+                app.prompt
+                    .grammar_issues
+                    .iter()
+                    .any(|i| i.rule_name == "ComfyTokenTypo")
+            );
+        }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
 
 
 
 
 
+
+
+
+#[gpui_kit::test]
+fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-test-phase13a-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+
+    // Seed Create, Edit (2x), and Upscale (2x) workflows matching real ComfyUI schemas
+    std::fs::write(
+        wf_dir.join("qwen-quality.json"),
+        r#"{
+            "1": { "class_type": "CLIPTextEncode", "inputs": { "text": "hello" } },
+            "2": { "class_type": "KSampler", "inputs": { "steps": 25, "cfg": 2.5, "sampler_name": "euler", "scheduler": "simple", "positive": ["1", 0] } },
+            "3": { "class_type": "SaveImage", "inputs": { "images": ["2", 0] } }
+        }"#,
+    )
+    .unwrap();
+    let edit_wf_json = |steps: u32, cfg: f32| {
+        format!(
+            r#"{{
+                "121": {{ "class_type": "LoadImage", "inputs": {{ "image": "input.png" }} }},
+                "122": {{ "class_type": "TextEncodeQwenImage21", "inputs": {{ "prompt": "", "negative_prompt": "blurry", "resolution": 1024, "images.image_1": ["121", 0] }} }},
+                "70": {{ "class_type": "KSampler", "inputs": {{ "steps": {steps}, "cfg": {cfg}, "denoise": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["122", 0], "negative": ["122", 1] }} }},
+                "94": {{ "class_type": "SaveImage", "inputs": {{ "images": ["70", 0] }} }}
+            }}"#
+        )
+    };
+    std::fs::write(wf_dir.join("qwen-edit-quality.json"), edit_wf_json(25, 2.0)).unwrap();
+    std::fs::write(wf_dir.join("qwen-edit-turbo.json"), edit_wf_json(6, 1.0)).unwrap();
+    std::fs::write(
+        wf_dir.join("seedvr2-upscale.json"),
+        r#"{
+            "1": { "class_type": "LoadImage", "inputs": { "image": "in.png" } },
+            "66:57": { "class_type": "ResizeImageMaskNode", "inputs": { "resize_type.multiplier": 2, "input": ["1", 0] } },
+            "66:54": { "class_type": "KSampler", "inputs": { "steps": 1, "cfg": 1, "sampler_name": "euler", "scheduler": "simple" } },
+            "9": { "class_type": "SaveImage", "inputs": { "images": ["66:54", 0] } }
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        wf_dir.join("hybrid-upscale.json"),
+        r#"{
+            "1": { "class_type": "LoadImage", "inputs": { "image": "in.png" } },
+            "77": { "class_type": "ImageScaleBy", "inputs": { "scale_by": 4, "image": ["1", 0] } },
+            "83": { "class_type": "KSampler", "inputs": { "steps": 1, "cfg": 1, "sampler_name": "euler", "scheduler": "simple" } },
+            "89": { "class_type": "PreviewImage", "inputs": { "images": ["83", 0] } },
+            "91": { "class_type": "SaveImage", "inputs": { "images": ["83", 0] } }
+        }"#,
+    )
+    .unwrap();
+
+    // Create a dummy PNG file on disk for context menu & edit strip testing
+    let sample_img = tmp_dir.join("portrait_01.png");
+    std::fs::write(&sample_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1360.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Real Alt+X (and clicking the matching LLM / Create / Edit / Upscale badge) cycles all 4 modes
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+        assert!(window.find("jinrai-llm-bar").visible());
+        assert!(window.find("llm-bar-mode-badge").visible());
+
+        window.click("llm-bar-mode-badge", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Comfy);
+        assert!(window.find("jinrai-comfy-bar").visible());
+        assert!(window.find("comfy-bar-mode-badge").visible());
+        assert!(window.find("comfy-ar-select").visible());
+        assert!(window.find("comfy-neg-btn").visible());
+        assert!(window.try_find("comfy-edit-res-select").is_none());
+        assert!(window.try_find("comfy-upscale-scale-select").is_none());
+
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-x", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-x", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyEdit);
+        assert!(window.find("comfy-edit-res-select").visible());
+        assert!(window.find("comfy-neg-btn").visible());
+        assert!(window.try_find("comfy-ar-select").is_none());
+        assert!(window.try_find("comfy-upscale-scale-select").is_none());
+
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-x", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-x", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyUpscale);
+        assert!(window.find("comfy-upscale-scale-select").visible());
+        assert!(window.try_find("comfy-ar-select").is_none());
+        assert!(window.try_find("comfy-edit-res-select").is_none());
+        assert!(window.try_find("comfy-neg-btn").is_none());
+
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-x", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-x", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+        assert!(window.find("jinrai-llm-bar").visible());
+
+        // 2. Providers Modal has dedicated Image Edit & Image Upscale tabs
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-g", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-g", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.modal_open);
+        assert!(window.find("providers-tab-comfy").visible());
+        assert!(window.find("providers-tab-comfy-edit").visible());
+        assert!(window.find("providers-tab-comfy-upscale").visible());
+
+        window.click("providers-tab-comfy-edit", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.providers_modal_tab,
+            ProvidersModalTab::ComfyEdit
+        );
+        assert!(window.find("providers-comfy-edit-panel").visible());
+
+        window.click("providers-tab-comfy-upscale", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.providers_modal_tab,
+            ProvidersModalTab::ComfyUpscale
+        );
+        assert!(window.find("providers-comfy-upscale-panel").visible());
+
+        // Close Providers modal via Esc
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).comfy.modal_open);
+
+        // 3. Image context menu exposes Edit Image + the single active Upscale workflow (no clutter),
+        //    and clicking Edit Image attaches the Option 1 strip WITHOUT switching top bar from LLM!
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(sample_img.clone(), point(px(320.), px(260.)), false, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-edit-image").visible());
+        assert!(window.find("img-ctx-upscale-default").visible());
+        assert!(window.try_find("img-ctx-upscale-alt-0").is_none());
+
+        window.click("img-ctx-edit-image", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.editing_source_image.as_ref(),
+            Some(&sample_img)
+        );
+        assert!(window.find("jinrai-edit-image-bar").visible());
+        // Negative invariant: top bar stays on LLM, AND jinrai-intent-pill is hidden so there
+        // is ONLY ONE unmistakable `Edit Image` button (`send-btn`) — zero crossed wires with
+        // Workspace Document Edit!
+        assert_eq!(
+            app_entity.read(cx).layout.model_bar_mode,
+            ModelBarMode::Llm,
+            "Clicking Edit Image must NOT auto-switch the top bar away from LLM"
+        );
+        assert!(
+            window.try_find("jinrai-intent-pill").is_none(),
+            "Intent pill must be hidden during Image Edit mode so it can never be mistaken for the Edit Image submit button"
+        );
+        assert!(window.find("send-btn").visible());
+
+        // Changing Edit Resolution inside the strip while top bar is in LLM mode MUST save onto
+        // the active Edit workflow profile, NEVER onto Create's workflow profile!
+        // Presets: [0]=1.0 MP ✦, [1]=Native (0), [2]=0.5 MP (704), [3]=1.0 MP (1024),
+        //          [4]=1.5 MP (1216), [5]=2.0 MP (1408), [6]=3.0 MP (1728), [7]=4.0 MP (2048).
+        window.click("edit-image-res-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::ComfyEditRes)
+        );
+        for _ in 0..5 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            let edit_stem = app.active_comfy_edit_workflow_stem().unwrap();
+            assert_eq!(
+                app.config.comfyui.profile_for(&edit_stem).edit_resolution,
+                Some(1408),
+                "2.0 MP edit resolution must save as 1408px onto active Edit workflow profile ({edit_stem})"
+            );
+            assert_eq!(
+                app.config.comfyui.profile_for("qwen-quality").edit_resolution,
+                None,
+                "Changing Edit resolution must NEVER contaminate the Create workflow profile"
+            );
+        }
+
+        // 4. Clicking the edit workflow chip inside the strip opens a role-filtered Edit picker
+        window.click("edit-image-wf-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::ComfyEditWorkflow)
+        );
+        {
+            let items = &app_entity.read(cx).overlays.picker_all_items;
+            assert_eq!(items.len(), 2, "Edit picker must list ONLY Edit workflows, got: {items:?}");
+            assert!(items.iter().any(|i| i.as_ref() == "qwen-edit-quality"));
+            assert!(items.iter().any(|i| i.as_ref() == "qwen-edit-turbo"));
+        }
+        // Close picker with Esc, then verify:
+        //  (a) typing `/comfy make sky sunset` opens the `/comfy` syntax signature help,
+        //  (b) pressing normal Ctrl+Enter while Image Edit is active routes directly to ComfyUI
+        //      (zero LLM call!) AND clears the `/comfy` syntax strip immediately!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.active_picker.is_none());
+        assert!(app_entity.read(cx).comfy.editing_source_image.is_some());
+
+        app_entity.update(cx, |app, cx| {
+            // Pause Comfy queue so submitting enqueues deterministically without hitting network!
+            app.comfy.queue_paused = true;
+            // Strict Line-1 validation: putting prose on Line 1 without pressing Enter is rejected!
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/comfy make the sky golden hour", window, cx);
+                ed.set_selections(vec![(31..31, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.queue.len(),
+            0,
+            "Single-line `/comfy <prose>` without newline must be strictly rejected"
+        );
+        assert!(
+            app_entity.read(cx).status_text.contains("press Enter"),
+            "Strict rejection must guide user to press Enter for Line 2 prompt"
+        );
+
+        // Now with proper Line 1 + newline + Line 2 prompt:
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/comfy\nmake the sky golden hour", window, cx);
+                ed.set_selections(vec![(31..31, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.active_signature_help.is_some(),
+            "Typing `/comfy\\n...` should show syntax signature strip before submit"
+        );
+
+        // Press normal Ctrl+Enter (NOT Alt+Enter) — must enqueue Comfy Edit, NOT call LLM,
+        // and MUST dismiss the `/comfy` syntax signature strip immediately!
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(
+                !app.llm.busy,
+                "Ctrl+Enter in Image Edit mode must NOT invoke the LLM"
+            );
+            assert!(
+                app.prompt.active_signature_help.is_none(),
+                "Submitting `/comfy` or Image Edit must clear the syntax signature strip immediately"
+            );
+            assert!(
+                app.prompt.input.read(cx).value().is_empty(),
+                "Prompt must clear after dispatching Image Edit"
+            );
+            assert_eq!(
+                app.comfy.queue.len(),
+                1,
+                "Ctrl+Enter in Image Edit mode must enqueue an EditImage job directly"
+            );
+            assert!(matches!(
+                app.comfy.queue.front().map(|e| &e.job),
+                Some(QueuedComfyJob::EditImage { prompt_text, .. }) if prompt_text == "make the sky golden hour"
+            ));
+        }
+
+        // Clicking `send-btn` directly while Image Edit is active (even with plain text)
+        // enqueues EditImage directly and NEVER calls LLM or modifies Workspace docs!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("add dramatic rim lighting", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.click("send-btn", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(!app.llm.busy, "Clicking Edit Image button must skip LLM");
+            assert_eq!(app.comfy.queue.len(), 2);
+            assert!(matches!(
+                app.comfy.queue.back().map(|e| &e.job),
+                Some(QueuedComfyJob::EditImage { prompt_text, .. }) if prompt_text == "add dramatic rim lighting"
+            ));
+        }
+
+        // Esc dismisses the Image Edit strip cleanly — while Active Image stays paired in the
+        // passive Active strip (`jinrai-active-image-chip`) for `/edit-image` & `/upscale-image`!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.editing_source_image.is_none());
+        assert!(window.try_find("jinrai-edit-image-bar").is_none());
+        assert_eq!(
+            app_entity.read(cx).comfy.active_image.as_ref(),
+            Some(&sample_img),
+            "Active Image must persist in passive Active strip after exiting Editing mode"
+        );
+        assert!(window.find("jinrai-active-image-chip").visible());
+
+        // 5. Typed `/edit-image` multiline command: Line 1 = optional settings, Line 2 = instruction
+        //    First verify single-line `/edit-image qwen-edit-turbo add golden mist` is strictly rejected:
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/edit-image qwen-edit-turbo add golden mist", window, cx);
+                ed.set_selections(vec![(43..43, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.queue.len(),
+            2,
+            "Single-line `/edit-image <settings> <prose>` without newline must be strictly rejected"
+        );
+
+        // Now with proper Line 1 settings + newline + Line 2 instruction:
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/edit-image qwen-edit-turbo 2mp x2\nadd golden mist", window, cx);
+                ed.set_selections(vec![(50..50, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        {
+            let sig = app_entity
+                .read(cx)
+                .prompt
+                .active_signature_help
+                .as_ref()
+                .expect("Multiline `/edit-image` must show signature help");
+            assert_eq!(sig.cmd, "/edit-image");
+            assert!(
+                sig.completions.is_empty(),
+                "On Line 2+ body, setting completions must stay hidden so prose stays clean"
+            );
+        }
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.prompt.active_signature_help.is_none());
+            assert_eq!(app.comfy.queue.len(), 3);
+            assert!(matches!(
+                app.comfy.queue.back().map(|e| &e.job),
+                Some(QueuedComfyJob::EditImage {
+                    prompt_text,
+                    workflow,
+                    edit_resolution,
+                    batch_count,
+                    ..
+                }) if prompt_text == "add golden mist"
+                    && workflow.as_deref() == Some("qwen-edit-turbo")
+                    && *edit_resolution == Some(1408)
+                    && *batch_count == 2
+            ));
+        }
+
+        // 6. Typed `/upscale-image` command: signature help + live upscale workflow/scale + dispatch
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/upscale-image hybrid-upscale 2x", window, cx);
+                ed.set_selections(vec![(32..32, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .active_signature_help
+                .as_ref()
+                .map(|s| s.cmd),
+            Some("/upscale-image")
+        );
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.prompt.active_signature_help.is_none());
+            assert_eq!(app.comfy.queue.len(), 4);
+            assert!(matches!(
+                app.comfy.queue.back().map(|e| &e.job),
+                Some(QueuedComfyJob::UpscaleImage {
+                    workflow,
+                    scale_factor,
+                    ..
+                }) if workflow.as_deref() == Some("hybrid-upscale")
+                    && *scale_factor == Some(2.0)
+            ));
+        }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

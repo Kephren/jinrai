@@ -542,10 +542,7 @@ impl JinraiApp {
                                                         .text_color(theme.primary)
                                                 })
                                                 .tooltip(move |window, cx| {
-                                                    gpui_kit::component::tooltip::Tooltip::new(
-                                                        pin_tip,
-                                                    )
-                                                    .build(window, cx)
+                                                    build_tooltip(pin_tip, window, cx)
                                                 })
                                                 .on_mouse_down(
                                                     MouseButton::Left,
@@ -1772,19 +1769,47 @@ impl JinraiApp {
         } else {
             0.0
         };
+        let show_edit_image_bar = self.comfy.editing_source_image.is_some()
+            && self.workspace.editing_file.is_none()
+            && self.doc.active_table_editor.is_none();
+        let edit_image_bar_h = if show_edit_image_bar { 32.0 } else { 0.0 };
+        let show_vision_bar = !self.prompt.vision_images.is_empty()
+            && self.workspace.editing_file.is_none()
+            && self.doc.active_table_editor.is_none();
+        let vision_bar_h = if show_vision_bar { 32.0 } else { 0.0 };
         let show_active_prompt_bar = self.comfy.diffusion_enabled
             && self.workspace.editing_file.is_none()
             && self.doc.active_table_editor.is_none()
-            && (self.comfy.active_prompt.is_some() || self.comfy.active_negative.is_some());
+            && (self.comfy.active_prompt.is_some()
+                || self.comfy.active_negative.is_some()
+                || self.comfy.active_image.is_some());
         let active_prompt_bar_h = if show_active_prompt_bar { 32.0 } else { 0.0 };
-        let editor_h =
-            (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h - pin_bar_h - active_prompt_bar_h)
-                .max(56.0);
+        let editor_h = (prompt_h
+            - 86.0
+            - vim_bar_h
+            - ws_edit_bar_h
+            - pin_bar_h
+            - edit_image_bar_h
+            - vision_bar_h
+            - active_prompt_bar_h)
+            .max(56.0);
+        let drop_primary = cx.theme().primary;
         let prompt_panel = div()
+            .id("jinrai-prompt-drop-zone")
+            .test_support()
             .size_full()
             .px_3()
             .py_2()
             .gap_1p5()
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style
+                    .border_2()
+                    .border_color(drop_primary)
+                    .bg(drop_primary.opacity(0.08))
+            })
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_drop_on_prompt(paths.paths(), window, cx);
+            }))
             .flex()
             .flex_col()
             .bg(secondary)
@@ -1849,9 +1874,9 @@ impl JinraiApp {
                                             .outline()
                                             .large().h(px(28.)).px_2()
                                             .label(format!("← {stashed_rel} ●"))
-                                            .tooltip(format!(
-                                                "Stash current edits and return to unsaved draft: {stashed_rel}"
-                                            ))
+                                            .tooltip(compact_tooltip(format!(
+                                                "Stash current edits & return to draft:\n{stashed_rel}"
+                                            )))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.restore_stashed_draft(&back_rel, window, cx);
                                             })),
@@ -1862,7 +1887,7 @@ impl JinraiApp {
                                         .outline()
                                         .large().h(px(28.)).px_2()
                                         .label("Commit & Ask…")
-                                        .tooltip("Commit to disk and focus Prompt with this structural reference ready to ask")
+                                        .tooltip("Commit to disk & focus Prompt\nwith this reference ready to ask")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_ws_file_from_prompt(true, true, window, cx);
                                         })),
@@ -1952,7 +1977,7 @@ impl JinraiApp {
                                                 .px_2()
                                                 .icon(Icon::new(IconName::FilePen))
                                                 .label("Open Full File")
-                                                .tooltip("Switch to Full File / Table Editor to edit with full surrounding context")
+                                                .tooltip("Open Full File / Table Editor\nEdit with full surrounding context")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.promote_ws_snippet_edit_to_full_file(
                                                         window, cx,
@@ -2083,6 +2108,392 @@ impl JinraiApp {
                             }),
                     ),
             )
+            .when(show_edit_image_bar, |el| {
+                let primary = cx.theme().primary;
+                let title_bar = cx.theme().title_bar;
+                let fg = cx.theme().foreground;
+                let src_path = self.comfy.editing_source_image.clone().unwrap_or_default();
+                let fname = src_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image")
+                    .to_string();
+                let src_tip = sc_hint(&format!(
+                    "Editing source image: {fname}\n{}\nChained: finished render becomes next source (Esc dismiss)",
+                    display_tilde_path(&src_path)
+                ));
+                el.child(
+                    div()
+                        .id("jinrai-edit-image-bar")
+                        .test_support()
+                        .flex_shrink_0()
+                        .w_full()
+                        .min_h(px(28.))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(primary)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("jinrai-edit-image-label")
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .tooltip(move |window, cx| {
+                                    build_tooltip(&src_tip, window, cx)
+                                })
+                                .child(
+                                    Icon::new(IconName::Image)
+                                        .small()
+                                        .text_color(primary),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(primary)
+                                        .child("Editing:"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_base()
+                                        .text_color(fg)
+                                        .child(fname),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("edit-image-wf-chip-wrap")
+                                        .w(px(164.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::ComfyEditWorkflow,
+                                            "edit-image-wf-select",
+                                            "Edit Workflow…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("edit-image-res-chip-wrap")
+                                        .w(px(96.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::ComfyEditRes,
+                                            "edit-image-res-select",
+                                            AUTO_SYMBOL,
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                                .child(
+                                    Button::new("edit-flip-to-vision-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Eye))
+                                        .tooltip("Switch to Vision LLM chat")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.flip_comfy_edit_to_vision(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("edit-image-clear-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Dismiss Image Edit source (Esc)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_edit_image_source(cx);
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            .when(show_vision_bar, |el| {
+                let primary = cx.theme().primary;
+                let warning = cx.theme().warning;
+                let title_bar = cx.theme().title_bar;
+                let fg = cx.theme().foreground;
+                let caps = self.active_provider_capabilities();
+                let vision_ready = caps.supports_vision;
+                let status_tip = if vision_ready {
+                    format!(
+                        "Vision ready ({})\nImages auto-downscaled to {}px max edge; last {} vision turns kept in history.",
+                        self.llm.selected_model,
+                        VISION_MAX_EDGE_PX,
+                        VISION_HISTORY_IMAGE_TURNS,
+                    )
+                } else {
+                    format!(
+                        "Active model `{}` does not report Vision support.\nSwitch to a vision-capable model before sending, or send anyway if your server supports it.",
+                        self.llm.selected_model
+                    )
+                };
+                let count = self.prompt.vision_images.len();
+                let can_flip_edit = count == 1 && self.comfy.diffusion_enabled;
+                let chips: Vec<_> = self
+                    .prompt
+                    .vision_images
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, img_path)| {
+                        let fname = img_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("image")
+                            .to_string();
+                        let open_tip = format!(
+                            "Vision image #{}: {fname}\n{}\nClick to inspect in Lightbox",
+                            idx + 1,
+                            display_tilde_path(img_path)
+                        );
+                        let p_thumb = img_path.clone();
+                        let p_open = img_path.clone();
+                        div()
+                            .id(SharedString::from(format!("vision-attach-chip-{idx}")))
+                            .test_support()
+                            .flex_shrink_0()
+                            .pl_1()
+                            .pr_0p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(secondary.opacity(0.8))
+                            .border_1()
+                            .border_color(if vision_ready {
+                                primary.opacity(0.45)
+                            } else {
+                                warning.opacity(0.55)
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("vision-attach-open-{idx}")))
+                                    .cursor_pointer()
+                                    .max_w(px(150.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .tooltip(move |window, cx| {
+                                        build_tooltip(&open_tip, window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.open_image_lightbox(p_open.clone(), window, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        img(p_thumb)
+                                            .size(px(20.))
+                                            .flex_shrink_0()
+                                            .rounded_sm()
+                                            .object_fit(gpui_kit::gpui::ObjectFit::Cover),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_base()
+                                            .text_color(fg)
+                                            .child(fname),
+                                    ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "vision-attach-remove-{idx}"
+                                )))
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .tooltip("Remove attached image")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_vision_image(idx, cx);
+                                })),
+                            )
+                    })
+                    .collect();
+                el.child(
+                    div()
+                        .id("jinrai-vision-attach-bar")
+                        .test_support()
+                        .flex_shrink_0()
+                        .w_full()
+                        .min_h(px(28.))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(if vision_ready { primary } else { warning })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("jinrai-vision-status-badge")
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .tooltip(move |window, cx| {
+                                            build_tooltip(&status_tip, window, cx)
+                                        })
+                                        .child(
+                                            Icon::new(if vision_ready {
+                                                IconName::Eye
+                                            } else {
+                                                IconName::Info
+                                            })
+                                            .small()
+                                            .text_color(if vision_ready { primary } else { warning }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(if vision_ready {
+                                                    primary
+                                                } else {
+                                                    warning
+                                                })
+                                                .child(if vision_ready {
+                                                    format!("Vision ({count}/{VISION_MAX_ATTACHMENTS_PER_TURN}):")
+                                                } else {
+                                                    "No Vision:".to_string()
+                                                }),
+                                        ),
+                                )
+                                .children(chips),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("vision-action-describe-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::FileText))
+                                        .tooltip("Describe attached image(s) (/describe)\nUses any typed prompt text as optional focus")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.run_vision_quick_action(
+                                                VisionActionKind::Describe,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("vision-action-critique-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ShieldCheck))
+                                        .tooltip("Critique attached image(s) for flaws & fixes (/critique)\nUses any typed prompt text as optional focus")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.run_vision_quick_action(
+                                                VisionActionKind::Critique,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("vision-action-reverse-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Wand))
+                                        .tooltip("Reverse-engineer image prompt (/reverse-prompt)\nAuto-syncs result to Living Active Prompt")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.run_vision_quick_action(
+                                                VisionActionKind::ReversePrompt,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .when(count >= 2, |row| {
+                                    row.child(
+                                        Button::new("vision-action-compare-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Columns2))
+                                            .tooltip("Compare attached images side-by-side (/compare)\nUses any typed prompt text as optional focus")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run_vision_quick_action(
+                                                    VisionActionKind::Compare,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
+                                .when(can_flip_edit, |row| {
+                                    row.child(
+                                        Button::new("vision-flip-to-edit-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Pencil))
+                                            .tooltip("Switch to ComfyUI Image Edit")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.flip_vision_image_to_comfy_edit(0, window, cx);
+                                            })),
+                                    )
+                                })
+                                .when(count > 1, |row| {
+                                    row.child(
+                                        Button::new("vision-attach-clear-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .tooltip("Clear all attached Vision images")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.clear_vision_images(cx);
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+            })
             .when(show_active_prompt_bar, |el| {
                 let primary = cx.theme().primary;
                 let title_bar = cx.theme().title_bar;
@@ -2112,28 +2523,35 @@ impl JinraiApp {
                     }
                 };
                 let bar_tip = {
-                    let mut tip = if active_text.is_empty() {
-                        "No Active Image Prompt set yet.".to_string()
+                    let mut parts: Vec<String> = Vec::new();
+                    if active_text.is_empty() {
+                        parts.push("No Active Image Prompt set yet.".to_string());
                     } else {
-                        format!(
-                            "Active Image Prompt ({}):\n{}",
+                        parts.push(format!(
+                            "Active Prompt ({}):\n{}",
                             self.comfy.active_prompt_source.badge_label(),
-                            active_text
-                        )
-                    };
-                    if let Some(ref neg) = eff_neg {
-                        tip.push_str(&format!("\n\nNegative ({neg_src}):\n{neg}"));
-                    } else if !neg_supported {
-                        tip.push_str("\n\nNegative: active workflow has no negative prompt input");
+                            wrap_tooltip_text(active_text, TOOLTIP_MAX_COLS, 4)
+                        ));
                     }
-                    tip
+                    if let Some(ref neg) = eff_neg {
+                        parts.push(format!(
+                            "Negative ({neg_src}):\n{}",
+                            wrap_tooltip_text(neg, TOOLTIP_MAX_COLS, 2)
+                        ));
+                    } else if !neg_supported {
+                        parts.push("Negative: workflow has no negative input".to_string());
+                    }
+                    parts.join("\n\n")
                 };
                 let neg_tip = if !neg_supported {
-                    "Active workflow has no negative prompt input — click to inspect".to_string()
+                    "Workflow has no negative input — click to inspect".to_string()
                 } else if let Some(ref neg) = eff_neg {
-                    format!("Session Negative Prompt ({neg_src}): {neg}")
+                    format!(
+                        "Session Negative ({neg_src}):\n{}",
+                        wrap_tooltip_text(neg, TOOLTIP_MAX_COLS, 3)
+                    )
                 } else {
-                    sc_hint("Set session negative prompt override (Alt+Shift+N • inherits workflow baseline)")
+                    sc_hint("Set session negative override (Alt+Shift+N)\nInherits workflow baseline when unset")
                 };
                 let has_active_prompt = self.comfy.active_prompt.is_some();
                 let neg_btn = {
@@ -2184,8 +2602,7 @@ impl JinraiApp {
                                 .items_center()
                                 .gap_1p5()
                                 .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(bar_tip.clone())
-                                        .build(window, cx)
+                                    build_tooltip(&bar_tip, window, cx)
                                 })
                                 .child(
                                     div()
@@ -2206,6 +2623,142 @@ impl JinraiApp {
                                         .text_color(if has_active_prompt { fg } else { muted_fg })
                                         .child(preview),
                                 ),
+                        )
+                        .when_some(
+                            self.comfy
+                                .active_image
+                                .clone()
+                                .filter(|_| self.comfy.editing_source_image.is_none()),
+                            |row, active_img_path| {
+                                let img_fname = active_img_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("image")
+                                    .to_string();
+                                let img_tip = format!(
+                                    "Active Image: {img_fname}\n{}\nClick to open Lightbox • /edit-image • /upscale-image",
+                                    display_tilde_path(&active_img_path)
+                                );
+                                let path_open = active_img_path.clone();
+                                let path_vision = active_img_path.clone();
+                                let path_edit = active_img_path.clone();
+                                let path_up = active_img_path.clone();
+                                let up_tip = self
+                                    .active_comfy_upscale_workflow_stem()
+                                    .map(|w| format!("Upscale Active Image ({w})"))
+                                    .unwrap_or_else(|| "Upscale Active Image".to_string());
+                                row.child(
+                                    div()
+                                        .id("jinrai-active-image-chip")
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .pl_1p5()
+                                        .pr_0p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(secondary.opacity(0.65))
+                                        .border_1()
+                                        .border_color(primary.opacity(0.4))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .id("active-image-open-btn")
+                                                .cursor_pointer()
+                                                .max_w(px(150.))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .tooltip(move |window, cx| {
+                                                    build_tooltip(&img_tip, window, cx)
+                                                })
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.open_image_lightbox(
+                                                            path_open.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .child(
+                                                    Icon::new(IconName::Image)
+                                                        .size_3p5()
+                                                        .text_color(primary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .text_base()
+                                                        .text_color(fg)
+                                                        .child(img_fname),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("active-image-vision-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Eye))
+                                                .tooltip("Attach Active Image for Vision chat")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.attach_vision_images(
+                                                        &[path_vision.clone()],
+                                                        Some(window),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("active-image-edit-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Pencil))
+                                                .tooltip("Edit Active Image (arm chained Image Edit mode)")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.start_edit_image_from_path(
+                                                        path_edit.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("active-image-upscale-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Scaling))
+                                                .tooltip(up_tip)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.upscale_image_in_comfy(
+                                                        path_up.clone(),
+                                                        None,
+                                                        None,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("active-image-clear-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::X))
+                                                .tooltip("Clear Active Image")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_active_comfy_image(None, cx);
+                                                    this.status_text = SharedString::from(
+                                                        "Cleared Active Image",
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                            },
                         )
                         .child(
                             div()
@@ -2230,7 +2783,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .icon(Icon::new(IconName::Pin))
                                         .tooltip(
-                                            "Sync current Prompt text as Active Image Prompt (updates LLM context without rendering)",
+                                            "Pin current Prompt as Active Image Prompt\nUpdates LLM context without rendering",
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.sync_prompt_editor_to_active_comfy(cx);
@@ -2332,7 +2885,8 @@ impl JinraiApp {
                             .child({
                                 let prompt_for_menu = self.prompt.input.clone();
                                 let grammar_for_menu = self.prompt.grammar_issues_shared.clone();
-                                let grammar_on = self.prompt.grammar_enabled;
+                                let grammar_on = self.prompt.grammar_enabled
+                                    || !self.prompt.grammar_issues.is_empty();
                                 let grammar_mode_lbl = self.prompt.grammar_mode.label();
                                 let has_ws_for_menu = self.workspace.dir.is_some();
                                 Editor::new(&self.prompt.input)
@@ -2584,7 +3138,7 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::Terminal))
                                     .tooltip(format!(
-                                        "Toggle Prompt Vim mode ({vim_key} • /vim • Esc=Normal block, i=Insert bar, ?=Help)"
+                                        "Prompt Vim mode ({vim_key} • /vim)\nEsc=Normal • i=Insert • ?=Help"
                                     ))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_vim_mode(window, cx);
@@ -2606,7 +3160,7 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::SpellCheck))
                                     .tooltip(format!(
-                                        "Toggle live offline spellcheck ({spell_key} • /spell • right-click for fixes)"
+                                        "Live offline spellcheck ({spell_key} • /spell)\nRight-click for fixes"
                                     ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_spellcheck(cx);
@@ -2625,13 +3179,13 @@ impl JinraiApp {
                                 };
                                 let g_tip = if self.prompt.grammar_enabled {
                                     format!(
-                                        "Grammar ON ({} • {}) — {g_key} toggle • {m_key} cycle mode",
+                                        "Grammar ON ({} • {})\n{g_key} toggle • {m_key} cycle mode",
                                         self.prompt.grammar_mode.label(),
                                         self.prompt.grammar_dialect.label()
                                     )
                                 } else {
                                     format!(
-                                        "Toggle quiet local Grammar check (OFF • mode: {} • {g_key} • {m_key})",
+                                        "Quiet local Grammar check (OFF • {})\n{g_key} toggle • {m_key} cycle mode",
                                         self.prompt.grammar_mode.label()
                                     )
                                 };
@@ -2651,9 +3205,9 @@ impl JinraiApp {
                             })
                             .child({
                                 let ac_tip = if self.prompt.autocorrect_enabled {
-                                    "Safe Auto-Correct ON — fixes unambiguous typos & double-caps on Space (Backspace immediately undoes)"
+                                    "Safe Auto-Correct ON\nFixes typos on Space • Backspace undoes"
                                 } else {
-                                    "Toggle Safe Auto-Correct (OFF • fixes unambiguous typos & double-caps on Space • Backspace undoes)"
+                                    "Safe Auto-Correct (OFF)\nFixes typos on Space • Backspace undoes"
                                 };
                                 let btn = Button::new("rail-autocorrect-btn")
                                     .outline()
@@ -2680,6 +3234,36 @@ impl JinraiApp {
                                         this.open_history_search(window, cx);
                                     }));
                                 if self.prompt.history_popup_open {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                }
+                            })
+                            .child({
+                                let paste_key = if cfg!(target_os = "macos") {
+                                    "⌘V"
+                                } else {
+                                    "Ctrl+V"
+                                };
+                                let count = self.prompt.vision_images.len();
+                                let tip = if count > 0 {
+                                    format!(
+                                        "Attach image(s) for Vision chat ({count}/{VISION_MAX_ATTACHMENTS_PER_TURN} attached)\nOr paste ({paste_key}) / drag & drop"
+                                    )
+                                } else {
+                                    format!(
+                                        "Attach image(s) for Vision chat (up to {VISION_MAX_ATTACHMENTS_PER_TURN})\nOr paste ({paste_key}) / drag & drop"
+                                    )
+                                };
+                                let btn = Button::new("rail-attach-image-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Image))
+                                    .tooltip(tip)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.prompt_attach_vision_images(window, cx);
+                                    }));
+                                if count > 0 {
                                     btn.primary()
                                 } else {
                                     btn
@@ -2861,16 +3445,19 @@ impl JinraiApp {
                                         .text_color(accent_col)
                                         .hover(move |s| s.bg(accent_col.opacity(0.24)))
                                         .tooltip(move |window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(format!(
-                                                "{qlen} ComfyUI {} waiting in queue — click to open Timeline & Queue ({})",
-                                                if qlen == 1 { "render" } else { "renders" },
-                                                if cfg!(target_os = "macos") {
-                                                    "⌘⇧B"
-                                                } else {
-                                                    "Ctrl+Shift+B"
-                                                }
-                                            ))
-                                            .build(window, cx)
+                                            build_tooltip(
+                                                format!(
+                                                    "{qlen} ComfyUI {} queued\nClick to open Timeline & Queue ({})",
+                                                    if qlen == 1 { "render" } else { "renders" },
+                                                    if cfg!(target_os = "macos") {
+                                                        "⌘⇧B"
+                                                    } else {
+                                                        "Ctrl+Shift+B"
+                                                    }
+                                                ),
+                                                window,
+                                                cx,
+                                            )
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -2902,14 +3489,25 @@ impl JinraiApp {
                                     .aria_label(sc_hint(&self.status_text))
                                     .child(sc_hint(&self.status_text)),
                             )
-                            .when(self.prompt.grammar_enabled, |row| {
-                                let cnt = self.prompt.grammar_issues.len();
-                                let mode_lbl = self.prompt.grammar_mode.label();
-                                let pill_txt = if cnt == 0 {
-                                    mode_lbl.to_string()
-                                } else {
-                                    format!("{mode_lbl} · {cnt}")
-                                };
+                            .when(
+                                self.prompt.grammar_enabled
+                                    || self
+                                        .prompt
+                                        .grammar_issues
+                                        .iter()
+                                        .any(|i| is_comfy_lint_rule(&i.rule_name)),
+                                |row| {
+                                    let cnt = self.prompt.grammar_issues.len();
+                                    let mode_lbl = if self.prompt.grammar_enabled {
+                                        self.prompt.grammar_mode.label()
+                                    } else {
+                                        "Comfy"
+                                    };
+                                    let pill_txt = if cnt == 0 {
+                                        mode_lbl.to_string()
+                                    } else {
+                                        format!("{mode_lbl} · {cnt}")
+                                    };
                                 let pill_color = if cnt > 0 {
                                     cx.theme().warning
                                 } else {
@@ -2933,11 +3531,16 @@ impl JinraiApp {
                                         .text_base()
                                         .text_color(pill_color)
                                         .hover(|s| s.border_color(cx.theme().primary))
-                                        .tooltip(move |window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Quiet Grammar active — click or F8 to open Triage Walk Bar • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle"),
-                                            )
-                                            .build(window, cx)
+                                        .tooltip({
+                                            let is_prose_g = self.prompt.grammar_enabled;
+                                            move |window, cx| {
+                                                let tip = if is_prose_g {
+                                                    sc_hint("Quiet Grammar active — click or F8 Triage\nRight-click or Alt+Shift+M mode • Alt+Shift+G toggle")
+                                                } else {
+                                                    sc_hint("ComfyUI Image-Prompt Linter\nClick or press F8 for Triage Walk Bar")
+                                                };
+                                                build_tooltip(tip, window, cx)
+                                            }
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -3032,7 +3635,7 @@ impl JinraiApp {
                                             .xsmall()
                                             .icon(Icon::new(IconName::Pin))
                                             .tooltip(
-                                                "Set current Prompt as Active Image Prompt & add to LLM context (without rendering)",
+                                                "Set Prompt as Active Image Prompt\nUpdates LLM context without rendering",
                                             )
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.sync_prompt_editor_to_active_comfy(cx);
@@ -3041,7 +3644,9 @@ impl JinraiApp {
                                 },
                             )
                             .when(
-                                self.workspace.editing_file.is_none() && self.comfy.diffusion_enabled,
+                                self.workspace.editing_file.is_none()
+                                    && self.comfy.diffusion_enabled
+                                    && self.comfy.editing_source_image.is_none(),
                                 |el| {
                                     let alt_comfy = self.prompt.alt_held
                                         && self.doc.active_table_editor.is_none();
@@ -3050,14 +3655,18 @@ impl JinraiApp {
                                         .xsmall()
                                         .icon(Icon::new(IconName::Paintbrush))
                                         .tooltip(sc_hint(if comfy_busy {
-                                            "Queue exact prompt for ComfyUI — runs after current render (Alt+Enter)"
+                                            "Queue prompt for ComfyUI (Alt+Enter)\nRuns after current render"
                                         } else {
-                                            "Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)"
+                                            "Render directly in ComfyUI (Alt+Enter)\nSkips LLM"
                                         }))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.send_direct_comfy_from_prompt(window, cx);
                                         }));
-                                    el.child(if alt_comfy { btn.primary() } else { btn.outline() })
+                                    el.child(if alt_comfy {
+                                        btn.primary()
+                                    } else {
+                                        btn.outline()
+                                    })
                                 },
                             )
                             .when(
@@ -3078,7 +3687,8 @@ impl JinraiApp {
                             .when(
                                 !busy
                                     && self.workspace.editing_file.is_none()
-                                    && self.doc.active_table_editor.is_none(),
+                                    && self.doc.active_table_editor.is_none()
+                                    && self.comfy.editing_source_image.is_none(),
                                 |el| {
                                     let live_prompt = self.prompt.input.read(cx).value().to_string();
                                     let live_intent = classify_prompt_intent(
@@ -3108,12 +3718,12 @@ impl JinraiApp {
                                         .label(lbl)
                                         .tooltip(if alt_comfy {
                                             if comfy_busy {
-                                                "Alt held: press Enter to queue directly for ComfyUI (runs after current render)"
+                                                "Alt held: press Enter to queue for ComfyUI\nRuns after current render"
                                             } else {
-                                                "Alt held: press Enter to send directly to ComfyUI (skips LLM)"
+                                                "Alt held: press Enter to render in ComfyUI\nSkips LLM"
                                             }
                                         } else {
-                                            "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)"
+                                            "Pre-send intent preview — click to override\nAuto → Chat → Edit → Render → Web"
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.prompt.intent_override =
@@ -3149,11 +3759,16 @@ impl JinraiApp {
                                     && self.workspace.editing_file.is_none()
                                     && self.doc.active_table_editor.is_none();
                                 let comfy_busy = self.comfy.busy;
+                                let is_editing_img = self.comfy.editing_source_image.is_some()
+                                    && self.workspace.editing_file.is_none()
+                                    && self.doc.active_table_editor.is_none();
                                 Button::new("send-btn")
                                     .primary()
                                     .large().h(px(28.)).px_2()
-                                    .disabled(busy)
-                                    .icon(Icon::new(if alt_comfy {
+                                    .disabled(busy && !is_editing_img)
+                                    .icon(Icon::new(if is_editing_img {
+                                        IconName::Pencil
+                                    } else if alt_comfy {
                                         IconName::Paintbrush
                                     } else if self.workspace.editing_file.is_some() {
                                         IconName::Save
@@ -3164,8 +3779,14 @@ impl JinraiApp {
                                     } else {
                                         IconName::Send
                                     }))
-                                    .label(if alt_comfy {
-                                        if comfy_busy { "Queue Comfy" } else { "Comfy" }
+                                    .label(if is_editing_img {
+                                        if comfy_busy { "Queue Edit" } else { "Edit Image" }
+                                    } else if alt_comfy {
+                                        if comfy_busy {
+                                            "Queue Comfy"
+                                        } else {
+                                            "Comfy"
+                                        }
                                     } else if self.workspace.editing_file.is_some() {
                                         "Commit"
                                     } else if self.prompt.editing_turn.is_some() {
@@ -3173,21 +3794,27 @@ impl JinraiApp {
                                     } else {
                                         "Send"
                                     })
-                                    .tooltip(sc_hint(if alt_comfy {
+                                    .tooltip(sc_hint(if is_editing_img {
                                         if comfy_busy {
-                                            "Queue exact prompt for ComfyUI — runs after current render (Alt+Enter)"
+                                            "Queue Image Edit in ComfyUI — skips LLM\nCtrl+Enter or Alt+Enter • Esc exits Edit mode"
                                         } else {
-                                            "Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)"
+                                            "Run Image Edit in ComfyUI — skips LLM\nCtrl+Enter or Alt+Enter • Esc exits Edit mode"
+                                        }
+                                    } else if alt_comfy {
+                                        if comfy_busy {
+                                            "Queue prompt for ComfyUI (Alt+Enter)\nRuns after current render"
+                                        } else {
+                                            "Render directly in ComfyUI (Alt+Enter)\nSkips LLM"
                                         }
                                     } else if self.workspace.editing_file.is_some() {
-                                        "Commit file changes to disk & return to chat (Ctrl+Enter)"
+                                        "Commit file changes to disk & return (Ctrl+Enter)"
                                     } else if self.prompt.editing_turn.is_some() {
-                                        "Update entry in place and re-run (Ctrl+Enter)"
+                                        "Update entry in place & re-run (Ctrl+Enter)"
                                     } else {
                                         "Send prompt (Ctrl+Enter)"
                                     }))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if alt_comfy {
+                                        if is_editing_img || alt_comfy {
                                             this.send_direct_comfy_from_prompt(window, cx);
                                         } else {
                                             this.send_prompt(window, cx);
@@ -3652,9 +4279,7 @@ impl JinraiApp {
                     .items_center()
                     .gap_1()
                     .cursor_pointer()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                    })
+                    .tooltip(move |window, cx| build_tooltip(&tip, window, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -3738,10 +4363,11 @@ impl JinraiApp {
                     .items_center()
                     .text_color(primary)
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            "Context Pin Tray — pinned items included in LLM prompt (/pin)",
+                        build_tooltip(
+                            "Context Pin Tray (/pin)\nPinned items are included in LLM prompts",
+                            window,
+                            cx,
                         )
-                        .build(window, cx)
                     })
                     .child(Icon::new(IconName::Pin).xsmall().text_color(primary)),
             )
@@ -3856,7 +4482,8 @@ impl JinraiApp {
 
         let editor_widget = {
             let grammar_for_menu = self.prompt.grammar_issues_shared.clone();
-            let grammar_on = self.prompt.grammar_enabled;
+            let grammar_on =
+                self.prompt.grammar_enabled || !self.prompt.grammar_issues.is_empty();
             let grammar_mode_lbl = self.prompt.grammar_mode.label();
             let has_ws_for_menu = self.workspace.dir.is_some();
             let mut ed = Editor::new(&self.prompt.input)
@@ -4417,10 +5044,11 @@ impl JinraiApp {
                                         .rounded_full()
                                         .bg(theme.warning)
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                sc_hint("Unsaved changes — press Ctrl+S or :w to save"),
+                                            build_tooltip(
+                                                sc_hint("Unsaved changes — Ctrl+S or :w to save"),
+                                                window,
+                                                cx,
                                             )
-                                            .build(window, cx)
                                         }),
                                 )
                             })
@@ -4457,7 +5085,7 @@ impl JinraiApp {
                                     .primary()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Minimize2))
-                                    .tooltip(sc_hint("Return from Zen Mode (Ctrl+Shift+Z / F11)"))
+                                    .tooltip(sc_hint("Return from Zen Mode (Ctrl+Alt+Z / F11)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_zen_mode(window, cx);
                                     })),
@@ -4691,7 +5319,7 @@ impl JinraiApp {
                         .h(px(26.))
                         .px_2()
                         .label(label)
-                        .tooltip(sc_hint(tip))
+                        .tooltip(compact_tooltip(sc_hint(tip)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_zen_reference_tab(Some(idx), cx);
                         }));
@@ -6001,23 +6629,27 @@ impl JinraiApp {
                     GrammarSeverity::Grammar => theme.warning,
                     GrammarSeverity::Style => theme.primary,
                 };
-                let badge = match issue.rule_name.as_str() {
-                    RULE_PROJECT_TYPO => "Project Typo".to_string(),
-                    RULE_STYLE_GUIDE => "Style Guide".to_string(),
-                    RULE_ACRONYM_FIRST_USE => "Acronym".to_string(),
-                    RULE_CLARITY_BLOAT => "Clarity".to_string(),
-                    RULE_MARKDOWN_STRUCTURE => "Structure".to_string(),
-                    RULE_WORD_ECHO => "Echo (Lexicon)".to_string(),
-                    RULE_STYLE_CONSISTENCY => "Consistency".to_string(),
-                    RULE_CONFUSABLE_WORD => "Confusable Word".to_string(),
-                    _ => match issue.severity {
-                        GrammarSeverity::Grammar => {
-                            format!("Grammar ({})", self.prompt.grammar_mode.label())
-                        }
-                        GrammarSeverity::Style => {
-                            format!("Style ({})", self.prompt.grammar_mode.label())
-                        }
-                    },
+                let badge = if is_comfy_lint_rule(&issue.rule_name) {
+                    issue.kind_label.clone()
+                } else {
+                    match issue.rule_name.as_str() {
+                        RULE_PROJECT_TYPO => "Project Typo".to_string(),
+                        RULE_STYLE_GUIDE => "Style Guide".to_string(),
+                        RULE_ACRONYM_FIRST_USE => "Acronym".to_string(),
+                        RULE_CLARITY_BLOAT => "Clarity".to_string(),
+                        RULE_MARKDOWN_STRUCTURE => "Structure".to_string(),
+                        RULE_WORD_ECHO => "Echo (Lexicon)".to_string(),
+                        RULE_STYLE_CONSISTENCY => "Consistency".to_string(),
+                        RULE_CONFUSABLE_WORD => "Confusable Word".to_string(),
+                        _ => match issue.severity {
+                            GrammarSeverity::Grammar => {
+                                format!("Grammar ({})", self.prompt.grammar_mode.label())
+                            }
+                            GrammarSeverity::Style => {
+                                format!("Style ({})", self.prompt.grammar_mode.label())
+                            }
+                        },
+                    }
                 };
                 let mut row = div().flex().flex_wrap().items_center().gap_1p5();
                 for (si, sg) in issue.suggestions.iter().take(3).enumerate() {
@@ -6338,10 +6970,11 @@ impl JinraiApp {
                                 .text_color(theme.warning)
                                 .hover(|s| s.border_color(primary))
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        sc_hint("Spelling & grammar notes — click or F8 next • right-click or Shift+F8 prev • Ctrl+Space fix (Vim: ]s / [s / z= / zg)"),
+                                    build_tooltip(
+                                        sc_hint("Spelling & grammar notes\nF8 next • Shift+F8 prev • Ctrl+Space fix\nVim: ]s / [s / z= / zg"),
+                                        window,
+                                        cx,
                                     )
-                                    .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -6376,10 +7009,11 @@ impl JinraiApp {
                                 .text_color(muted_fg)
                                 .hover(|s| s.border_color(primary))
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        sc_hint("Grammar mode — click or Alt+Shift+M to cycle (Light • Standard • Strict)"),
+                                    build_tooltip(
+                                        sc_hint("Grammar mode — click or Alt+Shift+M\nLight • Standard • Strict"),
+                                        window,
+                                        cx,
                                     )
-                                    .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -6422,7 +7056,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::Terminal))
-                            .tooltip(sc_hint("Toggle Prompt Vim mode (Alt+Shift+V • ]s/[s issues • z= fix • zg learn • K Lexicon)"))
+                            .tooltip(sc_hint("Prompt Vim mode (Alt+Shift+V)\n]s/[s issues • z= fix • zg learn • K Lexicon"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_vim_mode(window, cx);
                             }));
@@ -6437,7 +7071,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::SpellCheck))
-                            .tooltip(sc_hint("Toggle live Hunspell spellcheck (Alt+Shift+S • F8 jump • Ctrl+Space fix)"))
+                            .tooltip(sc_hint("Live Hunspell spellcheck (Alt+Shift+S)\nF8 jump • Ctrl+Space fix"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_spellcheck(cx);
                             }));
@@ -6450,13 +7084,13 @@ impl JinraiApp {
                     .child({
                         let g_tip = sc_hint(&if self.prompt.grammar_enabled {
                             format!(
-                                "Grammar ON ({} • {}) — Alt+Shift+G toggle • Alt+Shift+M cycle mode",
+                                "Grammar ON ({} • {})\nAlt+Shift+G toggle • Alt+Shift+M cycle mode",
                                 self.prompt.grammar_mode.label(),
                                 self.prompt.grammar_dialect.label()
                             )
                         } else {
                             format!(
-                                "Toggle quiet local Grammar check (OFF • mode: {} • Alt+Shift+G • Alt+Shift+M)",
+                                "Quiet local Grammar check (OFF • {})\nAlt+Shift+G toggle • Alt+Shift+M cycle mode",
                                 self.prompt.grammar_mode.label()
                             )
                         });
@@ -6476,9 +7110,9 @@ impl JinraiApp {
                     })
                     .child({
                         let ac_tip = if self.prompt.autocorrect_enabled {
-                            "Safe Auto-Correct ON — fixes unambiguous typos & double-caps on Space (Backspace immediately undoes)"
+                            "Safe Auto-Correct ON\nFixes typos on Space • Backspace undoes"
                         } else {
-                            "Toggle Safe Auto-Correct (OFF • fixes unambiguous typos & double-caps on Space • Backspace undoes)"
+                            "Safe Auto-Correct (OFF)\nFixes typos on Space • Backspace undoes"
                         };
                         let btn = Button::new("zen-autocorrect-btn")
                             .outline()

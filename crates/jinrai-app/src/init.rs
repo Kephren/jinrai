@@ -125,6 +125,10 @@ impl JinraiApp {
             PickerKind::WorkspaceDoc,
             PickerKind::ZenReferenceDoc,
             PickerKind::ComfyWorkflow,
+            PickerKind::ComfyEditWorkflow,
+            PickerKind::ComfyUpscaleWorkflow,
+            PickerKind::ComfyEditRes,
+            PickerKind::ComfyUpscaleScale,
             PickerKind::ComfyAspect,
             PickerKind::ComfySampler,
             PickerKind::ComfyScheduler,
@@ -1286,6 +1290,8 @@ impl JinraiApp {
         let lexicon_width = config.ui.lexicon_width.clamp(480.0, 1120.0);
         let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
 
+        let comfy_default_edit_wf = config.comfyui.default_edit_workflow.clone();
+        let comfy_default_upscale_wf = config.comfyui.default_upscale_workflow.clone();
         let local_models_dir = default_local_models_dir()
             .unwrap_or_else(|_| std::env::temp_dir().join("jinrai-models"));
         let mut app = Self {
@@ -1449,6 +1455,7 @@ impl JinraiApp {
                 last_cleared_prompt: String::new(),
                 intent_override: IntentOverride::Auto,
                 alt_held: false,
+                vision_images: Vec::new(),
             },
             lexicon: LexiconState {
                 db_path: default_lexicon_db_path()
@@ -1583,6 +1590,7 @@ impl JinraiApp {
                 providers_scroll: ScrollHandle::new(),
                 unavailable_models: std::collections::HashSet::new(),
                 thinking_caps_cache: HashMap::new(),
+                vision_caps_cache: HashMap::new(),
             },
             comfy: ComfyState {
                 diffusion_enabled: active.comfy_enabled,
@@ -1599,8 +1607,21 @@ impl JinraiApp {
                 auth_revealed: false,
                 modal_open: false,
                 workflows_dir: comfy_workflows_dir,
-                workflows: comfy_workflows,
+                workflows: comfy_workflows.clone(),
                 active_workflow: comfy_active_workflow,
+                active_edit_workflow: resolve_comfy_workflow_for_role(
+                    &comfy_workflows,
+                    WorkflowRole::Edit,
+                    comfy_default_edit_wf.as_deref(),
+                )
+                .map(|w| w.stem),
+                active_upscale_workflow: resolve_comfy_workflow_for_role(
+                    &comfy_workflows,
+                    WorkflowRole::Upscale,
+                    comfy_default_upscale_wf.as_deref(),
+                )
+                .map(|w| w.stem),
+                editing_source_image: None,
                 server_info: ComfyServerInfo::default(),
                 conn_status: SharedString::default(),
                 progress: None,
@@ -1623,6 +1644,11 @@ impl JinraiApp {
                     active.active_comfy_prompt_source.as_deref(),
                 ),
                 active_negative: active.active_comfy_negative.clone(),
+                active_image: active
+                    .active_comfy_image
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_file()),
                 negative_popover_open: None,
                 negative_input: comfy_negative_input,
             },
@@ -1843,6 +1869,7 @@ impl JinraiApp {
                 skills_scroll: ScrollHandle::new(),
                 help_modal: None,
                 help_guide_journey: GuideJourney::All,
+                help_commands_category: None,
                 help_search_input,
                 help_scroll: ScrollHandle::new(),
                 recording_shortcut: None,

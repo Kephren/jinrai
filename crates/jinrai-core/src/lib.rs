@@ -1,5 +1,6 @@
 pub mod changelog;
 pub mod comfy;
+pub mod comfy_lint;
 pub mod command_schema;
 pub mod config;
 pub mod creative;
@@ -37,25 +38,36 @@ pub use changelog::{
     filter_changelog, parse_changelog,
 };
 pub use comfy::{
-    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ComfyClient,
-    ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary,
-    DEFAULT_COMFY_MAX_MP, DEFAULT_COMFY_THUMB_PX, DEFAULT_COMFY_URL, MAX_AUTO_RENDER_IMAGES,
+    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS,
+    COMFY_EDIT_RES_PRESETS, ComfyClient, ComfyDrawContext, ComfyMultilineError, ComfyPatchOptions,
+    ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary, DEFAULT_COMFY_MAX_MP,
+    DEFAULT_COMFY_THUMB_PX, DEFAULT_COMFY_URL, MAX_AUTO_RENDER_IMAGES, ParsedComfyMultilineCommand,
     ParsedPromptCard, PatchedWorkflowMeta, RenderOverrides, RenderedImage, SAMPLE_COMFY_WORKFLOWS,
-    WorkflowDefaults, WorkflowInfo, build_draw_system_prompt,
+    WorkflowDefaults, WorkflowInfo, WorkflowRole, build_draw_system_prompt,
     build_draw_system_prompt_with_context, build_prompt_draft_system_prompt,
     compute_dims_from_mp_and_ar, default_comfy_workflows_dir, detect_natural_render_intent,
-    expand_tilde_path, extract_latest_prompt_card, extract_prompt_cards,
-    extract_structured_prompt_cards, format_comfy_error_payload, format_rendered_images_markdown,
-    inspect_comfy_workflow, install_sample_comfy_workflows, is_pure_rerender_active_prompt,
-    list_comfy_workflows, normalize_draw_prompt_reply, parse_image_prompt_update,
-    parse_render_overrides, patch_workflow_json, resolve_aspect_ratio_choice,
-    resolve_comfy_workflow, sanitize_active_comfy_prompt, sanitize_draw_render_cards,
-    sanitize_draw_render_prompt, strip_markdown_to_plain_text,
+    expand_tilde_path, extract_direct_render_fallback_prompt, extract_latest_prompt_card,
+    extract_prompt_cards, extract_structured_prompt_cards, format_comfy_error_payload,
+    format_edit_res_label, format_rendered_images_markdown, inspect_comfy_workflow,
+    install_sample_comfy_workflows, is_pure_rerender_active_prompt, list_comfy_workflows,
+    normalize_draw_prompt_reply, parse_comfy_multiline_command, parse_edit_res_token,
+    parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
+    resolve_aspect_ratio_choice, resolve_comfy_workflow, resolve_comfy_workflow_for_role,
+    sanitize_active_comfy_prompt, sanitize_draw_render_cards, sanitize_draw_render_prompt,
+    strip_markdown_to_plain_text, workflows_for_role,
+};
+pub use comfy_lint::{
+    ComfyPromptProfile, RULE_COMFY_BUZZWORD_SPAM, RULE_COMFY_CONTRADICTION,
+    RULE_COMFY_FILLER_WASTE, RULE_COMFY_MOSS_LENGTH, RULE_COMFY_MOSS_WEAK_ADJECTIVE,
+    RULE_COMFY_NEGATIVE_LEAKAGE, RULE_COMFY_QWEN_UNQUOTED_TEXT, RULE_COMFY_STRUCTURE_BLEED,
+    RULE_COMFY_TOKEN_TYPO, RULE_COMFY_WEIGHT_SYNTAX, extract_comfy_lint_segments,
+    is_comfy_lint_rule, lint_comfy_prompt_card, lint_comfy_prompt_draft,
 };
 pub use command_schema::{
-    ActiveSignatureHelp, COMMAND_SCHEMAS, CommandRuntimeContext, CommandSchema, ParamKind,
-    ParamSpec, ValidatedLlmAction, command_schema_signature, extract_validated_llm_actions,
-    find_command_schema, inspect_command_at_cursor, validate_single_llm_action,
+    ActiveSignatureHelp, COMMAND_SCHEMAS, CommandExample, CommandRuntimeContext, CommandSchema,
+    ParamKind, ParamSpec, ValidatedLlmAction, command_examples, command_schema_signature,
+    extract_validated_llm_actions, find_command_schema, inspect_command_at_cursor,
+    validate_single_llm_action,
 };
 pub use config::{
     ComfyUiConfig, ComfyWorkflowProfile, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette,
@@ -115,8 +127,8 @@ pub use gallery::{
     DECK_TRASH_DIR_NAME, DeckItem, DeckMetaDiffEntry, DeckScope, MatrixAxis, MatrixRunSpec,
     PngComfyMeta, count_deck_trash, count_deck_trash_for_session, diff_deck_items,
     empty_deck_trash, empty_deck_trash_for_session, extract_png_comfy_meta,
-    rename_session_image_folder,
-    parse_deck_matrix_args, restore_trashed_deck_image, scan_deck_items, trash_deck_image,
+    import_images_into_session_gallery, is_supported_image_ext, parse_deck_matrix_args,
+    rename_session_image_folder, restore_trashed_deck_image, scan_deck_items, trash_deck_image,
 };
 pub use grammar::{
     GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode, GrammarSeverity, GrammarSuggestion,
@@ -152,8 +164,9 @@ pub use manuscript::{
     upsert_chapter_summary,
 };
 pub use ollama::{
-    ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,
-    build_compaction_messages, is_ollama_cloud_model, parse_ollama_show_thinking,
+    ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, OllamaWireMessage, RunningModelPs,
+    StreamDelta, build_compaction_messages, build_ollama_wire_messages, is_ollama_cloud_model,
+    parse_ollama_show_thinking, parse_ollama_show_vision,
 };
 pub use online::{
     OnlineClient, WEB_FETCH_MAX_CHARS, WebSearchResult, WikimediaPhoto, build_search_query,
@@ -169,15 +182,19 @@ pub use output_normalizer::{
 };
 pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SLASH_COMMAND_ALIASES, SlashCommandSpec,
-    SuggestionSource, compute_ghost_suggestion, extract_session_turn_images, extract_session_vocab,
-    filter_slash_commands, is_known_slash_command, list_comfy_session_images, parse_slash_command,
+    SuggestionSource, VisionActionKind, build_vision_action_prompts, compute_ghost_suggestion,
+    extract_session_turn_images, extract_session_vocab, filter_slash_commands,
+    is_known_slash_command, list_comfy_session_images, parse_slash_command,
     sanitize_session_folder, search_prompt_history, suggest_completions, token_at_cursor,
 };
 pub use provider_adapters::{
-    AnthropicAdapter, GeminiAdapter, GeminiThinkingMode, OpenAiAdapter, ProviderCapabilities,
-    anthropic_supports_thinking, coalesce_strict_alternating_turns, gemini_thinking_mode,
-    is_known_thinking_model, is_openai_reasoning_model, ollama_default_supports_thinking,
-    provider_capabilities, provider_capabilities_with_probe,
+    AnthropicAdapter, EncodedVisionImage, GeminiAdapter, GeminiThinkingMode, OpenAiAdapter,
+    ProviderCapabilities, VISION_HISTORY_IMAGE_TURNS, VISION_MAX_ATTACHMENTS_PER_TURN,
+    VISION_MAX_EDGE_PX, anthropic_supports_thinking, coalesce_strict_alternating_turns,
+    encode_vision_image, gemini_thinking_mode, is_known_thinking_model, is_known_vision_model,
+    is_openai_reasoning_model, ollama_default_supports_thinking, provider_capabilities,
+    provider_capabilities_with_probe, provider_capabilities_with_probes,
+    prune_history_message_images,
 };
 pub use providers::{
     BrowserAuthKind, BrowserAuthOutcome, BrowserAuthStart, ComfyAuthMode, ComfyProviderConfig,
@@ -192,7 +209,8 @@ pub use providers::{
     generate_pkce_pair, is_chat_capable_gemini_model, is_chat_capable_openai_model,
     is_local_or_lan_url, is_standard_cloud_preset, is_unusable_model_error, list_provider_models,
     openai_model_sort_key, parse_llama_server_props_thinking, pkce_challenge_s256,
-    probe_provider_model_thinking, probe_provider_model_usability,
+    probe_provider_model_capabilities, probe_provider_model_thinking,
+    probe_provider_model_usability,
     probe_provider_models_batch, provider_billing_url, provider_browser_auth_kind,
     provider_console_key_url, provider_setup_guide, refresh_google_oauth_token,
     replace_url_host_preserving_port_path, resolve_secret_value, run_browser_oauth_pkce,

@@ -415,6 +415,25 @@ impl JinraiApp {
                             KbdFocusTarget::ComfyNegPromptBtn,
                         ]);
                     }
+                    ModelBarMode::ComfyEdit => {
+                        v.extend([
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyBar),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyEditWorkflow),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyEditRes),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfySampler),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyScheduler),
+                            KbdFocusTarget::ComfyNegPromptBtn,
+                        ]);
+                    }
+                    ModelBarMode::ComfyUpscale => {
+                        v.extend([
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyBar),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyUpscaleWorkflow),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyUpscaleScale),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfySampler),
+                            KbdFocusTarget::BarPicker(PickerKind::ComfyScheduler),
+                        ]);
+                    }
                 }
                 v
             }

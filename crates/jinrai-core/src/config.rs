@@ -198,6 +198,12 @@ pub struct ComfyWorkflowProfile {
     pub sampler_name: Option<String>,
     pub scheduler: Option<String>,
     pub negative_prompt: Option<String>,
+    /// Target edit resolution (e.g. `1024` for `TextEncodeQwenImage21` Edit workflows).
+    pub edit_resolution: Option<u32>,
+    /// Denoise strength for traditional img2img workflows (`0.05..=1.0`).
+    pub denoise: Option<f32>,
+    /// Scale multiplier for Upscale workflows (e.g. `2.0`, `4.0`).
+    pub scale_factor: Option<f32>,
 }
 
 impl ComfyWorkflowProfile {
@@ -210,6 +216,9 @@ impl ComfyWorkflowProfile {
             && self.sampler_name.is_none()
             && self.scheduler.is_none()
             && self.negative_prompt.is_none()
+            && self.edit_resolution.is_none()
+            && self.denoise.is_none()
+            && self.scale_factor.is_none()
     }
 }
 
@@ -232,7 +241,14 @@ pub struct ComfyUiConfig {
     pub sampler_name: Option<String>,
     pub scheduler: Option<String>,
     pub negative_prompt: Option<String>,
-    /// Per-workflow saved render overrides keyed by workflow stem (e.g. `"flux-dev"`).
+    /// Persisted default Image Edit workflow stem (e.g. `"qwen-edit-quality"`).
+    pub default_edit_workflow: Option<String>,
+    /// Persisted default Image Upscale workflow stem (e.g. `"seedvr2-upscale"`).
+    pub default_upscale_workflow: Option<String>,
+    pub edit_resolution: Option<u32>,
+    pub denoise: Option<f32>,
+    pub scale_factor: Option<f32>,
+    /// Per-workflow saved render overrides keyed by workflow stem (e.g. `"qwen-edit-quality"`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub workflow_profiles: std::collections::BTreeMap<String, ComfyWorkflowProfile>,
 }
@@ -267,12 +283,38 @@ impl Default for ComfyUiConfig {
             sampler_name: None,
             scheduler: None,
             negative_prompt: None,
+            default_edit_workflow: None,
+            default_upscale_workflow: None,
+            edit_resolution: None,
+            denoise: None,
+            scale_factor: None,
             workflow_profiles: std::collections::BTreeMap::new(),
         }
     }
 }
 
 impl ComfyUiConfig {
+    /// Returns the saved per-workflow profile for `workflow_stem` (or default `✦` values).
+    pub fn profile_for(&self, workflow_stem: &str) -> ComfyWorkflowProfile {
+        self.workflow_profiles
+            .get(workflow_stem.trim())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Saves or removes an explicit per-workflow profile for `workflow_stem`.
+    pub fn set_profile_for(&mut self, workflow_stem: &str, prof: ComfyWorkflowProfile) {
+        let key = workflow_stem.trim();
+        if key.is_empty() {
+            return;
+        }
+        if prof.is_empty() {
+            self.workflow_profiles.remove(key);
+        } else {
+            self.workflow_profiles.insert(key.to_string(), prof);
+        }
+    }
+
     /// Captures the currently active ComfyUI render overrides into `workflow_profiles[stem]`.
     /// Removes the map entry when every override is back to workflow default (`None` / batch 1).
     pub fn save_workflow_profile(&mut self, workflow_stem: &str) {
@@ -289,6 +331,9 @@ impl ComfyUiConfig {
             sampler_name: self.sampler_name.clone(),
             scheduler: self.scheduler.clone(),
             negative_prompt: self.negative_prompt.clone(),
+            edit_resolution: self.edit_resolution,
+            denoise: self.denoise,
+            scale_factor: self.scale_factor,
         };
         if prof.is_empty() {
             self.workflow_profiles.remove(key);
@@ -313,6 +358,9 @@ impl ComfyUiConfig {
         self.sampler_name = prof.sampler_name;
         self.scheduler = prof.scheduler;
         self.negative_prompt = prof.negative_prompt;
+        self.edit_resolution = prof.edit_resolution;
+        self.denoise = prof.denoise;
+        self.scale_factor = prof.scale_factor;
     }
 
     /// Resets all active render overrides back to workflow defaults (`✦`) and removes the saved profile.
@@ -325,6 +373,9 @@ impl ComfyUiConfig {
         self.sampler_name = None;
         self.scheduler = None;
         self.negative_prompt = None;
+        self.edit_resolution = None;
+        self.denoise = None;
+        self.scale_factor = None;
         if let Some(stem) = workflow_stem.map(str::trim).filter(|s| !s.is_empty()) {
             self.workflow_profiles.remove(stem);
         }

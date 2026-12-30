@@ -22,20 +22,56 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/comfy",
         category: "Comfy",
-        description: "Send exact literal text directly to ComfyUI (skips LLM)",
+        description: "Send exact prompt directly to ComfyUI — Line 1: [settings], Line 2+: prompt",
         needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/edit-image",
+        category: "Comfy",
+        description: "Edit Active Image in ComfyUI — Line 1: [workflow] [mp] [batch], Line 2+: edit",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/upscale-image",
+        category: "Comfy",
+        description: "Upscale Active Image in ComfyUI (optional: workflow, 1.5x..4x)",
+        needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/draw",
         category: "Comfy",
-        description: "Ask AI to craft & render an image once in ComfyUI",
+        description: "Ask AI to craft & render an image — Line 1: [settings], Line 2+: description",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/draft",
         category: "Comfy",
-        description: "Draft/refine an image snippet only (ComfyUI locked off)",
+        description: "Draft/refine an image prompt only — Line 1: [settings], Line 2+: description",
         needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/describe",
+        category: "Vision",
+        description: "Describe attached Vision image(s) (or Active Image) in detail (/describe [focus])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/critique",
+        category: "Vision",
+        description: "Critique attached Vision image(s) (or Active Image) for flaws & fixes (/critique [focus])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/reverse-prompt",
+        category: "Vision",
+        description: "Reverse-engineer a ready-to-render prompt from attached Vision image(s) (/reverse-prompt [qwen|moss|flux|sdxl|general])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/compare",
+        category: "Vision",
+        description: "Compare Deck A/B images (or 2+ attached Vision images) side-by-side (/compare [focus])",
+        needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/web",
@@ -214,7 +250,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/zen",
         category: "App",
-        description: "Toggle distraction-free Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)",
+        description: "Toggle distraction-free Focus / Zen Writing Mode (Ctrl+Alt+Z / F11)",
         needs_arg: false,
     },
     SlashCommandSpec {
@@ -298,6 +334,18 @@ pub const SLASH_COMMAND_ALIASES: &[SlashCommandSpec] = &[
         cmd: "/manuscript",
         category: "Writing",
         description: "Show manuscript stats & chapter overview",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/commands",
+        category: "App",
+        description: "Open Slash Commands Help popover with clickable examples (/commands [filter])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/help",
+        category: "App",
+        description: "Alias for /commands — open Slash Commands Help popover with examples",
         needs_arg: false,
     },
 ];
@@ -1378,15 +1426,194 @@ pub fn compute_ghost_suggestion(ctx: &PredictiveContext<'_>) -> Option<Completio
         .find(|item| !item.ghost_suffix.is_empty())
 }
 
+/// Built-in multimodal Vision quick actions / slash commands (`/describe`, `/critique`, `/reverse-prompt`, `/compare`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisionActionKind {
+    Describe,
+    Critique,
+    ReversePrompt,
+    Compare,
+}
+
+impl VisionActionKind {
+    pub fn slash_cmd(self) -> &'static str {
+        match self {
+            Self::Describe => "/describe",
+            Self::Critique => "/critique",
+            Self::ReversePrompt => "/reverse-prompt",
+            Self::Compare => "/compare",
+        }
+    }
+}
+
+/// Builds `(system_prompt, user_prompt)` for `/describe`, `/critique`, and `/reverse-prompt`.
+/// When `kind == VisionActionKind::ReversePrompt`, parses an optional leading target generator
+/// (`qwen`, `moss`, `flux`, `sdxl`, `general`) or infers it from `active_workflow_stem`, and
+/// instructs the model to emit a clean fenced ```` ```prompt ```` block so Jinr.ai auto-syncs it
+/// straight into the Living Active Image Prompt.
+pub fn build_vision_action_prompts(
+    kind: VisionActionKind,
+    arg: &str,
+    active_workflow_stem: Option<&str>,
+) -> (String, String) {
+    let trimmed = arg.trim();
+    match kind {
+        VisionActionKind::Describe => {
+            let user_prompt = if trimmed.is_empty() {
+                "/describe".to_string()
+            } else {
+                format!("/describe {trimmed}")
+            };
+            let focus_clause = if trimmed.is_empty() {
+                "Cover: (1) main subject & action, (2) setting & composition/framing, (3) lighting, mood & color palette, (4) notable textures/details, and (5) exact verbatim transcription of any clearly legible text or signage."
+                    .to_string()
+            } else {
+                format!(
+                    "Focus specifically on the user's requested angle: \"{trimmed}\". Still stay strictly grounded in what is visibly present in the image(s)."
+                )
+            };
+            let sys = format!(
+                "You are a sharp, accurate visual analyst. Describe ONLY what is genuinely visible in the attached image(s)—never invent unseen objects or guess illegible text (mark unclear text as [illegible]). {focus_clause} Keep formatting clean and scannable."
+            );
+            (sys, user_prompt)
+        }
+        VisionActionKind::Critique => {
+            let user_prompt = if trimmed.is_empty() {
+                "/critique".to_string()
+            } else {
+                format!("/critique {trimmed}")
+            };
+            let focus_clause = if trimmed.is_empty() {
+                "Inspect composition & framing, lighting & contrast, anatomy/hands/faces (if present), perspective & spatial coherence, materials/textures, and any AI artifacts or typography errors."
+                    .to_string()
+            } else {
+                format!(
+                    "Prioritize the user's critique focus: \"{trimmed}\", while still flagging any obvious glaring visual flaws."
+                )
+            };
+            let sys = format!(
+                "You are a candid, practical art director and visual QC reviewer. Evaluate the attached image(s) honestly without fluff. {focus_clause}\n\nStructure your reply cleanly:\n1. **What Works** (2–3 concrete strengths)\n2. **Issues & Flaws** (specific, localized observations—where in the frame each issue appears)\n3. **Actionable Fixes** (concise edit instructions ready for ComfyUI Image Edit `/edit-image` or prompt refinement)."
+            );
+            (sys, user_prompt)
+        }
+        VisionActionKind::ReversePrompt => {
+            let mut parts = trimmed.splitn(2, char::is_whitespace);
+            let first = parts.next().unwrap_or("").trim();
+            let rest = parts.next().unwrap_or("").trim();
+            let known_targets = ["qwen", "moss", "flux", "sdxl", "general"];
+            let (explicit_target, notes) =
+                if known_targets.iter().any(|t| t.eq_ignore_ascii_case(first)) {
+                    (Some(first.to_ascii_lowercase()), rest)
+                } else {
+                    (None, trimmed)
+                };
+            let inferred_target = explicit_target.unwrap_or_else(|| {
+                let wf = active_workflow_stem.unwrap_or("").to_ascii_lowercase();
+                if wf.contains("qwen") {
+                    "qwen".to_string()
+                } else if wf.contains("moss") {
+                    "moss".to_string()
+                } else if wf.contains("flux") {
+                    "flux".to_string()
+                } else if wf.contains("sdxl") {
+                    "sdxl".to_string()
+                } else {
+                    "general".to_string()
+                }
+            });
+            let style_guidance = match inferred_target.as_str() {
+                "qwen" => "Target style: **Qwen-Image**. Write rich, layout-aware natural-language prose describing exact spatial composition (foreground/midground/background), lighting direction, lens/medium, textures, color palette, and exact quoted typography (if any text appears) with font style and placement. Avoid comma-salad tag spam and avoid buzzwords like '8k, masterpiece, best quality'.",
+                "moss" => "Target style: **MOSS-Image**. Write a lean, cohesive natural-language caption (one tight descriptive paragraph) capturing subject, pose/action, environment, lighting, lens/medium, and color mood cleanly. Avoid keyword lists, weighting syntax, or filler buzzwords.",
+                "flux" => "Target style: **FLUX**. Write vivid, natural photographic or illustrative prose specifying subject, camera angle, focal length/depth of field, lighting quality, atmosphere, and material detail. Avoid quality-tag lists.",
+                "sdxl" => "Target style: **SDXL**. Write a crisp, concrete visual prompt combining clear subject/scene description with medium, lighting, lens/framing, and palette cues without redundant fluff.",
+                _ => "Target style: **General modern diffusion model**. Write clear, concrete natural-language visual prose covering subject, composition, environment, lighting, camera/medium, textures, and color palette—no quality-tag buzzword spam.",
+            };
+            let notes_clause = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("\nApply the user's requested adaptation/emphasis: \"{notes}\".")
+            };
+            let user_prompt = if trimmed.is_empty() {
+                "/reverse-prompt".to_string()
+            } else {
+                format!("/reverse-prompt {trimmed}")
+            };
+            let sys = format!(
+                "You are an expert image-to-prompt engineer. Analyze the attached image(s) carefully and reverse-engineer a single ready-to-render text-to-image prompt that faithfully recreates the visual look, framing, lighting, materials, and mood.{notes_clause}\n\n{style_guidance}\n\nOutput format:\n1. Start with ONE fenced prompt block using exactly ```` ```prompt ```` containing ONLY the clean, directly renderable prompt text (no labels, no markdown headers, no negative prompt inside the block).\n2. Below the fence, add 2–4 brief bullet points noting key camera/lighting/palette choices so the user can tweak them easily."
+            );
+            (sys, user_prompt)
+        }
+        VisionActionKind::Compare => {
+            let user_prompt = if trimmed.is_empty() {
+                "/compare".to_string()
+            } else {
+                format!("/compare {trimmed}")
+            };
+            let focus_clause = if trimmed.is_empty() {
+                "Compare composition & framing, lighting & color grading, subject fidelity & anatomy/details, sharpness/artifacts, and overall aesthetic impact."
+                    .to_string()
+            } else {
+                format!(
+                    "Focus the comparison primarily on the user's criteria: \"{trimmed}\", while still noting any major visual differences."
+                )
+            };
+            let sys = format!(
+                "You are an eagle-eyed visual director comparing multiple attached images in order (Image 1 = A, Image 2 = B, etc.). Stay strictly grounded in what is actually visible in each image. {focus_clause}\n\nStructure your comparison cleanly:\n1. **Key Visual Differences** (concrete side-by-side differences between Image A/1 and Image B/2)\n2. **Strengths & Weaknesses** (what each image does better or worse)\n3. **Verdict & Next Step** (which image is stronger overall and what specific elements to keep or borrow for the next render/edit)."
+            );
+            (sys, user_prompt)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn vision_action_prompts_tailor_target_and_emit_prompt_card_contract() {
+        let (sys_d, usr_d) = build_vision_action_prompts(VisionActionKind::Describe, "", None);
+        assert_eq!(usr_d, "/describe");
+        assert!(sys_d.contains("verbatim transcription"));
+
+        let (sys_c, usr_c) =
+            build_vision_action_prompts(VisionActionKind::Critique, "hands and lighting", None);
+        assert_eq!(usr_c, "/critique hands and lighting");
+        assert!(sys_c.contains("hands and lighting"));
+        assert!(sys_c.contains("/edit-image"));
+
+        let (sys_r1, usr_r1) =
+            build_vision_action_prompts(VisionActionKind::ReversePrompt, "qwen moody fog", None);
+        assert_eq!(usr_r1, "/reverse-prompt qwen moody fog");
+        assert!(sys_r1.contains("Qwen-Image"));
+        assert!(sys_r1.contains("moody fog"));
+        assert!(sys_r1.contains("```prompt"));
+
+        let (sys_r2, usr_r2) = build_vision_action_prompts(
+            VisionActionKind::ReversePrompt,
+            "",
+            Some("moss-t2i-turbo"),
+        );
+        assert_eq!(usr_r2, "/reverse-prompt");
+        assert!(sys_r2.contains("MOSS-Image"));
+
+        let (sys_cmp, usr_cmp) =
+            build_vision_action_prompts(VisionActionKind::Compare, "lighting and sharpness", None);
+        assert_eq!(usr_cmp, "/compare lighting and sharpness");
+        assert!(sys_cmp.contains("Image 1 = A, Image 2 = B"));
+        assert!(sys_cmp.contains("lighting and sharpness"));
+    }
+
+    #[test]
     fn slash_command_filter_and_parse() {
         let all = filter_slash_commands("/");
         assert_eq!(all.len(), SLASH_COMMANDS.len());
-        assert_eq!(SLASH_COMMANDS.len(), 35);
+        assert_eq!(SLASH_COMMANDS.len(), 41);
+        assert!(all.iter().any(|s| s.cmd == "/edit-image"));
+        assert!(all.iter().any(|s| s.cmd == "/upscale-image"));
+        assert!(all.iter().any(|s| s.cmd == "/describe"));
+        assert!(all.iter().any(|s| s.cmd == "/critique"));
+        assert!(all.iter().any(|s| s.cmd == "/reverse-prompt"));
+        assert!(all.iter().any(|s| s.cmd == "/compare"));
         assert!(all.iter().any(|s| s.cmd == "/preflight"));
         assert!(all.iter().all(|s| !s.category.is_empty()));
 

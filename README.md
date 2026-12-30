@@ -125,7 +125,7 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 ---
 
 ### 3. Writing, Manuscripts, Lexicon & Zen Mode
-- **Focus / Zen Writing Mode (`Ctrl+Shift+Z` / `F11`):** Collapses chrome into a centered book-width writing canvas with a live side-by-side **Preview or Reference Document** (`Alt+D` / `Alt+Shift+P`), docked **Writing Companion** (`Alt+I` — Assistant, Word-Web, Spark), word-level cherry-pickable **Editorial Redlines** (`Alt+Y` / `Alt+Shift+Y`) for both workspace files and scratchpads (including highlighted selections), and `Ctrl+S` save in place.
+- **Focus / Zen Writing Mode (`Ctrl+Alt+Z` / `F11`):** Collapses chrome into a centered book-width writing canvas with a live side-by-side **Preview or Reference Document** (`Alt+D` / `Alt+Shift+P`), docked **Writing Companion** (`Alt+I` — Assistant, Word-Web, Spark), word-level cherry-pickable **Editorial Redlines** (`Alt+Y` / `Alt+Shift+Y`) for both workspace files and scratchpads (including highlighted selections), and `Ctrl+S` save in place.
 - **Prompt-Aware `Alt+I` Commands & Document-Panel Review:** `Alt+I` automatically detects what you are working on (**Selection → Prompt Draft → Active Document**) with a clickable **Target** pill to flip scope anytime. Running `/proofread`, `/grammar`, `/radar`, or rewrite instructions (*"tighten this"*, *"reword"*) runs silently without cluttering Session chat—in Normal Mode, suggested prompt revisions open a clean diff in the **Document** panel with **Approve (`Alt+Y`) / Reject (`Alt+N`)** that updates your Prompt in place without touching disk; in Zen Mode, they open inline **Editorial Redlines**.
 - **Manuscript Engine (`/scaffold novel` | `/scaffold story`):** Creates plain-Markdown `bible/`, `outline/`, and `chapters/` with automatic KV-cache-ordered Context Packs, book/session word counters, zero-token **Prose Radar** (`/radar`), rolling chapter summaries (`/summarize`), and cross-book continuity lookup (`/continuity <term>`).
 - **Offline Lexicon + Reverse Dictionary (`Alt+L` / Vim `K`), Scoped/Project Dictionaries, Triage Walk Bar (`F8`) & Pre-Flight Checklist (`/preflight`):**
@@ -140,9 +140,10 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 ---
 
 ### 4. Visual Studio, Active Prompt, Deck Collage & Timeline Queue
-- **Diffusion Ready by Default, `LLM ⇄ Comfy` Swap (`Alt+X`) & Dual-Layer Negative Prompts (`Alt+Shift+N`):** Fresh sessions start with Diffusion enabled (`Ctrl+Shift+G` toggles per session). Flip the top bar straight into ComfyUI controls (Server, Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler, Negative) saved per workflow (`✦` resets to workflow JSON default), with 1-click **Import…** for `.json` API workflows.
-- **Living Active Image Prompt, Zero-LLM Re-Render & 3-Back Context Folding:** Every `/draft`, `/draw`, manual `Alt+Enter` / `/comfy` render, or **Pin** updates the session's persisted **Active Prompt** strip above the editor (automatically unwrapping any hallucinated LLM JSON tool-call envelopes). Pure re-render commands (`render it`, `draw it`, `reroll 2mp 16:9`) dispatch your Active Prompt straight to ComfyUI with zero LLM round-trip, while iterative LLM edits inject one canonical `[Current Active Image Prompt]` (+ `[Current Negative Prompt]`) and fold older prompt cards after 3 turns so manual tweaks are never undone.
-- **Collage Layout (`Alt+Shift+D`), Deck Views & Lightbox:** Cycle **Gallery**, **Inspect** (wheel zoom `1×–8×`, pan, `Frame` Fit), **A/B Compare**, **Matrix** sweeps (editable prompt + Yank), **Word-Web**, and **Spark** (`Alt+Shift+[/]`). Double-click any image anywhere for the zoom/pan **Lightbox** (`Esc` closes); right-click for unified actions (**Inspect**, **Copy Image**, **Yank Prompt**, **Set Active**, **Compare A/B**, **Queue Re-render**).
+- **Diffusion Ready by Default, 4-Mode Top Bar (`Alt+X`), Image Edit & Upscale Studio, Prompt Linter & Dual-Layer Negative Prompts (`Alt+Shift+N`):** Fresh sessions start with Diffusion enabled (`Ctrl+Shift+G` toggles per session). Cycle the unified far-left top bar through **LLM → Create → Edit → Upscale** (`Alt+X`) with dedicated Providers tabs (`Alt+G`) for **Image Create**, **Image Edit** (`qwen-edit-quality`, `qwen-edit-turbo`), and **Image Upscale** (`seedvr2-upscale`, `hybrid-upscale`), automatic post-render ComfyUI VRAM cache clearing, multi-file **Gallery Import** + OS drag-and-drop across Deck/Prompt/Document/Providers, and 1-click **Import…** for `.json` API workflows. A 0-ms offline **ComfyUI Image-Prompt Linter** tailored to **Qwen-Image**, **MOSS-Image**, and generic workflows underlines legacy weights, buzzword spam, chat preambles, negative leakage, contradictions, domain typos, unquoted Qwen signage, and MOSS craft issues with **Hover**, **`Ctrl+Space`**, and **`F8` Triage** quick-fixes (plus an amber **`⚠ N`** pill on LLM-generated ```` ```prompt ```` cards in Results).
+- **Hybrid Multimodal Vision Input & 256K Context (`Ctrl+V` Paste, Mode-Aware Drop & 1-Click Vision Actions):** Attach up to 4 images across **Ollama**, **OpenAI-Compatible**, **Anthropic**, and **Google Gemini** via clipboard paste (`Ctrl+V` / `⌘V`), drag-and-drop, Prompt rail attach, Active Image `👁`, Lightbox `👁`, or right-click **Ask Vision** — with live `/api/show` vision detection, auto-`1536px` downscaling, 2-turn vision history pruning, persisted SQLite + clickable Results thumbnails, and up to **`256k`** context. Run 1-click **`/describe`**, **`/critique`**, **`/reverse-prompt`** (auto-syncing straight to the Living Active Prompt), **`/compare`** (or 1-click **`👁` Compare A & B** in Deck Compare with parameter diffs), and **1-click `👁 ↔ ✎` flip** between Vision chat and ComfyUI Image Edit.
+- **Living Active Image Prompt & Active Image, Zero-LLM Re-Render & 3-Back Context Folding:** Every `/draft`, `/draw`, manual `Alt+Enter` / `/comfy` render, or **Pin** updates the session's persisted **Active Prompt** strip above the editor alongside the **Active Image** chip (`👁` Ask Vision, `✎` Edit, Upscale, `×` Clear), with multiline `/edit-image` and `/upscale-image` commands and automatic 3-back context folding.
+- **Collage Layout (`Alt+Shift+D`), Deck Views & Lightbox:** Cycle **Gallery** (with multi-file **Import** & drag-and-drop), **Inspect** (wheel zoom `1×–8×`, pan, `Frame` Fit), **A/B Compare** (with 1-click **`👁` Vision Compare**), **Matrix** sweeps (editable prompt + Yank), **Word-Web**, and **Spark** (`Alt+Shift+[/]`). Double-click any image anywhere for the zoom/pan **Lightbox** (`Esc` closes); right-click for unified actions (**Ask Vision**, **Vision: Describe / Critique / Reverse-Prompt**, **Edit Image**, **Upscale**, **Inspect**, **Copy Image**, **Yank Prompt**, **Set Active**, **Compare A/B**, **Queue Re-render**).
 - **Non-Blocking FIFO Render Queue & Foldable Timeline Strip (`Ctrl+Shift+B`):** Queue additional renders while ComfyUI is busy (`Alt+Enter` previews **Queue Comfy**), manage waiting jobs (**Bump**, **Drop**, **Pause/Resume**, **Skip Current**), and scrub **Past Milestones** (`Prompts`, `Renders`, `Files`) → **NOW** → **Up Next** along the bottom filmstrip. Clicking a milestone jumps straight to that turn, render, or backup diff without touching your Prompt draft; right-clicking offers **Restore Settings**, **Re-render (Keep Original)**, or **Fork Session from Here**.
 
 <p align="center">
@@ -171,8 +172,8 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 ---
 
 ### 6. Progressive In-App Guides & Conflict-Free Shortcuts
-- **5-Tab `F1` Help Hub (`Tab` / `Shift+Tab` cycles, `Esc` closes):** Switch effortlessly between **Shortcuts**, **Prompt Vim**, **Lexicon**, **Guides**, and **What's New** (searchable release changelog).
-- **Journey-Organized Guides (`F1 → Guides` & `/guide`):** Filter 21 interactive playbooks (starting with **First-Time Setup**) across **Core**, **Planning**, **Writing**, **Visual**, and **Data**, ordered cleanly **Beginner → Intermediate → Advanced** with live zero-drift typed command signatures synced straight from `COMMAND_SCHEMAS`, `Next →` hints, platform-native shortcut badges, and 1-click **Yank** / **Open** buttons.
+- **6-Tab `F1` Help Hub (`Tab` / `Shift+Tab` cycles, `Esc` closes):** Switch effortlessly between **Shortcuts**, **Prompt Vim**, **Lexicon**, **Commands** (searchable slash-command reference with category chips & 1-click multiline Yank examples, also via `?` in `/` popup or `/commands`), **Guides**, and **What's New** (searchable release changelog).
+- **Journey-Organized Guides (`F1 → Guides` & `/guide`):** Filter 23 interactive playbooks (starting with **First-Time Setup**) across **Core**, **Planning**, **Writing**, **Visual**, and **Data**, ordered cleanly **Beginner → Intermediate → Advanced** with live zero-drift typed command signatures & examples synced straight from `COMMAND_SCHEMAS`, `Next →` hints, platform-native shortcut badges, and 1-click **Yank** / **Open** buttons.
 
 <p align="center">
   <img src="assets/screenshots/guides-journeys.png" alt="Jinrai F1 Workflow Guides organized by Journey pills and Beginner Intermediate Advanced maturity badges" width="100%" />
@@ -227,14 +228,20 @@ Jinrai starts in **Local Only** mode by default (top-left **Global `Online`** sw
 
 ### Slash Commands
 
-Type `/` in Prompt (or `Alt+I` Smart Command Popup) for categorized live autocomplete *(all 34 primary commands below; retired legacy names like `/unpin`, `/undo-edit`, `/validate`, `/workflow`, `/collage`, `/ws`, `/copy`, `/read`, `/vim`, `/spell`, `/font`, and `/manuscript` continue working as silent aliases)*:
+Type `/` in Prompt (or `Alt+I` Smart Command Popup) for categorized live autocomplete — or press `F1 → Commands` (`/commands`) for searchable multiline examples *(all 41 primary commands below; retired legacy names like `/unpin`, `/undo-edit`, `/validate`, `/workflow`, `/collage`, `/ws`, `/copy`, `/read`, `/vim`, `/spell`, `/font`, `/commands`, `/help`, and `/manuscript` continue working as silent aliases)*:
 
 | Category | Command | Description |
 | --- | --- | --- |
 | **Comfy** | `/render [opts]` | Render latest snippet in ComfyUI (optional: `2mp`, `16:9`, `x4`, `seed=...`, workflow) |
-| **Comfy** | `/comfy <prompt>` | Send exact literal text directly to ComfyUI (skips LLM; queues if busy) |
-| **Comfy** | `/draw <idea>` | Craft & auto-render an image once in ComfyUI |
-| **Comfy** | `/draft <idea>` | Draft or refine an image snippet only (ComfyUI locked off) |
+| **Comfy** | `/comfy [opts] ↵ <prompt>` | Send exact literal prompt on Line 2+ directly to ComfyUI (skips LLM; queues if busy) |
+| **Comfy** | `/edit-image [wf] [mp] [batch] ↵ <edit>` | Edit the Active Image in ComfyUI using your edit instruction on Line 2+ |
+| **Comfy** | `/upscale-image [wf] [scale]` | Upscale the Active Image in ComfyUI (optional workflow & `1.5x`–`4x` scale) |
+| **Comfy** | `/draw [opts] ↵ <idea>` | Craft & auto-render an image once in ComfyUI |
+| **Comfy** | `/draft [opts] ↵ <idea>` | Draft or refine an image snippet only (ComfyUI locked off) |
+| **Vision** | `/describe [focus]` | Describe attached Vision image(s) (or Active Image) in detail / verbatim OCR |
+| **Vision** | `/critique [focus]` | Critique attached Vision image(s) (or Active Image) for flaws & concrete edit fixes |
+| **Vision** | `/reverse-prompt [target] [notes]` | Reverse-engineer a ready-to-render prompt (`qwen\|moss\|flux\|sdxl\|general`) → auto-syncs to Active Prompt |
+| **Vision** | `/compare [focus]` | Compare Deck A/B images (or 2+ attached Vision images) side-by-side with parameter diffs |
 | **Web** | `/web <query>` | Search the live web & read pages (SSRF-guarded; never triggers diffusion) |
 | **Web** | `/pic <query>` | Look up real free-license photos on Wikipedia/Wikimedia Commons |
 | **Workspace** | `/write <change>` | Edit/update the active Workspace document |
@@ -264,7 +271,7 @@ Type `/` in Prompt (or `Alt+I` Smart Command Popup) for categorized live autocom
 | **Writing** | `/proofread [focus]` | Voice-preserving AI review of active Prompt, selection, or open doc (`Alt+Y` / `Alt+N` diff) |
 | **Writing** | `/preflight` | Instant 0-tk Pre-Flight Proofread Checklist (typos, grammar, acronyms, clarity, echoes, style-guide, structure) |
 | **App** | `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
-| **App** | `/zen` | Toggle distraction-free Focus / Zen Writing Mode (`Ctrl+Shift+Z` / `F11`) |
+| **App** | `/zen` | Toggle distraction-free Focus / Zen Writing Mode (`Ctrl+Alt+Z` / `F11`) |
 | **App** | `/guide [--fast] [question]` | Ask Jinrai how to use any feature or browse interactive Journey Guides |
 
 ---
@@ -295,8 +302,11 @@ Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/`
 | `F8` / `Shift+F8` | Open Triage Walk Bar & step next / previous Spelling or Grammar note |
 | `Ctrl+J` / `Ctrl+K` | Next / previous item in active popup, picker, or search |
 | `Tab` / `→` | Accept Fish ghost, slash, or completion (`Tab`/`Shift+Tab` cycles Global Search scope tabs) |
+| `Ctrl+Z` | Undo in Prompt / input (macOS: `⌘Z`) |
+| `Ctrl+Shift+Z` / `Ctrl+Y` | Redo in Prompt / input (macOS: `⌘⇧Z`) |
+| `Ctrl+V` / `Ctrl+Shift+V` | Paste text or screenshot/image into Prompt for Vision chat (macOS: `⌘V`) |
 | `Ctrl+Tab` / `F6` | Jump focus out of Prompt & cycle UI regions (`Tab`/`Space` walks & activates controls) |
-| `Ctrl+Shift+Z` / `F11` | Toggle Focus / Zen Writing Mode |
+| `Ctrl+Alt+Z` / `F11` | Toggle Focus / Zen Writing Mode (macOS: `⌘⌥Z`) |
 | `Ctrl+S` | Save active Workspace file or yanked snippet in place (`:w`) |
 | `Ctrl+=` / `-` / `0` | Zoom UI & editor font in / out / reset |
 | `F1` / `Ctrl+/` | Open Help (`Tab` / `Shift+Tab` switches tabs) / Shortcuts cheatsheet |
@@ -327,7 +337,7 @@ Jinrai uses a conflict-free **4-rule layout** — press `F1` or `Ctrl+/` (`⌘/`
 #### Model Bar, ComfyUI, Modals & 2D Dataspace
 | Shortcut | Action |
 | --- | --- |
-| `Alt+X` | Swap top configuration bar between LLM Model controls and ComfyUI controls |
+| `Alt+X` | Cycle top configuration bar: `LLM` → `Create` → `Edit` → `Upscale` |
 | `Alt+A` / `Alt+G` | Open Unified Providers modal (LLM tab / ComfyUI tab) |
 | `Alt+Shift+N` | Open Negative Prompt popover (Workflow baseline / Session override) |
 | `Alt+M` / `Alt+P` / `F5` | Open Model dropdown / Preload model into VRAM / Refresh models & VRAM |

@@ -752,6 +752,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
                 OllamaModelInfo {
                     name: "qwen3:32b".into(),
@@ -760,6 +761,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
                 OllamaModelInfo {
                     name: "llama3.3:70b".into(),
@@ -768,6 +770,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                     quantization_level: None,
                     is_cloud: false,
                     supports_thinking: None,
+                    supports_vision: None,
                 },
             ];
             app
@@ -2980,6 +2983,7 @@ fn all_llm_and_comfy_dropdowns_isolate_mouse_scroll_and_keyboard_from_results_ba
                         quantization_level: None,
                         is_cloud: false,
                         supports_thinking: None,
+                        supports_vision: None,
                     },
                     OllamaModelInfo {
                         name: "qwen3.6:35b".to_string(),
@@ -2988,6 +2992,7 @@ fn all_llm_and_comfy_dropdowns_isolate_mouse_scroll_and_keyboard_from_results_ba
                         quantization_level: None,
                         is_cloud: false,
                         supports_thinking: None,
+                        supports_vision: None,
                     },
                     OllamaModelInfo {
                         name: "llama3.2:latest".to_string(),
@@ -2996,6 +3001,7 @@ fn all_llm_and_comfy_dropdowns_isolate_mouse_scroll_and_keyboard_from_results_ba
                         quantization_level: None,
                         is_cloud: false,
                         supports_thinking: None,
+                        supports_vision: None,
                     },
                 ];
                 app.llm.selected_model = "gemma4:26b".to_string();

@@ -1129,7 +1129,7 @@ impl JinraiApp {
                 .h(px(28.))
                 .px_3()
                 .label(m.label())
-                .tooltip(m.summary())
+                .tooltip(compact_tooltip(m.summary()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_semantic_engine_mode(m, cx);
                 }));
@@ -1277,11 +1277,11 @@ impl JinraiApp {
                                         .px_2p5()
                                         .disabled(busy)
                                         .label(if busy { "Downloading…" } else { "Download" })
-                                        .tooltip(format!(
-                                            "One-time offline download of {} ({}) — CPU-only, 0 MB VRAM",
+                                        .tooltip(compact_tooltip(format!(
+                                            "One-time offline download of {} ({})\nCPU-only, 0 MB VRAM",
                                             kind.short_name(),
                                             kind.approx_size_label()
-                                        ))
+                                        )))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.start_local_model_download(kind, false, cx);
                                         })),
@@ -1297,7 +1297,7 @@ impl JinraiApp {
                                             .px_2()
                                             .disabled(busy)
                                             .label("Retry (Ignore TLS)")
-                                            .tooltip("Retry download ignoring TLS certificate errors (corporate proxy / custom CA)")
+                                            .tooltip("Retry download ignoring TLS errors\nFor corporate proxy / custom CA")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.start_local_model_download(kind, true, cx);
                                             })),
@@ -1315,7 +1315,7 @@ impl JinraiApp {
                                         .px_2()
                                         .label("Clear Cache")
                                         .tooltip(format!(
-                                            "Clear cached {} vectors without removing the other engine's cache",
+                                            "Clear cached {} vectors\nKeeps the other engine's cache intact",
                                             kind.short_name()
                                         ))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1519,7 +1519,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_3()
                                     .label("Stop")
-                                    .tooltip(ws_btn_tip)
+                                    .tooltip(compact_tooltip(&ws_btn_tip))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stop_workspace_semantic_indexing(cx);
                                     }))
@@ -1530,7 +1530,7 @@ impl JinraiApp {
                                     .px_3()
                                     .label(ws_btn_lbl)
                                     .disabled(ws_btn_disabled)
-                                    .tooltip(ws_btn_tip)
+                                    .tooltip(compact_tooltip(&ws_btn_tip))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_workspace_semantic_indexing(cx);
                                     }));
@@ -1600,7 +1600,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_3()
                                     .label("Stop")
-                                    .tooltip(lex_btn_tip)
+                                    .tooltip(compact_tooltip(&lex_btn_tip))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stop_lexicon_semantic_indexing(cx);
                                     }))
@@ -1611,7 +1611,7 @@ impl JinraiApp {
                                     .px_3()
                                     .label(lex_btn_lbl)
                                     .disabled(lex_btn_disabled)
-                                    .tooltip(lex_btn_tip)
+                                    .tooltip(compact_tooltip(&lex_btn_tip))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_lexicon_semantic_indexing(cx);
                                     }));

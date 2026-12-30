@@ -2,6 +2,126 @@ use crate::*;
 
 pub(crate) const AUTO_SYMBOL: &str = "✦";
 
+pub(crate) const TOOLTIP_MAX_COLS: usize = 56;
+pub(crate) const TOOLTIP_MAX_LINES: usize = 10;
+pub(crate) const TOOLTIP_MAX_WIDTH_PX: f32 = 400.0;
+
+/// Word-wrap and line-cap tooltip text so no tooltip ever overflows past the viewport
+/// (covers both `Button::tooltip(...)` and custom `div().tooltip(...)` builders).
+pub(crate) fn wrap_tooltip_text(text: &str, max_cols: usize, max_lines: usize) -> String {
+    let max_cols = max_cols.max(12);
+    let max_lines = max_lines.max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut truncated = false;
+
+    'outer: for raw_line in text.split('\n') {
+        let trimmed_end = raw_line.trim_end();
+        if trimmed_end.is_empty() {
+            if out.len() >= max_lines {
+                truncated = true;
+                break 'outer;
+            }
+            if !out.is_empty() && !out.last().is_some_and(|l| l.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        let mut cur = String::new();
+        let mut cur_len: usize = 0;
+
+        for word in trimmed_end.split_whitespace() {
+            let mut rem = word;
+            while !rem.is_empty() {
+                let rem_chars = rem.chars().count();
+                let need = if cur.is_empty() {
+                    rem_chars
+                } else {
+                    cur_len + 1 + rem_chars
+                };
+                if need <= max_cols {
+                    if !cur.is_empty() {
+                        cur.push(' ');
+                        cur_len += 1;
+                    }
+                    cur.push_str(rem);
+                    cur_len += rem_chars;
+                    rem = "";
+                } else if !cur.is_empty() {
+                    if out.len() >= max_lines {
+                        truncated = true;
+                        break 'outer;
+                    }
+                    out.push(std::mem::take(&mut cur));
+                    cur_len = 0;
+                } else {
+                    let chars: Vec<(usize, char)> = rem.char_indices().collect();
+                    let limit = max_cols.min(chars.len());
+                    let mut split_char_idx = limit;
+                    if limit >= 10 {
+                        for k in (limit / 2..limit).rev() {
+                            if matches!(chars[k].1, '/' | '\\' | '-' | '_' | ':') {
+                                split_char_idx = k + 1;
+                                break;
+                            }
+                        }
+                    }
+                    let byte_end = if split_char_idx < chars.len() {
+                        chars[split_char_idx].0
+                    } else {
+                        rem.len()
+                    };
+                    if out.len() >= max_lines {
+                        truncated = true;
+                        break 'outer;
+                    }
+                    out.push(rem[..byte_end].to_string());
+                    rem = &rem[byte_end..];
+                }
+            }
+        }
+        if !cur.is_empty() {
+            if out.len() >= max_lines {
+                truncated = true;
+                break 'outer;
+            }
+            out.push(cur);
+        }
+    }
+
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+
+    if truncated && let Some(last) = out.last_mut() {
+        let chars: Vec<char> = last.chars().collect();
+        if chars.len() >= max_cols {
+            let head: String = chars[..max_cols - 1].iter().collect();
+            *last = format!("{}…", head.trim_end());
+        } else if !last.ends_with('…') {
+            last.push('…');
+        }
+    }
+
+    out.join("\n")
+}
+
+/// Format any tooltip string into compact, wrapped lines safe for `Button::tooltip(...)`.
+pub(crate) fn compact_tooltip(text: impl AsRef<str>) -> String {
+    wrap_tooltip_text(text.as_ref(), TOOLTIP_MAX_COLS, TOOLTIP_MAX_LINES)
+}
+
+/// Build a width-capped, cleanly wrapped `gpui-component` `Tooltip` view for `div().tooltip(...)`.
+pub(crate) fn build_tooltip(
+    text: impl AsRef<str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::gpui::AnyView {
+    let wrapped = wrap_tooltip_text(text.as_ref(), TOOLTIP_MAX_COLS, TOOLTIP_MAX_LINES);
+    gpui_kit::component::tooltip::Tooltip::new(wrapped)
+        .max_w(px(TOOLTIP_MAX_WIDTH_PX))
+        .build(window, cx)
+}
+
 pub(crate) const LLM_TIMEOUT_PRESETS: &[u64] = &[15, 30, 60, 120, 180, 300, 600, 900, 1800];
 pub(crate) const COMFY_TIMEOUT_PRESETS: &[u64] = &[60, 120, 300, 600, 900, 1200, 1800, 3600];
 
@@ -355,6 +475,7 @@ pub(crate) const CTX_PRESETS: &[Option<u32>] = &[
     Some(32768),
     Some(65536),
     Some(131072),
+    Some(262144),
 ];
 
 pub(crate) const TEMP_PRESETS: &[Option<f32>] = &[
@@ -962,11 +1083,13 @@ pub(crate) fn build_code_block_action_bar(
     let secondary = theme.secondary;
     let border = theme.border;
     let primary = theme.primary;
+    let warning = theme.warning;
     let ui_font = theme.font_family.clone();
     let (btn_h, pill_h, _) = code_block_header_metrics(f32::from(theme.font_size));
     let hash = fnv1a_hash(code.as_ref());
     let btn_id = SharedString::from(format!("code-copy-{hash:016x}"));
     let render_btn_id = SharedString::from(format!("code-render-{hash:016x}"));
+    let lint_btn_id = SharedString::from(format!("code-lint-{hash:016x}"));
     let is_prompt_card = lang
         .as_deref()
         .map(|l| {
@@ -984,18 +1107,52 @@ pub(crate) fn build_code_block_action_bar(
     };
     let code_render = code.to_string();
     let weak_for_render = weak_app.clone();
+    let weak_for_lint = weak_app.clone();
+    let code_for_lint_yank = code_copy.clone();
 
-    let is_active_prompt = is_prompt_card
-        && weak_app
+    let (is_active_prompt, lint_summary) = if is_prompt_card {
+        weak_app
             .upgrade()
-            .and_then(|app| {
-                app.read(cx)
+            .map(|app| {
+                let this = app.read(cx);
+                let active = this
                     .comfy
                     .active_prompt
                     .as_deref()
                     .map(|ap| ap.trim() == code_copy.trim())
+                    .unwrap_or(false);
+                let (profile, has_neg) = this.active_comfy_lint_profile();
+                let issues = lint_comfy_prompt_card(
+                    code.as_ref(),
+                    profile,
+                    has_neg,
+                    &this.prompt.grammar_ignored_rules,
+                );
+                let summary = if issues.is_empty() {
+                    None
+                } else {
+                    let count = issues.len();
+                    let mut tip_lines = Vec::with_capacity(count.min(4) + 2);
+                    tip_lines.push(format!(
+                        "{} Prompt Lint ({count} {}):",
+                        profile.label(),
+                        if count == 1 { "note" } else { "notes" }
+                    ));
+                    for issue in issues.iter().take(4) {
+                        tip_lines.push(format!("• {}: {}", issue.kind_label, issue.message));
+                    }
+                    if count > 4 {
+                        tip_lines.push(format!("• … and {} more", count - 4));
+                    }
+                    tip_lines.push("Click to Yank into Prompt & open F8 Triage".to_string());
+                    Some((count, tip_lines.join("\n")))
+                };
+                (active, summary)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None))
+    } else {
+        (false, None)
+    };
     div()
         .id(SharedString::from(format!("code-actions-bar-{hash:016x}")))
         .test_support()
@@ -1019,6 +1176,50 @@ pub(crate) fn build_code_block_action_bar(
                     .font_semibold()
                     .text_color(primary)
                     .child("● Active"),
+            )
+        })
+        .when_some(lint_summary, |el, (lint_count, lint_tip)| {
+            let tip_shared = SharedString::from(lint_tip);
+            let yank_txt = code_for_lint_yank.clone();
+            let weak_cb = weak_for_lint.clone();
+            el.child(
+                div()
+                    .id(lint_btn_id)
+                    .test_support()
+                    .cursor_pointer()
+                    .px_2()
+                    .h(px(pill_h))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(warning.opacity(0.14))
+                    .border_1()
+                    .border_color(warning.opacity(0.55))
+                    .text_base()
+                    .font_semibold()
+                    .text_color(warning)
+                    .hover(|s| s.bg(warning.opacity(0.24)).border_color(warning))
+                    .tooltip(move |window, cx| {
+                        build_tooltip(tip_shared.as_ref(), window, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if let Some(app) = weak_cb.upgrade() {
+                            let y = yank_txt.clone();
+                            app.update(cx, |this, cx| {
+                                this.pull_text_into_prompt(
+                                    format!("/comfy\n{y}"),
+                                    "Yanked prompt into Prompt for Comfy Lint triage (F8)",
+                                    window,
+                                    cx,
+                                );
+                                this.run_grammar_check_now(false, cx);
+                                this.jump_to_writing_issue(true, window, cx);
+                                cx.notify();
+                            });
+                        }
+                        cx.stop_propagation();
+                    })
+                    .child(format!("⚠ {lint_count}")),
             )
         })
         .when_some(
@@ -1770,10 +1971,7 @@ pub(crate) fn build_active_comfy_prompt_system_message(
     body.push_str(
         "\nWhen the user asks to refine, tweak, or iterate on the image prompt, start from the Current Active Image Prompt above and preserve any manual edits unless the user explicitly asks to change or replace them. When returning an updated image prompt, wrap it in a ```prompt code block so Jinrai can track and render it automatically.",
     );
-    ChatMessage {
-        role: "system".to_string(),
-        content: body,
-    }
+    ChatMessage::text("system", body)
 }
 
 /// Builds the LLM chat message history from persisted turns while strictly excluding:
@@ -1830,12 +2028,14 @@ pub(crate) fn build_llm_context_messages(
         } else {
             t.content.clone()
         };
+        let msg_images = if t.role == "user" {
+            t.images.clone()
+        } else {
+            Vec::new()
+        };
         out.push((
             is_prompt_turn,
-            ChatMessage {
-                role: t.role.clone(),
-                content: msg_content,
-            },
+            ChatMessage::with_images(t.role.clone(), msg_content, msg_images),
         ));
         if is_target_retry {
             break;
@@ -1853,7 +2053,9 @@ pub(crate) fn build_llm_context_messages(
             out[msg_idx].1.content = folded;
         }
     }
-    out.into_iter().map(|(_, m)| m).collect()
+    let mut msgs: Vec<ChatMessage> = out.into_iter().map(|(_, m)| m).collect();
+    prune_history_message_images(&mut msgs, VISION_HISTORY_IMAGE_TURNS);
+    msgs
 }
 
 /// Detects historical `(user, assistant)` pairs that would few-shot-poison future document edits:
