@@ -159,11 +159,11 @@ pub enum TurnKind {
     Diverge,
     /// `/diverge --visual` visual creative angles (eligible for Draw).
     DivergeVisual,
-    /// `/mood` 3-frame visual mood strip.
+    /// `/storyboard` 3-frame visual storyboard.
     Mood,
     /// `/spark` offline creative spark card.
     Spark,
-    /// `/draw` or `/draft` image prompt card turn.
+    /// `/draw-image` or `/draft-prompt` image prompt card turn.
     DrawPrompt,
     /// ComfyUI rendered image output turn.
     ComfyRender,
@@ -1876,7 +1876,7 @@ impl JinraiStore {
     }
 
     /// Deletes a specific user entry (`turn_id`) and ALL immediately following chained assistant /
-    /// error replies (such as a `/draw` prompt card + its ComfyUI image turn), or deletes a single
+    /// error replies (such as a `/draw-image` prompt card + its ComfyUI image turn), or deletes a single
     /// standalone/orphaned assistant turn directly, preserving all earlier and later entries.
     pub fn delete_entry_by_user_turn_id(
         &self,

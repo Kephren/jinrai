@@ -681,7 +681,7 @@ impl ComfyProviderConfig {
 pub struct ProvidersConfig {
     /// App-wide Global Online toggle (inverse of Steam Offline Mode).
     /// Defaults to `false` (Local-Network Only); persisted across restarts once toggled.
-    /// Completely independent from per-session `Search` (`/web`, `/pic`).
+    /// Completely independent from per-session `Search` (`/web`, `/find-picture`).
     pub global_online: bool,
     /// Active default LLM provider ID for new sessions.
     pub default_llm_id: String,

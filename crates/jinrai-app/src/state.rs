@@ -999,7 +999,7 @@ pub(crate) struct ResultsState {
     pub(crate) edit_blocks_expanded: std::collections::HashSet<String>,
     pub(crate) pending_validator_repairs: HashMap<String, PendingValidatorRepair>,
     /// Phase 1.2: Validated LLM `jinrai-action` commands awaiting 1-click user confirmation
-    /// (e.g. file-writing `/export`, `/board`) or recently suggested by the assistant.
+    /// (e.g. file-writing `/export`, `/moodboard`) or recently suggested by the assistant.
     pub(crate) pending_llm_actions: Vec<ValidatedLlmAction>,
     pub(crate) turn_actions_popover: Option<String>,
     pub(crate) cached_transcript_raw: String,

@@ -308,7 +308,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
             .unwrap();
         assert_eq!(persisted.comfy_workflow.as_deref(), Some("moss-quality"));
 
-        // 3. Private-by-default gates block /web, /pic, /comfy, /render when toggles are OFF
+        // 3. Private-by-default gates block /web, /find-picture, /create-image, /render when toggles are OFF
         app_entity.update(cx, |app, cx| {
             app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/web rust gpui", window, cx));
@@ -319,7 +319,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
 
         app_entity.update(cx, |app, cx| {
             app.prompt.input
-                .update(cx, |ed, cx| ed.set_value("/pic snow leopard", window, cx));
+                .update(cx, |ed, cx| ed.set_value("/find-picture snow leopard", window, cx));
             app.send_prompt(window, cx);
         });
         assert!(app_entity.read(cx).status_text.contains("Enable Search"));
@@ -396,9 +396,9 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
             "ComfyUI (moss-turbo)",
         )
         .unwrap();
-    // Entry #2: /comfy direct command
+    // Entry #2: /create-image direct command
     let u2 = store
-        .append_turn(&sess.id, "user", "/comfy Red maple leaves in rain", "", "")
+        .append_turn(&sess.id, "user", "/create-image\nRed maple leaves in rain", "", "")
         .unwrap();
     store
         .append_turn(
@@ -465,17 +465,17 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
         assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
         assert_eq!(app_entity.read(cx).turns[4].content, "Later chat prompt");
 
-        // Cancel busy state from unreachable test ComfyUI port so we can test Entry #2 (/comfy)
+        // Cancel busy state from unreachable test ComfyUI port so we can test Entry #2 (/create-image)
         app_entity.update(cx, |app, cx| {
             app.stop_generation(cx);
             app.llm.busy = false;
         });
 
-        // 3. Edit Entry #2 (/comfy\n...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
+        // 3. Edit Entry #2 (/create-image\n...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
         app_entity.update(cx, |app, cx| {
             app.start_edit_turn_by_id(&u2.id, window, cx);
             app.set_prompt_text_at_end(
-                "/comfy\nCrimson maple leaves on wet stone".into(),
+                "/create-image\nCrimson maple leaves on wet stone".into(),
                 true,
                 window,
                 cx,
@@ -486,7 +486,7 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
         assert_eq!(app_entity.read(cx).turns.len(), 6);
         assert_eq!(
             app_entity.read(cx).turns[2].content,
-            "/comfy\nCrimson maple leaves on wet stone"
+            "/create-image\nCrimson maple leaves on wet stone"
         );
         assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
 
@@ -1200,7 +1200,7 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
             // ComfyUI OOM error card surfaces [↻ Retry Render] + [↻ Retry at 1mp] + [✕ Dismiss]
             let u_comfy = app
                 .store
-                .append_turn(&sid, "user", "/comfy dramatic volcano", "", "")
+                .append_turn(&sid, "user", "/create-image\ndramatic volcano", "", "")
                 .unwrap();
             let e_comfy = app
                 .store
@@ -2059,7 +2059,7 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             let mood_md = "### Frame 1 — Establishing\n```prompt\nWide misty harbor at dawn.\n```\n\n\
                            ### Frame 2 — Focal Detail\n```prompt\nMacro brass astrolabe crusted with salt.\n```\n\n\
                            ### Frame 3 — Atmosphere\n```prompt\nDiagonal golden shaft through coastal spray.\n```";
-            let _mu = app.store.append_turn(&sid, "user", "/mood harbor", "", "").unwrap();
+            let _mu = app.store.append_turn(&sid, "user", "/storyboard harbor", "", "").unwrap();
             let ma = app
                 .store
                 .append_turn_with_kind(&sid, "assistant", mood_md, "", "gemma4:latest", TurnKind::Mood)
@@ -3517,7 +3517,7 @@ fn phase27_active_prompt_context_folding_negative_prompt_matrix_yank_and_alt_pre
                 let sid = app.active_session_id.clone();
                 let u = app
                     .store
-                    .append_turn(&sid, "user", "/comfy bronze astrolabe on velvet", "", "")
+                    .append_turn(&sid, "user", "/create-image\nbronze astrolabe on velvet", "", "")
                     .unwrap();
                 let _a = app
                     .store
@@ -5843,12 +5843,12 @@ fn phase_1_2_comfy_image_prompt_linter_prompt_triage_and_results_card_pill(
             "Comfy linter must NOT fire on ordinary prose when Diffusion is OFF"
         );
 
-        // 1. Typing a multiline `/comfy\n...` draft activates workflow-aware Qwen linting on Line 2+
+        // 1. Typing a multiline `/create-image\n...` draft activates workflow-aware Qwen linting on Line 2+
         //    even with grammar OFF (never linting Line 1 settings)!
         app_entity.update(cx, |app, cx| {
             app.prompt.input.update(cx, |ed, cx| {
                 ed.set_value(
-                    "/comfy qwen-quality 2mp\nPlease generate an image of a pitch black night alley with bright midday sunlight, soft boke, (sharp:1.3), and a sign that says OPEN LATE.",
+                    "/create-image qwen-quality 2mp\nPlease generate an image of a pitch black night alley with bright midday sunlight, soft boke, (sharp:1.3), and a sign that says OPEN LATE.",
                     window,
                     cx,
                 );
@@ -5953,7 +5953,7 @@ fn phase_1_2_comfy_image_prompt_linter_prompt_triage_and_results_card_pill(
             let app = app_entity.read(cx);
             let val = app.prompt.input.read(cx).value().to_string();
             assert!(
-                val.starts_with("/comfy\n") && val.contains("soft boke"),
+                val.starts_with("/create-image\n") && val.contains("soft boke"),
                 "Clicking Results card lint pill must yank prompt into Prompt on Line 2, got: {val}"
             );
             assert!(
@@ -6144,10 +6144,31 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         window.press("alt-g", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.modal_open);
-        assert!(window.find("providers-tab-comfy").visible());
-        assert!(window.find("providers-tab-comfy-edit").visible());
-        assert!(window.find("providers-tab-comfy-pose").visible());
-        assert!(window.find("providers-tab-comfy-upscale").visible());
+        let tab_bar_b = window.find("providers-modal-tab-bar").bounds();
+        let tab_bar_right: f32 = (tab_bar_b.origin.x + tab_bar_b.size.width).into();
+        let first_tab_y: f32 = window.find("providers-tab-llm").bounds().origin.y.into();
+        for tid in [
+            "providers-tab-llm",
+            "providers-tab-comfy",
+            "providers-tab-comfy-edit",
+            "providers-tab-comfy-pose",
+            "providers-tab-comfy-upscale",
+            "providers-tab-semantic",
+        ] {
+            let el = window.find(tid);
+            assert!(el.visible(), "Providers tab {tid} must be visible");
+            let tb = el.bounds();
+            let tr: f32 = (tb.origin.x + tb.size.width).into();
+            let ty: f32 = tb.origin.y.into();
+            assert!(
+                tr <= tab_bar_right + 1.0,
+                "Providers tab {tid} overflows right edge ({tr} > {tab_bar_right})"
+            );
+            assert!(
+                (ty - first_tab_y).abs() < 4.0,
+                "Providers tab {tid} should fit cleanly on one row at default width (y={ty} vs {first_tab_y})"
+            );
+        }
 
         window.click("providers-tab-comfy-edit", cx);
         window.render_frame(cx);
@@ -6253,9 +6274,9 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             assert!(items.iter().any(|i| i.as_ref() == "qwen-edit-turbo"));
         }
         // Close picker with Esc, then verify:
-        //  (a) typing `/comfy make sky sunset` opens the `/comfy` syntax signature help,
+        //  (a) typing `/create-image make sky sunset` opens the `/create-image` syntax signature help,
         //  (b) pressing normal Ctrl+Enter while Image Edit is active routes directly to ComfyUI
-        //      (zero LLM call!) AND clears the `/comfy` syntax strip immediately!
+        //      (zero LLM call!) AND clears the `/create-image` syntax strip immediately!
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).overlays.active_picker.is_none());
@@ -6266,8 +6287,8 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             app.comfy.queue_paused = true;
             // Strict Line-1 validation: putting prose on Line 1 without pressing Enter is rejected!
             app.prompt.input.update(cx, |ed, cx| {
-                ed.set_value("/comfy make the sky golden hour", window, cx);
-                ed.set_selections(vec![(31..31, false)], cx);
+                ed.set_value("/create-image make the sky golden hour", window, cx);
+                ed.set_selections(vec![(38..38, false)], cx);
                 ed.focus(window, cx);
             });
             app.on_prompt_changed(cx);
@@ -6278,7 +6299,7 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         assert_eq!(
             app_entity.read(cx).comfy.queue.len(),
             0,
-            "Single-line `/comfy <prose>` without newline must be strictly rejected"
+            "Single-line `/create-image <prose>` without newline must be strictly rejected"
         );
         assert!(
             app_entity.read(cx).status_text.contains("press Enter"),
@@ -6288,8 +6309,8 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         // Now with proper Line 1 + newline + Line 2 prompt:
         app_entity.update(cx, |app, cx| {
             app.prompt.input.update(cx, |ed, cx| {
-                ed.set_value("/comfy\nmake the sky golden hour", window, cx);
-                ed.set_selections(vec![(31..31, false)], cx);
+                ed.set_value("/create-image\nmake the sky golden hour", window, cx);
+                ed.set_selections(vec![(38..38, false)], cx);
                 ed.focus(window, cx);
             });
             app.on_prompt_changed(cx);
@@ -6297,11 +6318,11 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         window.render_frame(cx);
         assert!(
             app_entity.read(cx).prompt.active_signature_help.is_some(),
-            "Typing `/comfy\\n...` should show syntax signature strip before submit"
+            "Typing `/create-image\\n...` should show syntax signature strip before submit"
         );
 
         // Press normal Ctrl+Enter (NOT Alt+Enter) — must enqueue Comfy Edit, NOT call LLM,
-        // and MUST dismiss the `/comfy` syntax signature strip immediately!
+        // and MUST dismiss the `/create-image` syntax signature strip immediately!
         window.press("ctrl-enter", cx);
         window.render_frame(cx);
         {
@@ -6312,7 +6333,7 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             );
             assert!(
                 app.prompt.active_signature_help.is_none(),
-                "Submitting `/comfy` or Image Edit must clear the syntax signature strip immediately"
+                "Submitting `/create-image` or Image Edit must clear the syntax signature strip immediately"
             );
             assert!(
                 app.prompt.input.read(cx).value().is_empty(),

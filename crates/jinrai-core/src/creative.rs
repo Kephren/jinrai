@@ -3,8 +3,8 @@
 //! Covers:
 //! - Divergent Perspective Cards (`/diverge [--story | --visual | --product] <idea>`)
 //! - Offline Creative Spark / Constraint Cards (`/spark [constraint | visual | story | palette | all]`)
-//! - Concept-to-Mood-Strip 3-frame storyboard (`/mood [--go] <concept>`)
-//! - Living Mood / Idea Board (`moodboard.md` in the active Workspace)
+//! - Concept-to-Storyboard 3-frame strip (`/storyboard [--go] <concept>`)
+//! - Living Mood / Idea Board (`moodboard.md` via `/moodboard`)
 
 use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
@@ -501,7 +501,7 @@ impl CreativeSpark {
     }
 }
 
-// ─── 3. Concept-to-Mood-Strip (/mood [--go] <concept>) ───────────────────────
+// ─── 3. Concept-to-Storyboard (/storyboard [--go] <concept>) ──────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoodRequest {
@@ -558,7 +558,7 @@ pub struct MoodFrame {
     pub prompt: String,
 }
 
-/// Extracts `### Frame 1`..`### Frame 3` prompts from an assistant `/mood` reply.
+/// Extracts `### Frame 1`..`### Frame 3` prompts from an assistant `/storyboard` reply.
 pub fn extract_mood_frames(markdown: &str) -> Vec<MoodFrame> {
     let mut frames: Vec<MoodFrame> = Vec::new();
     let mut cur_idx: Option<usize> = None;
@@ -657,7 +657,7 @@ pub enum BoardCommand {
     AddPalette { name: String, hex_colors: Vec<String> },
 }
 
-/// Parses `/board [open | pin | add <note> | palette #hex1,#hex2 [name]]`.
+/// Parses `/moodboard [open | pin | add <note> | palette #hex1,#hex2 [name]]`.
 pub fn parse_board_args(raw: &str) -> BoardCommand {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("open") {

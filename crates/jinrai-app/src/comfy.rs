@@ -266,9 +266,9 @@ impl JinraiApp {
         };
         let prompt_for_comfy = if let Some((spec, arg)) = parse_slash_command(&target.content) {
             match spec.cmd {
-                "/comfy" => parse_comfy_multiline_command(
+                "/create-image" => parse_comfy_multiline_command(
                     &target.content,
-                    "/comfy",
+                    "/create-image",
                     &self.comfy.workflows,
                 )
                 .map(|p| p.body)
@@ -3621,10 +3621,10 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         }
         let overrides = parse_render_overrides(arg_text, &self.comfy.workflows);
         if !overrides.leftover_text.is_empty() && in_place_user_turn_id.is_none() {
-            // Natural-language tweak instructions route through Ollama /draw
+            // Natural-language tweak instructions route through /draw-image
             let tweak = overrides.leftover_text.clone();
             self.prompt.input.update(cx, |inp, cx| {
-                inp.set_value(format!("/draw\n{tweak}"), window, cx);
+                inp.set_value(format!("/draw-image\n{tweak}"), window, cx);
             });
             self.send_prompt(window, cx);
             return;
@@ -3672,7 +3672,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             });
         let Some(cards) = latest_cards else {
             self.status_text = SharedString::from(
-                "No snippet found in this session — use /draw <idea> or /comfy <prompt>",
+                "No snippet found in this session — use /draw-image or /create-image",
             );
             cx.notify();
             return;
@@ -3717,13 +3717,13 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             }
             return;
         }
-        // When an Image Edit source is attached above Prompt, send plain text or `/comfy\n<text>`
+        // When an Image Edit source is attached above Prompt, send plain text or `/create-image\n<text>`
         // directly to the active Image Edit workflow (Option 1 chained editing, zero LLM)!
         if let Some(edit_src) = self.comfy.editing_source_image.clone() {
             let edit_instruction = if let Some((spec, _)) = parse_slash_command(&raw)
-                && spec.cmd == "/comfy"
+                && spec.cmd == "/create-image"
             {
-                match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                match parse_comfy_multiline_command(&raw, "/create-image", &self.comfy.workflows) {
                     Ok(p) => Some(p.body),
                     Err(err) => {
                         self.status_text = SharedString::from(err.display_message());
@@ -3741,14 +3741,14 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                 return;
             }
         }
-        // When Pose subject reference(s) are attached above Prompt, send plain text or `/comfy`
+        // When Pose subject reference(s) are attached above Prompt, send plain text or `/create-image`
         // directly to the active Image Pose workflow with `{SUBJECT}` auto-prepend safety net!
         if !self.comfy.posing_source_images.is_empty() {
             let pose_srcs = self.comfy.posing_source_images.clone();
             let pose_parsed = if let Some((spec, _)) = parse_slash_command(&raw)
-                && spec.cmd == "/comfy"
+                && spec.cmd == "/create-image"
             {
-                match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                match parse_comfy_multiline_command(&raw, "/create-image", &self.comfy.workflows) {
                     Ok(p) => Some((p.body, p.overrides)),
                     Err(err) => {
                         self.status_text = SharedString::from(err.display_message());
@@ -3767,8 +3767,8 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             }
         }
         let (stored_user, clean_prompt, direct_overrides) =
-            if let Some((spec, _)) = parse_slash_command(&raw) && spec.cmd == "/comfy" {
-                match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+            if let Some((spec, _)) = parse_slash_command(&raw) && spec.cmd == "/create-image" {
+                match parse_comfy_multiline_command(&raw, "/create-image", &self.comfy.workflows) {
                     Ok(p) => (raw.clone(), p.body, p.overrides),
                     Err(err) => {
                         self.status_text = SharedString::from(err.display_message());
@@ -3779,7 +3779,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             } else if self.prompt.editing_turn.is_some() {
                 (raw.clone(), raw, RenderOverrides::default())
             } else {
-                (format!("/comfy\n{raw}"), raw, RenderOverrides::default())
+                (format!("/create-image\n{raw}"), raw, RenderOverrides::default())
             };
         self.prompt.input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
@@ -4578,7 +4578,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         cx.notify();
     }
 
-    /// Strips optional `/comfy ` prefix or ```` ```prompt ```` fence/directives from raw editor text
+    /// Strips optional `/create-image ` prefix or ```` ```prompt ```` fence/directives from raw editor text
     /// and syncs it directly as the session's Active Image Prompt (`User` source) without rendering.
     pub(crate) fn sync_prompt_editor_to_active_comfy(&mut self, cx: &mut Context<Self>) {
         let raw = self.prompt.input.read(cx).value().trim().to_string();
@@ -4588,9 +4588,9 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             return;
         }
         let cleaned = if let Some((spec, arg)) = parse_slash_command(&raw)
-            && spec.cmd == "/comfy"
+            && spec.cmd == "/create-image"
         {
-            parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows)
+            parse_comfy_multiline_command(&raw, "/create-image", &self.comfy.workflows)
                 .map(|p| p.body)
                 .unwrap_or(arg)
         } else if let Some(card) = extract_prompt_cards(&raw).into_iter().next() {

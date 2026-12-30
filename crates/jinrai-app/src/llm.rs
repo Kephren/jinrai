@@ -2680,18 +2680,18 @@ impl JinraiApp {
         }
         if !self.llm.online_enabled {
             self.status_text =
-                SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
+                SharedString::from("Enable Search (Ctrl+Shift+W) first to use /find-picture");
             cx.notify();
             return;
         }
         let clean = query.trim().to_string();
         if clean.is_empty() {
-            self.status_text = SharedString::from("Usage: /pic <subject>");
+            self.status_text = SharedString::from("Usage: /find-picture <subject>");
             cx.notify();
             return;
         }
         let session_id = self.active_session_id.clone();
-        let stored_user = format!("/pic {clean}");
+        let stored_user = format!("/find-picture {clean}");
         if let Some(ref uid) = in_place_user_turn_id {
             let _ = self.store.update_turn_content(uid, &stored_user);
             self.turns = self.store.list_turns(&session_id).unwrap_or_default();
@@ -2805,8 +2805,8 @@ impl JinraiApp {
                 return;
             }
             if let Some((spec, _)) = parse_slash_command(&raw) {
-                if spec.cmd == "/comfy" {
-                    match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                if spec.cmd == "/create-image" {
+                    match parse_comfy_multiline_command(&raw, "/create-image", &self.comfy.workflows) {
                         Ok(p) => {
                             self.dispatch_edit_image_from_prompt(edit_src, p.body, window, cx);
                         }
@@ -2824,8 +2824,8 @@ impl JinraiApp {
             }
         }
         // In Image Pose mode (subject reference image(s) attached above Prompt), Ctrl+Enter
-        // dispatches plain text (or `/comfy`) directly to ComfyUI Pose with `{SUBJECT}` safety net,
-        // while other slash commands (`/draft`, `/pose-image`, `/describe`, etc.) fall through.
+        // dispatches plain text (or `/create-image`) directly to ComfyUI Pose with `{SUBJECT}` safety net,
+        // while other slash commands (`/draft-prompt`, `/pose-image`, `/describe`, etc.) fall through.
         if !self.comfy.posing_source_images.is_empty() {
             let pose_srcs = self.comfy.posing_source_images.clone();
             let raw = self.prompt.input.read(cx).value().trim().to_string();
@@ -2837,8 +2837,8 @@ impl JinraiApp {
                 return;
             }
             if let Some((spec, _)) = parse_slash_command(&raw) {
-                if spec.cmd == "/comfy" {
-                    match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                if spec.cmd == "/create-image" {
+                    match parse_comfy_multiline_command(&raw, "/create-image", &self.comfy.workflows) {
                         Ok(p) => {
                             self.dispatch_pose_image_from_prompt(
                                 pose_srcs,
@@ -3919,7 +3919,7 @@ impl JinraiApp {
                                     );
                                     return;
                                 } else {
-                                    let warn_msg = "⚠ Model replied without a ```prompt card, so ComfyUI did not run. Use Alt+Enter or /comfy <prompt> to render directly.";
+                                    let warn_msg = "⚠ Model replied without a ```prompt card, so ComfyUI did not run. Use Alt+Enter or /create-image to render directly.";
                                     if let Ok(turn) = app.store.append_turn(
                                         &session_id,
                                         "error",

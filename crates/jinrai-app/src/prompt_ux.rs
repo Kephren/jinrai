@@ -1123,7 +1123,7 @@ impl JinraiApp {
                 self.run_offline_spark_turn(cat, window, cx);
                 true
             }
-            "/board" => {
+            "/moodboard" => {
                 self.handle_board_slash_command(args, window, cx);
                 true
             }
@@ -1178,7 +1178,7 @@ impl JinraiApp {
 
     /// Extracts Rust-validated `jinrai-action` blocks from an assistant reply:
     /// - Strictly non-destructive view actions (`auto_executable == true`) execute immediately.
-    /// - File-writing actions (`auto_executable == false`, e.g. `/export`, `/board`) are queued
+    /// - File-writing actions (`auto_executable == false`, e.g. `/export`, `/moodboard`) are queued
     ///   in `self.results.pending_llm_actions` for 1-click user confirmation.
     pub(crate) fn apply_validated_llm_actions_from_reply(
         &mut self,

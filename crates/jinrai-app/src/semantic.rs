@@ -1117,7 +1117,7 @@ impl JinraiApp {
             );
 
         // Engine mode toggle row: Fast (Model2Vec) | Hybrid Cascade | Precision (Candle CPU)
-        let mut mode_row = div().flex().items_center().gap_2();
+        let mut mode_row = div().flex().flex_wrap().items_center().gap_1p5();
         for (id_suffix, m) in [
             ("fast", SemanticEngineMode::Fast),
             ("hybrid", SemanticEngineMode::Hybrid),
@@ -1196,9 +1196,10 @@ impl JinraiApp {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap_3()
+                        .gap_2()
                         .child(
                             div()
                                 .flex_1()
@@ -1209,8 +1210,9 @@ impl JinraiApp {
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
                                                 .whitespace_nowrap()
@@ -1364,6 +1366,7 @@ impl JinraiApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
@@ -1372,8 +1375,9 @@ impl JinraiApp {
                             .flex_1()
                             .min_w_0()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(Icon::new(IconName::Search).small().text_color(theme.primary))
                             .child(
                                 div()

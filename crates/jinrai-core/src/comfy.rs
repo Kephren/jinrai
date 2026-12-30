@@ -1666,7 +1666,7 @@ impl ComfyMultilineError {
     }
 }
 
-/// Strictly parses a multiline Comfy slash command (`/comfy`, `/edit-image`, `/draw`, `/draft`):
+/// Strictly parses a multiline Studio slash command (`/create-image`, `/edit-image`, `/pose-image`, `/draw-image`, `/draft-prompt`):
 /// - **Line 1:** `/cmd [optional typed settings only]` (omitting settings uses configured defaults)
 /// - **Line 2+:** literal `<prompt>` / `<instruction>` / `<description>` (never scanned for flags)
 ///
@@ -1680,7 +1680,7 @@ pub fn parse_comfy_multiline_command(
     let body_name = match cmd_low.as_str() {
         "/edit-image" => "edit instruction",
         "/pose-image" => "pose prompt",
-        "/draw" | "/draft" => "image description",
+        "/draw-image" | "/draft-prompt" => "image description",
         _ => "image prompt",
     };
 
@@ -1775,7 +1775,7 @@ pub fn parse_comfy_multiline_command(
                 });
             }
             overrides = parsed;
-            if cmd_low == "/draft" && overrides.batch_count.is_some() {
+            if cmd_low == "/draft-prompt" && overrides.batch_count.is_some() {
                 return Err(ComfyMultilineError::UnknownHeaderToken {
                     cmd: cmd_low,
                     token: format!("x{}", overrides.batch_count.unwrap()),
@@ -2438,9 +2438,9 @@ pub fn sanitize_draw_render_prompt(llm_reply: &str) -> Option<String> {
     Some(plain)
 }
 
-/// When an LLM `/draw` or natural `render <prompt>` turn hallucinates a conversational reply
+/// When an LLM `/draw-image` or natural `render <prompt>` turn hallucinates a conversational reply
 /// ("I rendered it!") without outputting a fenced ```prompt block, extracts the user's own
-/// visual description from `user_prompt` (stripping leading `render`/`draw`/`comfy` verb and
+/// visual description from `user_prompt` (stripping leading `render`/`draw`/`create-image` verb and
 /// inline render overrides) so Jinr.ai can still render it cleanly in ComfyUI instead of failing.
 pub fn extract_direct_render_fallback_prompt(
     user_prompt: &str,
@@ -2449,7 +2449,7 @@ pub fn extract_direct_render_fallback_prompt(
     static LEAD_VERB_RE: OnceLock<Regex> = OnceLock::new();
     let lead_re = LEAD_VERB_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^(?:please\s+)?(?:/draw\s+|/comfy\s+|(?:re-?render|render|draw|paint|sketch|generate\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|picture|photo|illustration)(?:\s+of)?)\s+)(?:this\s+prompt[:\s-]+|prompt[:\s-]+)?",
+            r"(?i)^(?:please\s+)?(?:/draw-image\s+|/create-image\s+|(?:re-?render|render|draw|paint|sketch|generate\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|picture|photo|illustration)(?:\s+of)?)\s+)(?:this\s+prompt[:\s-]+|prompt[:\s-]+)?",
         )
         .unwrap()
     });

@@ -623,7 +623,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
             "Adjust each provider's Timeout dropdown (`Auto ✦`, presets, `Unlimited ∞`, or custom seconds) + `−`/`+` steppers to match your hardware or ISP, reorder with `↑`/`↓`, pin your Default with Star, and use Paste + Test for the 4-step preflight check (`Network -> Server -> Credentials -> Models`). Session Search (`Ctrl+Shift+W`) stays independent.",
         ],
         next_step: "Once connected, tune per-model Ctx/Temp/Rep or branch threads with [Fork].",
-        commands: &["/web", "/pic"],
+        commands: &["/web", "/find-picture"],
         shortcuts: &["Alt+A", "Alt+G", "Ctrl+Shift+W"],
         aliases: "start beginner setup privacy local offline online cloud api key oauth preflight timeout unlimited slow isp paste mismatch ollama llama-server lmstudio vllm jan koboldcpp sglang mlx lan scan discover reorder default openai claude gemini openrouter comfyui search",
         actions: &[
@@ -682,7 +682,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
         category: "Planning · Workspace",
         goal: "Organize project files with zero folder-setup friction, search everything in milliseconds, and pin exact slices into LLM context.",
         steps: &[
-            "Start saving or scaffolding right away (`/new`, `/save`, `/scaffold`, `/board`)—Jinrai auto-creates a clean session folder under `<Documents>/jinrai/<session>/`, or attach any existing folder via `Alt+W`.",
+            "Start saving or scaffolding right away (`/new`, `/save`, `/scaffold`, `/moodboard`)—Jinrai auto-creates a clean session folder under `<Documents>/jinrai/<session>/`, or attach any existing folder via `Alt+W`.",
             "Press `Ctrl+Shift+F` to search across **All**, **Guides**, **Workspace**, **Sessions**, and **Meta** scope filter tabs (press `Tab` / `Shift+Tab` to cycle tabs, or type `ws:`, `concept:`, `chat:`, `meta:`, `guide:`) with exact filename/title ranking boosts. Switch docs quickly with `Ctrl+P` or `Alt+[` / `Alt+]`.",
             "Click Pin on any search hit or Document header (or run `/pin file.md::section[intro]`) to add it to the Context Pin Tray, watching the live `tk` budget pill; run `/pin clear` when done.",
         ],
@@ -703,10 +703,10 @@ pub const PLAYBOOKS: &[Playbook] = &[
         category: "Core · Command IDE",
         goal: "Discover every slash command parameter live as you type—with zero memorization—and let assistants trigger safe view or confirmed export actions.",
         steps: &[
-            "Type any slash command followed by a space (e.g. `/export `, `/chart bar `, `/render 16:9 `, `/reverse-prompt `, `/go `) in the main Prompt, the floating `Alt+I` Smart Popup, or the Zen Companion to reveal the live Signature Help Strip highlighting the active parameter slot, checking off already-set options, and offering a 1-click `↵ Move to Line 2` fix on multiline Comfy commands (`/comfy`, `/edit-image`, `/pose-image`, `/draw`, `/draft`).",
+            "Type any slash command followed by a space (e.g. `/export `, `/chart bar `, `/render 16:9 `, `/reverse-prompt `, `/go `) in the main Prompt, the floating `Alt+I` Smart Popup, or the Zen Companion to reveal the live Signature Help Strip highlighting the active parameter slot, checking off already-set options, and offering a 1-click `↵ Move to Line 2` fix on multiline Studio commands (`/create-image`, `/edit-image`, `/pose-image`, `/draw-image`, `/draft-prompt`).",
             "Click `?` inside the `/` popup (or run `/commands` / open `F1 → Commands`) to browse every slash command by category with searchable, 1-click Yank multiline examples.",
             "Press `Ctrl+Space` (or click a quick chip on the signature strip) to insert live workspace files, Dataspace paths, CSV/Excel columns, sheets, or ComfyUI workflows—every item carries a full-word semantic badge (`[document]`, `[section]`, `[paragraph]`, `[sentence]`, `[word]`, `[column]`, `[row]`, `[cell]`, `[option]`).",
-            "Ask the assistant to plot, filter, jump, pin, or export—Rust-validated `jinrai-action` blocks auto-run read-only view commands (`/chart`, `/filter`, `/go`, `/pin`, `/deck`) and show a 1-click confirmation button for file-writing commands (`/export`, `/board`).",
+            "Ask the assistant to plot, filter, jump, pin, or export—Rust-validated `jinrai-action` blocks auto-run read-only view commands (`/chart`, `/filter`, `/go`, `/pin`, `/deck`) and show a 1-click confirmation button for file-writing commands (`/export`, `/moodboard`).",
         ],
         next_step: "Combine typed `/go` & `/yank` commands with 2D Dataspace breadcrumbs.",
         commands: &["/go", "/yank", "/export", "/chart", "/filter", "/render"],
@@ -862,10 +862,10 @@ pub const PLAYBOOKS: &[Playbook] = &[
         steps: &[
             "Run `/diverge --story <idea>` (or `--visual` / `--product`) for 4 contrasting angles with 1-click `[Yank]`, `[Branch]`, and `[+ Board]` actions.",
             "Open Deck -> Spark (`/deck spark`) for the 2x2 offline Constraint/Visual/Story/Palette board (press `1`-`4` to pin favorites and `r` to reroll), or Deck -> Word-Web (`/deck web <word>`).",
-            "Run `/mood <concept>` for a 3-frame storyboard and collect winners into `moodboard.md` via `[+ Board]` or `/board open`.",
+            "Run `/storyboard <concept>` for a 3-frame storyboard and collect winners into `moodboard.md` via `[+ Board]` or `/moodboard open`.",
         ],
         next_step: "Ready to draft chapters? Move into Focus / Zen Mode with a Manuscript scaffold.",
-        commands: &["/diverge", "/spark", "/mood", "/board", "/deck"],
+        commands: &["/diverge", "/spark", "/storyboard", "/moodboard", "/deck"],
         shortcuts: &["Alt+Shift+D", "Alt+Shift+[ / ]"],
         aliases: "brainstorm ideation creative inspire spark constraint word-web constellation moodboard storyboard",
         actions: &[
@@ -907,11 +907,11 @@ pub const PLAYBOOKS: &[Playbook] = &[
         goal: "Iterate smoothly between LLM caption drafting and direct manual edits without the LLM undoing your tweaks or flooding context.",
         steps: &[
             "Enable Diffusion (`Ctrl+Shift+G`) and press `Alt+X` (or click the swap icon) to flip the top bar into ComfyUI controls (Server, Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler, Negative).",
-            "Use `/draft <idea>` to iterate on wording without rendering, or `/draw <idea>` to craft & render once. Your current prompt stays synced in the Active Prompt strip above the editor (older prompt cards auto-fold after 3 turns).",
+            "Use `/draft-prompt` to iterate on wording without rendering, or `/draw-image` to craft & render once. Your current prompt stays synced in the Active Prompt strip above the editor (older prompt cards auto-fold after 3 turns).",
             "Yank the Active Prompt to hand-edit, hold `Alt` to preview direct routing and press `Alt+Enter` to render (or Pin to sync back to LLM context), and press `Alt+Shift+N` to set workflow/session Negative Prompts.",
         ],
         next_step: "Switch to Collage layout (`Alt+Shift+D`) to run Matrix sweeps and A/B Compare.",
-        commands: &["/draft", "/draw", "/render", "/comfy"],
+        commands: &["/draft-prompt", "/draw-image", "/render", "/create-image"],
         shortcuts: &["Ctrl+Shift+G", "Alt+X", "Alt+Enter", "Alt+Shift+N"],
         aliases: "start comfyui image diffusion active prompt folding negative prompt bar swap alt enter render caption",
         actions: &[
@@ -956,7 +956,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
             "Use multiline `/edit-image`, `/pose-image [workflow] [ar] [mp] [batch]` (Line 2+: prompt with `{SUBJECT}` — works across people, animals, vehicles, products, and objects while leaving outfits and custom finishes editable, auto-prepending `{SUBJECT}` if omitted and keeping your subject image pinned across poses), and `/upscale-image` directly from Prompt while the offline ComfyUI Linter checks Qwen, MOSS, and Pose `{SUBJECT}` craft. Re-render (`[◈ Re-render]`, `r`, `/render`, `Alt+Enter`) automatically honors the active Create, Edit, Pose, or Upscale mode.",
         ],
         next_step: "Pair Pose and Image Edit with `/critique` or `/compare` Vision reviews to iterate rapidly.",
-        commands: &["/edit-image", "/pose-image", "/upscale-image", "/comfy", "/render"],
+        commands: &["/edit-image", "/pose-image", "/upscale-image", "/create-image", "/render"],
         shortcuts: &["Alt+X", "Alt+G", "Ctrl+Shift+G"],
         aliases: "edit image pose subject {SUBJECT} qwen-pose upscale seedvr2 hybrid qwen-edit active image import gallery drag drop linter comfyui studio",
         actions: &[

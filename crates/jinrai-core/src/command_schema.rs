@@ -69,12 +69,12 @@ pub struct CommandSchema {
 }
 
 impl CommandSchema {
-    /// True for Comfy prompt commands whose Line 1 holds optional typed settings only and
+    /// True for Studio prompt commands whose Line 1 holds optional typed settings only and
     /// whose prompt/instruction body strictly begins on Line 2+ (`\n`).
     pub fn body_on_newline(&self) -> bool {
         matches!(
             self.cmd,
-            "/comfy" | "/edit-image" | "/pose-image" | "/draw" | "/draft"
+            "/create-image" | "/edit-image" | "/pose-image" | "/draw-image" | "/draft-prompt"
         )
     }
 
@@ -125,7 +125,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/comfy",
+        cmd: "/create-image",
         params: &[
             ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow (leave blank for configured default)" },
             ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio (16:9, 1:1, 4:3…)" },
@@ -169,7 +169,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/draw",
+        cmd: "/draw-image",
         params: &[
             ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow (leave blank for configured default)" },
             ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio (16:9, 1:1, 4:3…)" },
@@ -181,7 +181,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/draft",
+        cmd: "/draft-prompt",
         params: &[
             ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow context" },
             ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio hint" },
@@ -231,7 +231,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/pic",
+        cmd: "/find-picture",
         params: &[ParamSpec { name: "subject", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Real photo subject on Wikipedia/Wikimedia" }],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -356,16 +356,16 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: true,
     },
     CommandSchema {
-        cmd: "/mood",
+        cmd: "/storyboard",
         params: &[
             ParamSpec { name: "flag", kind: ParamKind::Enum(&["--go"]), required: false, unordered_token: true, hint: "Pass --go to auto-render all 3 storyboard frames" },
-            ParamSpec { name: "concept", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Visual concept for 3-frame mood strip" },
+            ParamSpec { name: "concept", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Visual concept for 3-frame storyboard" },
         ],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/board",
+        cmd: "/moodboard",
         params: &[
             ParamSpec { name: "action", kind: ParamKind::Enum(&["open", "add", "palette", "pin"]), required: false, unordered_token: false, hint: "Moodboard action: open | add <note> | palette #hex,... | pin" },
             ParamSpec { name: "value", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Note text or hex colors" },
@@ -471,8 +471,8 @@ pub struct ActiveSignatureHelp {
     pub param_chips: Vec<(String, bool, bool)>,
     pub active_hint: String,
     pub completions: Vec<CompletionItem>,
-    /// True when the user typed non-option prose on Line 1 of a multiline command (`/draw`,
-    /// `/draft`, `/comfy`, `/edit-image`, `/pose-image`) instead of starting Line 2 with Enter.
+    /// True when the user typed non-option prose on Line 1 of a multiline command (`/draw-image`,
+    /// `/draft-prompt`, `/create-image`, `/edit-image`, `/pose-image`) instead of starting Line 2 with Enter.
     pub is_warning: bool,
     /// 1-click `(fixed_prompt_text, cursor_after)` that inserts `\n` right before the first
     /// non-option word on Line 1 so prose moves cleanly onto Line 2.
@@ -1045,7 +1045,7 @@ pub struct ValidatedLlmAction {
 }
 
 /// Extracts and validates safe app actions from ```` ```jinrai-action ```` fenced blocks in an LLM
-/// reply. Rejects unknown commands, unsafe/destructive commands (`/comfy`, `/write`, `/save`, etc.),
+/// reply. Rejects unknown commands, unsafe/destructive commands (`/create-image`, `/write`, `/save`, etc.),
 /// missing required parameters, or invalid static enum values—zero brittle tool-calling loops.
 pub fn extract_validated_llm_actions(
     reply: &str,
@@ -1159,13 +1159,13 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Override aspect ratio, 2 MP resolution, and batch of 2 images",
             },
         ],
-        "/comfy" => &[
+        "/create-image" => &[
             CommandExample {
-                snippet: "/comfy 16:9 2mp\nA weathered Japanese coastal train station at golden hour, Kodak Portra 400",
+                snippet: "/create-image 16:9 2mp\nA weathered Japanese coastal train station at golden hour, Kodak Portra 400",
                 note: "Line 1 sets optional overrides; Line 2+ sends exact literal prompt to ComfyUI",
             },
             CommandExample {
-                snippet: "/comfy\nEditorial studio portrait in soft window light, 85mm f/1.8",
+                snippet: "/create-image\nEditorial studio portrait in soft window light, 85mm f/1.8",
                 note: "Use configured workflow & aspect defaults with an exact prompt on Line 2+",
             },
         ],
@@ -1199,19 +1199,19 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Upscale the Active Image with a specific workflow and 2× scale override",
             },
         ],
-        "/draw" => &[
+        "/draw-image" => &[
             CommandExample {
-                snippet: "/draw 16:9 2mp\nA quiet rain-soaked Tokyo alley with warm paper lanterns and puddles",
+                snippet: "/draw-image 16:9 2mp\nA quiet rain-soaked Tokyo alley with warm paper lanterns and puddles",
                 note: "Ask the LLM to craft an optimized prompt and render it once in ComfyUI",
             },
             CommandExample {
-                snippet: "/draw\nMinimalist mid-century coffee table book cover for an architecture monograph",
+                snippet: "/draw-image\nMinimalist mid-century coffee table book cover for an architecture monograph",
                 note: "Use configured ComfyUI settings and describe the image on Line 2+",
             },
         ],
-        "/draft" => &[
+        "/draft-prompt" => &[
             CommandExample {
-                snippet: "/draft 16:9\nBrutalist concrete lighthouse above dark Atlantic waves at dawn",
+                snippet: "/draft-prompt 16:9\nBrutalist concrete lighthouse above dark Atlantic waves at dawn",
                 note: "Collaborate with the LLM to refine an image prompt without rendering yet",
             },
         ],
@@ -1261,9 +1261,9 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Search the live web and summarize findings (never triggers image generation)",
             },
         ],
-        "/pic" => &[
+        "/find-picture" => &[
             CommandExample {
-                snippet: "/pic Fallingwater Frank Lloyd Wright",
+                snippet: "/find-picture Fallingwater Frank Lloyd Wright",
                 note: "Look up real reference photography on Wikipedia / Wikimedia",
             },
         ],
@@ -1417,19 +1417,19 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Roll a fresh color palette prompt card",
             },
         ],
-        "/mood" => &[
+        "/storyboard" => &[
             CommandExample {
-                snippet: "/mood --go Quiet coastal bakery before sunrise",
+                snippet: "/storyboard --go Quiet coastal bakery before sunrise",
                 note: "Draft a 3-frame storyboard and queue all 3 renders in ComfyUI",
             },
         ],
-        "/board" => &[
+        "/moodboard" => &[
             CommandExample {
-                snippet: "/board open",
+                snippet: "/moodboard open",
                 note: "Open the Workspace Mood & Idea Board",
             },
             CommandExample {
-                snippet: "/board palette #1E293B, #E2B857, #F8FAFC",
+                snippet: "/moodboard palette #1E293B, #E2B857, #F8FAFC",
                 note: "Append color swatches to the Workspace Moodboard",
             },
         ],
@@ -1658,7 +1658,7 @@ mod tests {
 /chart bar month revenue
 /deck gallery
 /export pdf business
-/comfy unsafe render attempt
+/create-image unsafe render attempt
 /chart bogus_type month revenue
 /chart bar month nonexistent_col
 /write delete everything

@@ -344,16 +344,16 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second answer"
         );
-        // Pull into non-empty prompt inserts at cursor (e.g. `/comfy ` + Ctrl+Shift+Up)
+        // Pull into non-empty prompt inserts at cursor (e.g. `/create-image ` + Ctrl+Shift+Up)
         app_entity.update(cx, |app, cx| {
-            app.set_prompt_text_at_end("/comfy ".into(), true, window, cx);
+            app.set_prompt_text_at_end("/create-image ".into(), true, window, cx);
         });
         window.render_frame(cx);
         window.press("ctrl-shift-up", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "/comfy Second answer"
+            "/create-image Second answer"
         );
 
         // 5. Delete last entry pair removes both "Second question" & "Second answer"
@@ -4040,10 +4040,10 @@ fn slash_commands_help_popover_filters_categories_and_yanks_multiline_examples(
             Some(HelpModalKind::Commands)
         );
         assert!(window.find("help-commands-scroll").visible());
-        assert!(window.find("help-cmd-cat-comfy").visible());
+        assert!(window.find("help-cmd-cat-studio").visible());
 
-        // 3. Filtering by category narrows cards to Comfy only
-        window.click("help-cmd-cat-comfy", cx);
+        // 3. Filtering by category narrows cards to Studio only
+        window.click("help-cmd-cat-studio", cx);
         window.render_frame(cx);
         assert!(window.find("help-cmd-card-edit-image").visible());
         assert!(window.try_find("help-cmd-card-export").is_none());

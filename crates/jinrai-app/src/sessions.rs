@@ -337,7 +337,7 @@ impl JinraiApp {
             self.sync_vim_cursor(cx);
         }
         let is_comfy_entry = parse_slash_command(&target.content)
-            .map(|(s, _)| matches!(s.cmd, "/comfy" | "/render"))
+            .map(|(s, _)| matches!(s.cmd, "/create-image" | "/render"))
             .unwrap_or(false)
             || self
                 .turns
@@ -764,7 +764,7 @@ impl JinraiApp {
                     return;
                 }
                 let clean_visual = strip_markdown_to_plain_text(&card.prompt_text());
-                let draw_cmd = format!("/draw\n{clean_visual}");
+                let draw_cmd = format!("/draw-image\n{clean_visual}");
                 self.prompt.input.update(cx, |ed, cx| ed.set_value(draw_cmd, window, cx));
                 self.send_prompt(window, cx);
             }
@@ -1000,7 +1000,7 @@ impl JinraiApp {
                 .and_then(|t| {
                     if t.role == "user" {
                         if let Some((spec, arg)) = parse_slash_command(t.content.trim())
-                            && spec.cmd == "/comfy"
+                            && spec.cmd == "/create-image"
                             && !arg.trim().is_empty()
                         {
                             return Some(arg.trim().to_string());
@@ -2137,7 +2137,7 @@ impl JinraiApp {
         self.llm.online_enabled = !self.llm.online_enabled;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.llm.online_enabled {
-            "Search ON — /web & /pic enabled for this session (independent of Global Online)"
+            "Search ON — /web & /find-picture enabled for this session (independent of Global Online)"
         } else {
             "Search OFF — web & photo search disabled for this session"
         });
@@ -4486,7 +4486,7 @@ impl JinraiApp {
             let cfg_display = display_config_subpath("config.toml");
             let db_display = display_data_subpath("jinrai.db");
             let quick_hints = sc_hint(
-                "- **Quick Start:** Press **`Ctrl+Enter`** to send • Type **`/`** for commands (`/new`, `/scaffold`, `/draw`, `/web`, `/guide`)\n- **Providers & Privacy:** Local/LAN servers work immediately; for cloud APIs toggle **Global `Online`** ON (top-left) and open **Providers (`Alt+A`)** (with per-provider **Timeout**)\n- **Docs, Images & Help:** Workspace **`Alt+W`** • ComfyUI **`Alt+G`** • Offline Dictionary **`Alt+L`** • Interactive Guides **`F1`** • Shortcuts **`Ctrl+/`**",
+                "- **Quick Start:** Press **`Ctrl+Enter`** to send • Type **`/`** for commands (`/new`, `/scaffold`, `/draw-image`, `/web`, `/guide`)\n- **Providers & Privacy:** Local/LAN servers work immediately; for cloud APIs toggle **Global `Online`** ON (top-left) and open **Providers (`Alt+A`)** (with per-provider **Timeout**)\n- **Docs, Images & Help:** Workspace **`Alt+W`** • ComfyUI **`Alt+G`** • Offline Dictionary **`Alt+L`** • Interactive Guides **`F1`** • Shortcuts **`Ctrl+/`**",
             );
             return format!(
                 "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`) • **Model:** `{}`\n- **Config:** `{cfg_display}` • **Sessions:** `{db_display}`\n{quick_hints}\n",
@@ -4519,7 +4519,7 @@ impl JinraiApp {
                         }
                     };
                     let direct_comfy_arg = parse_slash_command(t.content.trim())
-                        .filter(|(spec, arg)| spec.cmd == "/comfy" && !arg.trim().is_empty())
+                        .filter(|(spec, arg)| spec.cmd == "/create-image" && !arg.trim().is_empty())
                         .map(|(_, arg)| arg);
                     if let Some(comfy_arg) = direct_comfy_arg {
                         let is_active_comfy = self

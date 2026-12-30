@@ -58,17 +58,17 @@ impl JinraiApp {
             self.record_prompt_history_entry(&prompt);
             let is_editing = self.prompt.editing_turn.is_some();
             match spec.cmd {
-                "/comfy" => {
+                "/create-image" => {
                     if !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
-                            "Enable Diffusion (Ctrl+Shift+G) first to use /comfy",
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /create-image",
                         );
                         cx.notify();
                         return None;
                     }
                     let parsed = match parse_comfy_multiline_command(
                         prompt,
-                        "/comfy",
+                        "/create-image",
                         &self.comfy.workflows,
                     ) {
                         Ok(p) => p,
@@ -318,15 +318,15 @@ impl JinraiApp {
                     self.render_latest_prompt_card(&arg, in_place_uid, window, cx);
                     return None;
                 }
-                "/pic" => {
+                "/find-picture" => {
                     if !self.llm.online_enabled {
                         self.status_text =
-                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
+                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /find-picture");
                         cx.notify();
                         return None;
                     }
                     if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /pic <subject>");
+                        self.status_text = SharedString::from("Usage: /find-picture <subject>");
                         cx.notify();
                         return None;
                     }
@@ -343,17 +343,17 @@ impl JinraiApp {
                     self.run_pic_lookup(arg, in_place_uid, window, cx);
                     return None;
                 }
-                "/draw" => {
+                "/draw-image" => {
                     if !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
-                            "Enable Diffusion (Ctrl+Shift+G) first to use /draw",
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /draw-image",
                         );
                         cx.notify();
                         return None;
                     }
                     let parsed = match parse_comfy_multiline_command(
                         prompt,
-                        "/draw",
+                        "/draw-image",
                         &self.comfy.workflows,
                     ) {
                         Ok(p) => p,
@@ -470,16 +470,16 @@ impl JinraiApp {
                     };
                     *prompt = format!("/diverge ({}) {}", req.preset.flag_name(), req.seed);
                 }
-                "/mood" => {
+                "/storyboard" => {
                     let req = parse_mood_args(&arg);
                     if req.concept.is_empty() {
-                        self.status_text = SharedString::from("Usage: /mood [--go] <concept>");
+                        self.status_text = SharedString::from("Usage: /storyboard [--go] <concept>");
                         cx.notify();
                         return None;
                     }
                     if req.auto_render && !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
-                            "Enable Diffusion (Ctrl+Shift+G) first to use /mood --go",
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /storyboard --go",
                         );
                         cx.notify();
                         return None;
@@ -489,15 +489,15 @@ impl JinraiApp {
                     extra_system_prompt = Some(build_mood_strip_system_prompt());
                     reply_turn_kind = TurnKind::Mood;
                     *prompt = if req.auto_render {
-                        format!("/mood --go {}", req.concept)
+                        format!("/storyboard --go {}", req.concept)
                     } else {
-                        format!("/mood {}", req.concept)
+                        format!("/storyboard {}", req.concept)
                     };
                 }
-                "/draft" => {
+                "/draft-prompt" => {
                     let parsed = match parse_comfy_multiline_command(
                         prompt,
-                        "/draft",
+                        "/draft-prompt",
                         &self.comfy.workflows,
                     ) {
                         Ok(p) => p,
@@ -971,7 +971,7 @@ impl JinraiApp {
                             self.run_offline_spark_turn(cat, Some(window), cx);
                             return None;
                         }
-                        "/board" => {
+                        "/moodboard" => {
                             self.handle_board_slash_command(&arg, Some(window), cx);
                             return None;
                         }
@@ -1655,8 +1655,10 @@ impl JinraiApp {
                             .cloned()
                     });
                 let in_place_uid = if let Some(u_turn) = paired_user_turn {
-                    let stored = if u_turn.content.trim_start().starts_with("/comfy") {
-                        format!("/comfy\n{new_img_prompt}")
+                    let stored = if u_turn.content.trim_start().starts_with("/create-image")
+                        || u_turn.content.trim_start().starts_with("/comfy")
+                    {
+                        format!("/create-image\n{new_img_prompt}")
                     } else {
                         new_img_prompt.clone()
                     };
@@ -1668,7 +1670,7 @@ impl JinraiApp {
                     if let Ok(turn) = self.store.append_turn(
                         &session_id,
                         "user",
-                        &format!("/comfy\n{new_img_prompt}"),
+                        &format!("/create-image\n{new_img_prompt}"),
                         "",
                         "",
                     ) {

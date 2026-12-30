@@ -1561,7 +1561,7 @@ impl JinraiApp {
 
         if self.deck.items.is_empty() {
             let empty_msg = match self.deck.scope {
-                DeckScope::Session => "No renders in this session yet — render with /comfy, /render, or Deck → Matrix.",
+                DeckScope::Session => "No renders in this session yet — render with /create-image, /render, or Deck → Matrix.",
                 DeckScope::Starred => "No favorites in this session yet — click ★ on any render to save it here.",
                 DeckScope::All => "No rendered images found in your ComfyUI output folder.",
                 DeckScope::Trash => "Trash is empty for this session.",

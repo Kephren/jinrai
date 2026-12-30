@@ -1893,7 +1893,7 @@ impl JinraiApp {
                             .text_base()
                             .text_color(theme.foreground)
                             .child(
-                                "Privacy notice: When you select an external provider, your prompts, conversation history, and active workspace document excerpts will be sent to that provider outside your local network. (Per-session Search /web & /pic remains independent.)",
+                                "Privacy notice: When you select an external provider, your prompts, conversation history, and active workspace document excerpts will be sent to that provider outside your local network. (Per-session Search /web & /find-picture remains independent.)",
                             ),
                     )
                     .child(
@@ -2064,8 +2064,8 @@ impl JinraiApp {
                     ModalKind::Providers,
                     div()
                         .id("jinrai-comfy-panel")
-                        .p_4()
-                        .gap_2p5()
+                        .p_3p5()
+                        .gap_2()
                         .flex()
                         .flex_col()
                         .rounded_lg()
@@ -2133,19 +2133,22 @@ impl JinraiApp {
                         )
                     .child(
                         div()
+                            .id("providers-modal-tab-bar")
+                            .test_support()
                             .flex_shrink_0()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .pb_1()
+                            .gap_1p5()
+                            .pb_1p5()
                             .border_b_1()
                             .border_color(theme.border)
                             .child({
                                 let b = Button::new("providers-tab-llm")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::PlugZap))
-                                    .label("LLM Providers")
-                                    .tooltip(sc_hint("Configure Ollama, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
+                                    .label("LLM")
+                                    .tooltip(sc_hint("LLM Providers: Ollama, llama-server, LM Studio, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.llm.providers_modal_tab = ProvidersModalTab::Llm;
                                         this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
@@ -2155,12 +2158,13 @@ impl JinraiApp {
                                     }));
                                 if is_llm_tab { b.primary() } else { b.outline() }
                             })
+                            .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
                             .child({
                                 let b = Button::new("providers-tab-comfy")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Paintbrush))
-                                    .label("Image Create")
-                                    .tooltip(sc_hint("ComfyUI servers & Image Create (Alt+G)\nWorkflows, steps, CFG & aspect ratios"))
+                                    .label("Create")
+                                    .tooltip(sc_hint("ComfyUI Servers & Image Create workflows (Alt+G)\nServers, limits, workflows & output folder"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
                                         if matches!(
@@ -2183,7 +2187,7 @@ impl JinraiApp {
                                 let b = Button::new("providers-tab-comfy-edit")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Pencil))
-                                    .label("Image Edit")
+                                    .label("Edit")
                                     .tooltip("ComfyUI Image Edit workflows\ne.g. Qwen-Image-Edit, resolution & defaults")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
@@ -2206,7 +2210,7 @@ impl JinraiApp {
                                 let b = Button::new("providers-tab-comfy-pose")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Focus))
-                                    .label("Image Pose")
+                                    .label("Pose")
                                     .tooltip("ComfyUI Image Pose workflows\ne.g. Qwen-Pose ({SUBJECT}), aspect, MP & defaults")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
@@ -2229,7 +2233,7 @@ impl JinraiApp {
                                 let b = Button::new("providers-tab-comfy-upscale")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Scaling))
-                                    .label("Image Upscale")
+                                    .label("Upscale")
                                     .tooltip("ComfyUI Image Upscale workflows\ne.g. SeedVR2, Hybrid Upscale & scale defaults")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
@@ -2248,11 +2252,12 @@ impl JinraiApp {
                                     }));
                                 if is_comfy_upscale_tab { b.primary() } else { b.outline() }
                             })
+                            .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
                             .child({
                                 let b = Button::new("providers-tab-semantic")
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Search))
-                                    .label("Semantic Search")
+                                    .label("Semantic")
                                     .tooltip("100% offline CPU Semantic Search\n0 MB VRAM & local vector caches")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
@@ -2276,29 +2281,38 @@ impl JinraiApp {
                                     .id("jinrai-providers-body-scroll")
                                     .test_support()
                                     .flex_1()
-                                    .when(is_comfy_tab || is_comfy_edit_tab || is_comfy_upscale_tab, |el| {
-                                        let drop_primary = theme.primary;
-                                        el.drag_over::<ExternalPaths>(move |style, _, _, _| {
-                                            style
-                                                .border_2()
-                                                .border_color(drop_primary)
-                                                .bg(drop_primary.opacity(0.08))
-                                        })
-                                        .on_drop::<ExternalPaths>(cx.listener(
-                                            |this, paths: &ExternalPaths, _, cx| {
-                                                this.import_comfy_workflow_paths(paths.paths(), cx);
-                                            },
-                                        ))
-                                    })
+                                    .when(
+                                        is_comfy_tab
+                                            || is_comfy_edit_tab
+                                            || is_comfy_pose_tab
+                                            || is_comfy_upscale_tab,
+                                        |el| {
+                                            let drop_primary = theme.primary;
+                                            el.drag_over::<ExternalPaths>(move |style, _, _, _| {
+                                                style
+                                                    .border_2()
+                                                    .border_color(drop_primary)
+                                                    .bg(drop_primary.opacity(0.08))
+                                            })
+                                            .on_drop::<ExternalPaths>(cx.listener(
+                                                |this, paths: &ExternalPaths, _, cx| {
+                                                    this.import_comfy_workflow_paths(
+                                                        paths.paths(),
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                        },
+                                    )
                                     .min_h_0()
                                     .w_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.llm.providers_scroll)
                                     .pr_3()
-                                    .pb_3()
+                                    .pb_2()
                                     .flex()
                                     .flex_col()
-                                    .gap_2p5()
+                                    .gap_2()
                     .when(is_llm_tab, |el| {
                         let edited_prov_obj = self
                             .config
@@ -2326,11 +2340,13 @@ impl JinraiApp {
                         el.child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(90.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Provider"),
@@ -2439,7 +2455,8 @@ impl JinraiApp {
                                         .gap_2()
                                         .child(
                                             div()
-                                                .w(px(90.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Quick Sign-In"),
@@ -2476,11 +2493,13 @@ impl JinraiApp {
                             el2.child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .child(
                                         div()
-                                            .w(px(90.))
+                                            .w(px(108.))
+                                            .flex_shrink_0()
                                             .text_base()
                                             .text_color(theme.muted_foreground)
                                             .child("API Key"),
@@ -2593,11 +2612,13 @@ impl JinraiApp {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(90.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Timeout"),
@@ -2701,10 +2722,11 @@ impl JinraiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .child(
                                         div()
-                                            .w(px(90.))
+                                            .w(px(108.))
+                                            .flex_shrink_0()
                                             .text_base()
                                             .text_color(theme.muted_foreground)
                                             .child("Name"),
@@ -2722,10 +2744,11 @@ impl JinraiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .child(
                                         div()
-                                            .w(px(90.))
+                                            .w(px(108.))
+                                            .flex_shrink_0()
                                             .text_base()
                                             .text_color(theme.muted_foreground)
                                             .child("Protocol"),
@@ -2735,11 +2758,13 @@ impl JinraiApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .child(
                                         div()
-                                            .w(px(90.))
+                                            .w(px(108.))
+                                            .flex_shrink_0()
                                             .text_base()
                                             .text_color(theme.muted_foreground)
                                             .child("Base URL"),
@@ -2809,7 +2834,8 @@ impl JinraiApp {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .w(px(90.))
+                                                    .w(px(108.))
+                                                    .flex_shrink_0()
                                                     .text_base()
                                                     .text_color(theme.muted_foreground)
                                                     .child("OAuth ID"),
@@ -2830,7 +2856,8 @@ impl JinraiApp {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .w(px(90.))
+                                                    .w(px(108.))
+                                                    .flex_shrink_0()
                                                     .text_base()
                                                     .text_color(theme.muted_foreground)
                                                     .child("Client Secret"),
@@ -2855,7 +2882,8 @@ impl JinraiApp {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .w(px(90.))
+                                                    .w(px(108.))
+                                                    .flex_shrink_0()
                                                     .text_base()
                                                     .text_color(theme.muted_foreground)
                                                     .child("Browser Auth"),
@@ -2944,7 +2972,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .w(px(160.))
+                                                .w(px(136.))
                                                 .flex_shrink_0()
                                                 .font_semibold()
                                                 .text_base()
@@ -3063,18 +3091,14 @@ impl JinraiApp {
                             .map(|s| s.prefix.clone());
                         el.child(
                             div()
-                                .text_base()
-                                .text_color(theme.muted_foreground)
-                                .child(format!("Workflows: {wf_dir_label}")),
-                        )
-                        .child(
-                            div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(100.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Server"),
@@ -3137,10 +3161,11 @@ impl JinraiApp {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(100.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Name"),
@@ -3157,11 +3182,13 @@ impl JinraiApp {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(100.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Server URL"),
@@ -3176,6 +3203,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .px_2()
                                         .py_0p5()
                                         .rounded_sm()
@@ -3209,9 +3237,10 @@ impl JinraiApp {
                             el2.child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_1p5()
-                                    .pl(px(108.))
+                                    .pl(px(114.))
                                     .child(
                                         Button::new("comfy-host-local-btn")
                                             .outline()
@@ -3258,10 +3287,11 @@ impl JinraiApp {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(100.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Auth"),
@@ -3279,10 +3309,11 @@ impl JinraiApp {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_2()
+                                            .gap_1p5()
                                             .child(
                                                 div()
-                                                    .w(px(100.))
+                                                    .w(px(108.))
+                                                    .flex_shrink_0()
                                                     .text_base()
                                                     .text_color(theme.muted_foreground)
                                                     .child(
@@ -3310,10 +3341,11 @@ impl JinraiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .child(
                                         div()
-                                            .w(px(100.))
+                                            .w(px(108.))
+                                            .flex_shrink_0()
                                             .text_base()
                                             .text_color(theme.muted_foreground)
                                             .child("Secret Token"),
@@ -3354,11 +3386,13 @@ impl JinraiApp {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(100.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Timeout"),
@@ -3433,11 +3467,13 @@ impl JinraiApp {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(100.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Max MP cap"),
@@ -3452,7 +3488,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .ml_3()
+                                        .ml_2()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Thumb px"),
@@ -3460,8 +3496,7 @@ impl JinraiApp {
                                 .child(
                                     div()
                                         .id("comfy-thumb-select-wrap")
-                                        .flex_1()
-                                        .min_w_0()
+                                        .w(px(120.))
                                         .tooltip(|window, cx| {
                                             build_tooltip(
                                                 "Max inline preview thumbnail size (px)",
@@ -3473,9 +3508,39 @@ impl JinraiApp {
                                             Select::new(&self.comfy.thumb_select)
                                                 .small()
                                                 .text_base()
-                                                .menu_width(self.select_menu_width(112.))
+                                                .menu_width(self.select_menu_width(120.))
                                                 .w_full(),
                                         ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .w(px(108.))
+                                        .flex_shrink_0()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Workflows"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(theme.secondary.opacity(0.5))
+                                        .border_1()
+                                        .border_color(theme.border.opacity(0.7))
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .truncate()
+                                        .child(wf_dir_label.clone()),
                                 )
                                 .child(
                                     Button::new("comfy-wf-import-btn")
@@ -3567,16 +3632,18 @@ impl JinraiApp {
                                 .border_color(theme.border)
                                 .text_base()
                                 .text_color(theme.muted_foreground)
-                                .child("Live Workflow, Aspect Ratio, MP, Batch, Steps, CFG, Sampler & Scheduler controls are on the Comfy Bar (⇄) and saved per workflow."),
+                                .child("Live Workflow, Aspect Ratio, MP, Batch, Steps, CFG, Sampler & Scheduler controls are on the Top Bar (Alt+X) and saved per workflow."),
                         )
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
-                                        .w(px(100.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .text_base()
                                         .text_color(theme.muted_foreground)
                                         .child("Output Dir"),
@@ -3727,10 +3794,11 @@ impl JinraiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Edit Workflow"),
@@ -3754,10 +3822,11 @@ impl JinraiApp {
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Resolution"),
@@ -3775,7 +3844,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .ml_3()
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Batch"),
@@ -3791,7 +3860,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .ml_3()
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Steps"),
@@ -3807,7 +3876,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .ml_3()
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("CFG"),
@@ -3827,10 +3896,11 @@ impl JinraiApp {
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Sampler"),
@@ -3838,7 +3908,7 @@ impl JinraiApp {
                                         .child(div().w(px(164.)).child(sampler_trigger))
                                         .child(
                                             div()
-                                                .ml_3()
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Scheduler"),
@@ -4067,37 +4137,51 @@ impl JinraiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
-                                                .child("Active Workflow"),
+                                                .child("Pose Workflow"),
                                         )
                                         .child(div().flex_1().min_w_0().child(pose_wf_trigger)),
                                 )
                                 .child(
                                     div()
-                                        .pl(px(128.))
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme.secondary.opacity(0.45))
+                                        .border_1()
+                                        .border_color(theme.border.opacity(0.7))
                                         .text_base()
                                         .text_color(theme.muted_foreground)
-                                        .child(summary_txt),
+                                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
-                                                .child("Canvas & Batch"),
+                                                .child("Canvas"),
                                         )
                                         .child(div().w(px(124.)).child(ar_trigger))
+                                        .child(
+                                            div()
+                                                .ml_2()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("MP"),
+                                        )
                                         .child(
                                             div().w(px(96.)).child(
                                                 Select::new(&self.comfy.mp_select)
@@ -4109,13 +4193,54 @@ impl JinraiApp {
                                             ),
                                         )
                                         .child(
-                                            div().w(px(86.)).child(
+                                            div()
+                                                .ml_2()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Batch"),
+                                        )
+                                        .child(
+                                            div().w(px(76.)).child(
                                                 Select::new(&self.comfy.batch_select)
                                                     .id("comfy-pose-modal-batch-select")
                                                     .small()
                                                     .text_base()
                                                     .accessibility_label("Pose Batch Count")
                                                     .menu_width(self.select_menu_width(92.)),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_2()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Steps"),
+                                        )
+                                        .child(
+                                            div().w(px(86.)).child(
+                                                Select::new(&self.comfy.steps_select)
+                                                    .id("comfy-pose-modal-steps-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Pose Steps")
+                                                    .menu_width(self.select_menu_width(108.)),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_2()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("CFG"),
+                                        )
+                                        .child(
+                                            div().w(px(90.)).child(
+                                                Select::new(&self.comfy.cfg_select)
+                                                    .id("comfy-pose-modal-cfg-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Pose CFG")
+                                                    .menu_width(self.select_menu_width(112.)),
                                             ),
                                         ),
                                 )
@@ -4124,60 +4249,31 @@ impl JinraiApp {
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
-                                                .child("Sampling"),
+                                                .child("Sampler"),
                                         )
-                                        .child(
-                                            div().w(px(96.)).child(
-                                                Select::new(&self.comfy.steps_select)
-                                                    .id("comfy-pose-modal-steps-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .accessibility_label("Pose Steps")
-                                                    .menu_width(self.select_menu_width(116.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div().w(px(92.)).child(
-                                                Select::new(&self.comfy.cfg_select)
-                                                    .id("comfy-pose-modal-cfg-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .accessibility_label("Pose CFG")
-                                                    .menu_width(self.select_menu_width(110.)),
-                                            ),
-                                        )
-                                        .child(div().w(px(132.)).child(sampler_trigger))
-                                        .child(div().w(px(124.)).child(scheduler_trigger)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
+                                        .child(div().w(px(164.)).child(sampler_trigger))
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
-                                                .child("Negative Prompt"),
+                                                .child("Scheduler"),
                                         )
+                                        .child(div().w(px(148.)).child(scheduler_trigger))
                                         .child(
                                             Button::new("comfy-pose-modal-neg-btn")
                                                 .outline()
                                                 .large().h(px(28.)).px_2()
                                                 .disabled(!neg_supported)
                                                 .icon(Icon::new(IconName::CircleMinus))
-                                                .label(if neg_supported {
-                                                    "Edit Workflow Negative…"
-                                                } else {
-                                                    "Workflow has no negative input"
-                                                })
+                                                .label("Negative…")
                                                 .tooltip(neg_preview)
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.open_negative_prompt_popover(
@@ -4190,15 +4286,30 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .pt_1()
+                                        .mt_1()
                                         .text_base()
                                         .font_semibold()
-                                        .text_color(theme.muted_foreground)
+                                        .text_color(theme.foreground)
                                         .child(format!(
-                                            "Detected Image Pose Workflows ({})",
+                                            "Discovered Image Pose Workflows ({})",
                                             pose_wfs.len()
                                         )),
                                 )
+                                .when(pose_wfs.is_empty(), |box_el| {
+                                    box_el.child(
+                                        div()
+                                            .p_3()
+                                            .rounded_md()
+                                            .bg(theme.secondary.opacity(0.45))
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "No Image Pose workflows found in {wf_dir_label}. Export an API workflow JSON with a subject LoadImage/MultiSelectSubjectImages node and `{{SUBJECT}}` prompt substitution, or install sample templates on the Create tab."
+                                            )),
+                                    )
+                                })
                                 .children(pose_wfs.into_iter().map(|wf| {
                                     let is_active =
                                         active_pose_stem.as_deref() == Some(wf.stem.as_str());
@@ -4209,7 +4320,7 @@ impl JinraiApp {
                                         .cursor_pointer()
                                         .px_2p5()
                                         .py_1p5()
-                                        .rounded_sm()
+                                        .rounded_md()
                                         .border_1()
                                         .border_color(if is_active {
                                             theme.primary
@@ -4217,7 +4328,7 @@ impl JinraiApp {
                                             theme.border
                                         })
                                         .bg(if is_active {
-                                            theme.primary.opacity(0.1)
+                                            theme.primary.opacity(0.12)
                                         } else {
                                             theme.secondary.opacity(0.35)
                                         })
@@ -4368,10 +4479,11 @@ impl JinraiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Upscale Flow"),
@@ -4395,10 +4507,11 @@ impl JinraiApp {
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Scale Factor"),
@@ -4416,7 +4529,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .ml_3()
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Steps"),
@@ -4432,7 +4545,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .ml_3()
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("CFG"),
@@ -4452,10 +4565,11 @@ impl JinraiApp {
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .child(
                                             div()
-                                                .w(px(120.))
+                                                .w(px(108.))
+                                                .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Sampler"),
@@ -4463,7 +4577,7 @@ impl JinraiApp {
                                         .child(div().w(px(164.)).child(sampler_trigger))
                                         .child(
                                             div()
-                                                .ml_3()
+                                                .ml_2()
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child("Scheduler"),
@@ -4720,14 +4834,16 @@ impl JinraiApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_1p5()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_1p5()
                             .child(
@@ -6399,7 +6515,7 @@ impl JinraiApp {
             let primary_fg = cx.theme().primary_foreground;
             let categories: &[Option<&'static str>] = &[
                 None,
-                Some("Comfy"),
+                Some("Studio"),
                 Some("Vision"),
                 Some("Web"),
                 Some("Workspace"),

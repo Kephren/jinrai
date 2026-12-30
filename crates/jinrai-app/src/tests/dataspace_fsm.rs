@@ -1909,9 +1909,9 @@ fn phase_1_2_typed_command_signature_strip_live_completions_and_validated_llm_ac
         // 4. Rust-validated LLM `jinrai-action` block:
         //    - `/filter region=US` auto-executes safely
         //    - `/export html` queues in `jinrai-llm-actions-bar` (never silently writes files!)
-        //    - `/comfy hack` is strictly rejected
+        //    - `/create-image hack` is strictly rejected
         let llm_reply =
-            "Here you go:\n```jinrai-action\n/filter region=US\n/export html\n/comfy hack\n```\n";
+            "Here you go:\n```jinrai-action\n/filter region=US\n/export html\n/create-image hack\n```\n";
         app_entity.update(cx, |app, cx| {
             app.apply_validated_llm_actions_from_reply(llm_reply, Some(window), cx);
         });

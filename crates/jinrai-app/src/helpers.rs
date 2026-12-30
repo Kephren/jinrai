@@ -627,7 +627,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
 | `Ctrl+Shift+G` | Toggle Diffusion / ComfyUI |
-| `Ctrl+Shift+W` | Toggle per-session Search (`/web` & `/pic` — independent of Global Online) |
+| `Ctrl+Shift+W` | Toggle per-session Search (`/web` & `/find-picture` — independent of Global Online) |
 | `Alt+A` | Open Unified Providers modal (LLM Providers tab) |
 | `Alt+M` | Focus Model dropdown |
 | `Alt+P` | Preload active model into VRAM |
@@ -1207,7 +1207,7 @@ pub(crate) fn build_code_block_action_bar(
                             let y = yank_txt.clone();
                             app.update(cx, |this, cx| {
                                 this.pull_text_into_prompt(
-                                    format!("/comfy\n{y}"),
+                                    format!("/create-image\n{y}"),
                                     "Yanked prompt into Prompt for Comfy Lint triage (F8)",
                                     window,
                                     cx,
@@ -1976,7 +1976,7 @@ pub(crate) fn build_active_comfy_prompt_system_message(
 
 /// Builds the LLM chat message history from persisted turns while strictly excluding:
 /// - `role == "error"` failure notes and the failed `user` prompt right before them
-/// - `TurnKind::ComfyRender` image turns (and direct `/comfy` prompts whose only reply is a
+/// - `TurnKind::ComfyRender` image turns (and direct `/create-image` prompts whose only reply is a
 ///   ComfyUI render) so rendered images stay in session history & Deck without polluting LLM context
 /// - Poisoned binary-`jinrai-file` / XML workbook turns and hollow prose-only document edit turns
 ///   (where the user requested an edit to a table/structured file but the assistant emitted no edit

@@ -2111,7 +2111,7 @@ impl JinraiApp {
                                 "Search",
                                 self.llm.online_enabled,
                                 false,
-                                "Per-session web & photo search (/web, /pic) — independent of Global Online (Ctrl+Shift+W)",
+                                "Per-session web & photo search (/web, /find-picture) — independent of Global Online (Ctrl+Shift+W)",
                                 |this, _, _, cx| this.toggle_online(cx),
                                 cx,
                             )),
@@ -3034,7 +3034,7 @@ impl JinraiApp {
                     "● Comfy Session".to_string()
                 };
                 let preview = if active_text.is_empty() {
-                    sc_hint("No active prompt yet — type & pin, or run Alt+Enter / /draw")
+                    sc_hint("No active prompt yet — type & pin, or run Alt+Enter / /draw-image")
                 } else {
                     let one_line: String = active_text
                         .split_whitespace()
@@ -8357,7 +8357,7 @@ impl JinraiApp {
     }
 
     /// Phase 1.2: Rust-Validated LLM Action Bar for 1-click confirmed assistant commands
-    /// (such as file-writing `/export` or `/board`).
+    /// (such as file-writing `/export` or `/moodboard`).
     #[inline(never)]
     pub(crate) fn render_llm_actions_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.results.pending_llm_actions.is_empty() {
