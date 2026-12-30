@@ -609,6 +609,36 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn clear_deck_compare_slot(&mut self, is_b: bool, cx: &mut Context<Self>) {
+        if is_b {
+            self.deck.compare_b = None;
+        } else {
+            self.deck.compare_a = None;
+        }
+        let slot = if is_b { "B" } else { "A" };
+        self.status_text = SharedString::from(format!("Unassigned Compare slot {slot}"));
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_deck_compare_slot(
+        &mut self,
+        is_b: bool,
+        path: PathBuf,
+        open_compare: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let already = if is_b {
+            self.deck.compare_b.as_ref() == Some(&path)
+        } else {
+            self.deck.compare_a.as_ref() == Some(&path)
+        };
+        if already {
+            self.clear_deck_compare_slot(is_b, cx);
+        } else {
+            self.set_deck_compare_slot(is_b, path, open_compare, cx);
+        }
+    }
+
     pub(crate) fn swap_deck_compare(&mut self, cx: &mut Context<Self>) {
         std::mem::swap(&mut self.deck.compare_a, &mut self.deck.compare_b);
         self.status_text = SharedString::from("Swapped Compare A ↔ B");
@@ -1849,9 +1879,13 @@ impl JinraiApp {
                                         .w_5()
                                         .p_0()
                                         .child(div().text_base().line_height(px(16.)).child("a"))
-                                        .tooltip("Assign as Compare slot A")
+                                        .tooltip(if is_a {
+                                            "Unassign Compare slot A"
+                                        } else {
+                                            "Assign as Compare slot A"
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_deck_compare_slot(
+                                            this.toggle_deck_compare_slot(
                                                 false,
                                                 item_path_a.clone(),
                                                 false,
@@ -1871,9 +1905,13 @@ impl JinraiApp {
                                         .w_5()
                                         .p_0()
                                         .child(div().text_base().line_height(px(16.)).child("b"))
-                                        .tooltip("Assign as Compare slot B & open Compare")
+                                        .tooltip(if is_b {
+                                            "Unassign Compare slot B"
+                                        } else {
+                                            "Assign as Compare slot B & open Compare"
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_deck_compare_slot(
+                                            this.toggle_deck_compare_slot(
                                                 true,
                                                 item_path_b.clone(),
                                                 true,
@@ -2515,7 +2553,20 @@ impl JinraiApp {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&it_pull, window, cx);
                                         })),
-                                    ),
+                                    )
+                                    .child({
+                                        let is_slot_b = slot_lbl == "B";
+                                        Button::new(SharedString::from(format!(
+                                            "deck-cmp-clear-{slot_lbl}"
+                                        )))
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip(format!("Unassign Compare slot {slot_lbl}"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.clear_deck_compare_slot(is_slot_b, cx);
+                                        }))
+                                    }),
                             ),
                     )
                     .child({

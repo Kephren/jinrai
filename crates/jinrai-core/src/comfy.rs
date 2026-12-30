@@ -1684,10 +1684,16 @@ pub fn parse_comfy_multiline_command(
         _ => "image prompt",
     };
 
-    let trimmed_start = raw_prompt.trim_start();
+    // Normalize all OS & clipboard line endings (Windows `\r\n`, classic Mac `\r`,
+    // Unicode Line/Paragraph Separators `\u{2028}`/`\u{2029}`) to `\n` so Line 1 / Line 2+
+    // splitting and the returned prompt body behave identically on Linux, macOS, and Windows.
+    let normalized = raw_prompt
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+    let trimmed_start = normalized.trim_start();
     // Split strictly at the first newline so Line 1 is header-only and Line 2+ is body-only.
     let (first_line, body_raw) = match trimmed_start.split_once('\n') {
-        Some((l1, rest)) => (l1.trim_end_matches('\r'), rest),
+        Some((l1, rest)) => (l1, rest),
         None => (trimmed_start, ""),
     };
     let header_args = first_line

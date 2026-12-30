@@ -91,8 +91,8 @@ pub fn extract_comfy_lint_segments<'a>(
         if let Some(rest) = strip_ascii_prefix_ci(trimmed, cmd)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
-            if let Some(nl_rel) = rest.find('\n') {
-                let after_nl_start = lead_ws + cmd.len() + nl_rel + 1;
+            if let Some(nl_end) = find_first_line_break_end(rest) {
+                let after_nl_start = lead_ws + cmd.len() + nl_end;
                 let body_raw = &text[after_nl_start..];
                 let ws_after = body_raw.len() - body_raw.trim_start().len();
                 let slice = &body_raw[ws_after..];
@@ -110,6 +110,24 @@ pub fn extract_comfy_lint_segments<'a>(
     }
 
     Vec::new()
+}
+
+fn find_first_line_break_end(s: &str) -> Option<usize> {
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '\n' => return Some(idx + 1),
+            '\r' => {
+                return Some(if s.as_bytes().get(idx + 1) == Some(&b'\n') {
+                    idx + 2
+                } else {
+                    idx + 1
+                });
+            }
+            '\u{2028}' | '\u{2029}' => return Some(idx + ch.len_utf8()),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -1056,6 +1074,23 @@ mod tests {
             .unwrap();
         assert_eq!(&slash_draft[typo.byte_range.clone()], "boke");
         assert_eq!(typo.suggestions[0].replacement, "bokeh");
+
+        // Windows CRLF (`\r\n`) and classic Mac CR (`\r`) preserve exact byte offsets on Line 2+!
+        for sep in ["\r\n", "\r", "\u{2028}"] {
+            let os_draft = format!("/create-image qwen-quality 2mp{sep}A portrait with soft boke");
+            let os_issues = lint_comfy_prompt_draft(
+                &os_draft,
+                false,
+                ComfyPromptProfile::Qwen,
+                false,
+                &ignored,
+            );
+            let t = os_issues
+                .iter()
+                .find(|i| i.rule_name == RULE_COMFY_TOKEN_TYPO)
+                .unwrap_or_else(|| panic!("expected typo lint with separator {sep:?}"));
+            assert_eq!(&os_draft[t.byte_range.clone()], "boke");
+        }
     }
 
     #[test]

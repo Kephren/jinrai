@@ -1698,12 +1698,12 @@ impl JinraiApp {
                     true
                 } else if matches("deck_compare_a") {
                     if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                        self.set_deck_compare_slot(false, item.path, false, cx);
+                        self.toggle_deck_compare_slot(false, item.path, false, cx);
                     }
                     true
                 } else if matches("deck_compare_b") {
                     if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
-                        self.set_deck_compare_slot(true, item.path, true, cx);
+                        self.toggle_deck_compare_slot(true, item.path, true, cx);
                     }
                     true
                 } else if matches("deck_trash")

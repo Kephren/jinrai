@@ -578,6 +578,27 @@ fn candidates_for_param(kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> Vec<
     }
 }
 
+/// Finds the byte span `(start, end)` of the first line break in `s`, handling LF (`\n`),
+/// Windows CRLF (`\r\n`), bare CR (`\r`), and Unicode Line/Paragraph Separators (`\u{2028}`/`\u{2029}`).
+fn find_first_line_break(s: &str) -> Option<(usize, usize)> {
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '\n' => return Some((idx, idx + 1)),
+            '\r' => {
+                let end = if s.as_bytes().get(idx + 1) == Some(&b'\n') {
+                    idx + 2
+                } else {
+                    idx + 1
+                };
+                return Some((idx, end));
+            }
+            '\u{2028}' | '\u{2029}' => return Some((idx, idx + ch.len_utf8())),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Inspects a prompt starting with `/cmd ` at `cursor` and computes:
 /// - Signature strip tokens with active-slot highlighting & already-provided tracking
 /// - Live typed `CompletionItem` suggestions for the current argument token (hiding already-set
@@ -612,13 +633,14 @@ pub fn inspect_command_at_cursor(
 
     let body_nl = schema.body_on_newline();
     if body_nl {
-        // Strict multiline header/body contract:
-        // Line 1 (`cmd_end..first_nl`) holds ONLY optional typed settings.
-        // Line 2+ (`first_nl+1..`) holds the literal `<prompt>` / `<instruction>` / `<description>`.
-        let first_nl = prompt[cmd_end..].find('\n').map(|r| cmd_end + r);
-        let cursor_on_body = first_nl.is_some_and(|nl| cur > nl);
-        let header_end = first_nl.unwrap_or(prompt.len());
-        let scan_end = if cursor_on_body { header_end } else { cur };
+        // Strict multiline header/body contract (cross-platform: LF, CRLF, CR, U+2028/U+2029):
+        // Line 1 (`cmd_end..nl_start`) holds ONLY optional typed settings.
+        // Line 2+ (`nl_end..`) holds the literal `<prompt>` / `<instruction>` / `<description>`.
+        let first_nl = find_first_line_break(&prompt[cmd_end..])
+            .map(|(s, e)| (cmd_end + s, cmd_end + e));
+        let cursor_on_body = first_nl.is_some_and(|(_, nl_end)| cur >= nl_end);
+        let header_end = first_nl.map(|(nl_start, _)| nl_start).unwrap_or(prompt.len());
+        let scan_end = if cursor_on_body { header_end } else { cur.min(header_end) };
 
         let header_before = &prompt[cmd_end..scan_end];
         let trailing_ws = header_before
@@ -674,7 +696,7 @@ pub fn inspect_command_at_cursor(
             }
         }
         let body_has_text = first_nl
-            .map(|nl| !prompt[nl + 1..].trim().is_empty())
+            .map(|(_, nl_end)| !prompt[nl_end..].trim().is_empty())
             .unwrap_or(false);
         let body_param = schema.params.last();
         let body_name = body_param.map(|p| p.name).unwrap_or("prompt");
@@ -1672,5 +1694,42 @@ mod tests {
         assert!(actions[1].auto_executable);
         assert_eq!(actions[2].command_line, "/export pdf business");
         assert!(!actions[2].auto_executable, "/export must require 1-click user run");
+    }
+
+    #[test]
+    fn multiline_commands_handle_lf_crlf_cr_and_unicode_line_breaks_identically() {
+        let rt = CommandRuntimeContext {
+            comfy_workflows: &["qwen-turbo".into()],
+            ..Default::default()
+        };
+        for sep in ["\n", "\r\n", "\r", "\u{2028}"] {
+            let prompt = format!("/create-image qwen-turbo 16:9{sep}A golden lighthouse at dusk");
+            // Cursor on Line 2+ (end of prompt) must recognize Line 1 settings & active body!
+            let sig = inspect_command_at_cursor(&prompt, prompt.len(), &rt)
+                .expect("signature help must activate for all OS line endings");
+            assert!(!sig.is_warning, "line ending {sep:?} must not trigger Line-1 warning");
+            assert!(sig.param_chips[0].2, "workflow slot should be marked provided ({sep:?})");
+            assert!(sig.param_chips[1].2, "aspect slot should be marked provided ({sep:?})");
+            assert!(sig.param_chips.last().unwrap().2, "body slot should be marked filled ({sep:?})");
+
+            // Parser must extract identical settings and clean LF-only body
+            let wfs = vec![crate::comfy::ComfyWorkflowSummary {
+                stem: "qwen-turbo".into(),
+                file_name: "qwen-turbo.json".into(),
+                path: std::path::PathBuf::from("qwen-turbo.json"),
+                info: Default::default(),
+            }];
+            let parsed = crate::comfy::parse_comfy_multiline_command(&prompt, "/create-image", &wfs)
+                .unwrap_or_else(|e| panic!("line ending {sep:?} failed to parse: {e:?}"));
+            assert_eq!(parsed.overrides.workflow.as_deref(), Some("qwen-turbo"));
+            assert_eq!(parsed.overrides.aspect_ratio.as_deref(), Some("16:9"));
+            assert_eq!(parsed.body, "A golden lighthouse at dusk");
+        }
+
+        // Multi-paragraph Windows CRLF body normalizes internal `\r\n` to `\n`
+        let crlf_multi = "/create-image\r\nFirst paragraph.\r\n\r\nSecond paragraph.";
+        let parsed = crate::comfy::parse_comfy_multiline_command(crlf_multi, "/create-image", &[])
+            .expect("CRLF multi-paragraph body must parse");
+        assert_eq!(parsed.body, "First paragraph.\n\nSecond paragraph.");
     }
 }

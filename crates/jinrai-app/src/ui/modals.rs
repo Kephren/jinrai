@@ -10356,8 +10356,9 @@ impl JinraiApp {
             card = card.child(make_sep());
         }
         if !in_trash {
-            let show_compare_mgmt = self.deck.view == DeckViewMode::Compare
-                || (self.deck.compare_a.is_some() && self.deck.compare_b.is_some());
+            let has_both_compare = self.deck.compare_a.is_some() && self.deck.compare_b.is_some();
+            let has_any_compare = self.deck.compare_a.is_some() || self.deck.compare_b.is_some();
+            let show_compare_swap = self.deck.view == DeckViewMode::Compare || has_both_compare;
             card = card
                 .child(
                     make_row(
@@ -10368,7 +10369,7 @@ impl JinraiApp {
                             muted_fg
                         }),
                         if is_cmp_a {
-                            "Compare Slot A ✓".to_string()
+                            "Unassign Compare A ✓".to_string()
                         } else {
                             "Compare as A".to_string()
                         },
@@ -10378,10 +10379,14 @@ impl JinraiApp {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.overlays.image_context_menu = None;
-                            this.overlays.image_lightbox = None;
-                            this.layout.collage_mode = true;
-                            this.layout.doc_col_open = true;
-                            this.set_deck_compare_slot(false, path_cmp_a.clone(), true, cx);
+                            if is_cmp_a {
+                                this.clear_deck_compare_slot(false, cx);
+                            } else {
+                                this.overlays.image_lightbox = None;
+                                this.layout.collage_mode = true;
+                                this.layout.doc_col_open = true;
+                                this.set_deck_compare_slot(false, path_cmp_a.clone(), true, cx);
+                            }
                             cx.stop_propagation();
                         }),
                     ),
@@ -10395,7 +10400,7 @@ impl JinraiApp {
                             muted_fg
                         }),
                         if is_cmp_b {
-                            "Compare Slot B ✓".to_string()
+                            "Unassign Compare B ✓".to_string()
                         } else {
                             "Compare as B".to_string()
                         },
@@ -10405,53 +10410,58 @@ impl JinraiApp {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.overlays.image_context_menu = None;
-                            this.overlays.image_lightbox = None;
-                            this.layout.collage_mode = true;
-                            this.layout.doc_col_open = true;
-                            this.set_deck_compare_slot(true, path_cmp_b.clone(), true, cx);
+                            if is_cmp_b {
+                                this.clear_deck_compare_slot(true, cx);
+                            } else {
+                                this.overlays.image_lightbox = None;
+                                this.layout.collage_mode = true;
+                                this.layout.doc_col_open = true;
+                                this.set_deck_compare_slot(true, path_cmp_b.clone(), true, cx);
+                            }
                             cx.stop_propagation();
                         }),
                     ),
                 );
-            if show_compare_mgmt {
-                card = card
-                    .child(
-                        make_row(
-                            "img-ctx-cmp-swap",
-                            Icon::new(IconName::ArrowLeftRight)
-                                .small()
-                                .text_color(muted_fg),
-                            "Swap Compare A ↔ B".to_string(),
-                            fg,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                std::mem::swap(&mut this.deck.compare_a, &mut this.deck.compare_b);
-                                this.status_text = SharedString::from("Swapped Compare A ↔ B");
-                                this.close_image_context_menu(window, cx);
-                                cx.stop_propagation();
-                            }),
-                        ),
+            if show_compare_swap {
+                card = card.child(
+                    make_row(
+                        "img-ctx-cmp-swap",
+                        Icon::new(IconName::ArrowLeftRight)
+                            .small()
+                            .text_color(muted_fg),
+                        "Swap Compare A ↔ B".to_string(),
+                        fg,
                     )
-                    .child(
-                        make_row(
-                            "img-ctx-cmp-clear",
-                            Icon::new(IconName::X).small().text_color(muted_fg),
-                            "Clear Compare".to_string(),
-                            fg,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.deck.compare_a = None;
-                                this.deck.compare_b = None;
-                                this.status_text = SharedString::from("Cleared Compare slots");
-                                this.close_image_context_menu(window, cx);
-                                cx.stop_propagation();
-                            }),
-                        ),
-                    );
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            std::mem::swap(&mut this.deck.compare_a, &mut this.deck.compare_b);
+                            this.status_text = SharedString::from("Swapped Compare A ↔ B");
+                            this.close_image_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+            if has_any_compare {
+                card = card.child(
+                    make_row(
+                        "img-ctx-cmp-clear",
+                        Icon::new(IconName::X).small().text_color(muted_fg),
+                        "Clear Compare".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.deck.compare_a = None;
+                            this.deck.compare_b = None;
+                            this.status_text = SharedString::from("Cleared Compare slots");
+                            this.close_image_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
             }
         }
 

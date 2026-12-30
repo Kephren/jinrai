@@ -1602,6 +1602,73 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
             app.confirm_picker_item(PickerKind::DeckCompareA, items[1].clone(), window, cx);
             assert_eq!(app.deck.compare_a.as_deref(), Some(app.deck.items[1].path.as_path()));
         });
+        window.render_frame(cx);
+
+        // 5b. Unassigning Compare A & B works via Compare slot `×` buttons, Gallery `a`/`b` toggle buttons,
+        //     and right-click Image Context Menu!
+        assert!(window.find("deck-cmp-clear-A").visible());
+        assert!(window.find("deck-cmp-clear-B").visible());
+        window.click("deck-cmp-clear-A", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).deck.compare_a.is_none());
+        assert!(app_entity.read(cx).deck.compare_b.is_some());
+        window.click("deck-cmp-clear-B", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).deck.compare_b.is_none());
+
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Grid, cx);
+        });
+        window.render_frame(cx);
+        window.click("deck-set-a-0", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).deck.compare_a.is_some());
+        // Clicking `a` again on the same card unassigns A!
+        window.click("deck-set-a-0", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).deck.compare_a.is_none(),
+            "Clicking already-assigned Gallery `a` button must unassign Compare slot A"
+        );
+        // Assign B alone, then click `b` again -> unassigns B without switching to Compare!
+        window.click("deck-set-b-1", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).deck.compare_b.is_some());
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Grid);
+        window.click("deck-set-b-1", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).deck.compare_b.is_none(),
+            "Clicking already-assigned Gallery `b` button must unassign Compare slot B"
+        );
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Grid);
+
+        // Right-click menu toggles off an already-assigned slot and surfaces Clear Compare even with 1 slot set
+        window.click("deck-set-a-0", cx);
+        window.render_frame(cx);
+        let assigned_a_path = app_entity.read(cx).deck.compare_a.clone().unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(assigned_a_path.clone(), point(px(320.), px(260.)), false, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-cmp-clear").visible());
+        let cmp_a_center = window.find("img-ctx-cmp-a").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: cmp_a_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).deck.compare_a.is_none(),
+            "Clicking `Unassign Compare A ✓` in image context menu must unassign slot A"
+        );
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Grid);
 
         // 6. Recoverable Trash lifecycle: Trash -> `/deck trash` -> Restore -> Trash -> Empty Trash
         app_entity.update(cx, |app, cx| {
