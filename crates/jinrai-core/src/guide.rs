@@ -130,21 +130,21 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
     },
     ControlMeta {
         id: "toggle-doc",
-        display_name: "Document View",
+        display_name: "Document Panel",
         ui_location: "Top Header (between Theme & About)",
         shortcut: "Alt+D",
         command: "",
-        tooltip: "Toggle Document view (Alt+D)",
+        tooltip: "Toggle Document panel (Alt+D) — open full-height or alongside Deck",
         aliases: "document viewer preview panel right column",
         open_action: "doc",
     },
     ControlMeta {
         id: "toggle-collage-btn",
-        display_name: "Collage Layout & Deck",
+        display_name: "Deck & Gallery Panel",
         ui_location: "Top Header (between Theme & About)",
         shortcut: "Alt+Shift+D",
         command: "/deck",
-        tooltip: "Toggle Conversation ↔ Collage layout (Alt+Shift+D)",
+        tooltip: "Toggle Deck / Gallery panel (Alt+Shift+D) — open full-height or alongside Document for 2×2 Collage",
         aliases: "collage deck quadrant gallery compare matrix word-web spark split view",
         open_action: "collage",
     },
@@ -1647,7 +1647,7 @@ mod tests {
         }
         assert_eq!(
             control_tooltip("toggle-doc"),
-            "Toggle Document view (Alt+D)"
+            "Toggle Document panel (Alt+D) — open full-height or alongside Deck"
         );
     }
 

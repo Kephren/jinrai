@@ -465,9 +465,7 @@ impl JinraiApp {
                     v.push(KbdFocusTarget::DocCrumb(pk));
                 }
                 v.push(KbdFocusTarget::DocExpandBtn);
-                if !self.layout.collage_mode
-                    && self.layout.maximized_pane != Some(MaximizedPane::Document)
-                {
+                if self.layout.maximized_pane != Some(MaximizedPane::Document) {
                     v.push(KbdFocusTarget::DocCloseBtn);
                 }
                 if self.workspace.active_doc.is_some() {

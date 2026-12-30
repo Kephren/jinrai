@@ -2173,6 +2173,20 @@ impl JinraiApp {
     pub(crate) fn toggle_diffusion(&mut self, cx: &mut Context<Self>) {
         self.comfy.diffusion_enabled = !self.comfy.diffusion_enabled;
         self.persist_session_toggles();
+        if self.comfy.diffusion_enabled {
+            if self.layout.model_bar_mode == ModelBarMode::Llm
+                && self.prompt.vision_images.is_empty()
+                && self.comfy.editing_source_image.is_none()
+                && self.comfy.posing_source_images.is_empty()
+            {
+                self.set_config_bar_mode(ModelBarMode::Comfy, None, cx);
+            }
+        } else {
+            self.layout.pre_staged_bar_mode = None;
+            if self.layout.model_bar_mode.is_comfy() {
+                self.set_config_bar_mode(ModelBarMode::Llm, None, cx);
+            }
+        }
         self.refresh_predictive_sources();
         self.on_prompt_changed(cx);
         self.status_text = SharedString::from(if self.comfy.diffusion_enabled {
@@ -2197,24 +2211,21 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_doc_column(&mut self, cx: &mut Context<Self>) {
-        if self.layout.collage_mode {
-            self.set_collage_mode(false, cx);
-            if !self.layout.doc_col_open {
-                self.layout.doc_col_open = true;
-                self.persist_session_layout();
-            }
-            self.status_text = SharedString::from("Conversation layout (Document open)");
-            self.refresh_predictive_sources();
-            self.on_prompt_changed(cx);
-            cx.notify();
-            return;
+        if self.layout.zen_mode {
+            self.layout.zen_mode = false;
         }
         self.layout.doc_col_open = !self.layout.doc_col_open;
+        if !self.layout.doc_col_open
+            && self.layout.maximized_pane == Some(MaximizedPane::Document)
+        {
+            self.layout.maximized_pane = None;
+        }
         self.persist_session_layout();
-        self.status_text = SharedString::from(if self.layout.doc_col_open {
-            "Document opened"
-        } else {
-            "Document hidden"
+        self.status_text = SharedString::from(match (self.layout.doc_col_open, self.layout.collage_mode) {
+            (true, true) => "Document opened (2×2 Collage with Deck)",
+            (true, false) => "Document opened",
+            (false, true) => "Document hidden (Full-height Deck)",
+            (false, false) => "Document hidden",
         });
         self.refresh_predictive_sources();
         self.on_prompt_changed(cx);
@@ -2238,9 +2249,17 @@ impl JinraiApp {
         if enabled {
             self.refresh_deck_items_async(cx);
             self.deck.selects_dirty = true;
-            self.status_text = SharedString::from("Collage layout ON — Deck + Document");
+            self.status_text = SharedString::from(if self.layout.doc_col_open {
+                "Deck opened (2×2 Collage with Document)"
+            } else {
+                "Deck opened (Full-height)"
+            });
         } else {
-            self.status_text = SharedString::from("Conversation layout");
+            self.status_text = SharedString::from(if self.layout.doc_col_open {
+                "Deck hidden (Full-height Document)"
+            } else {
+                "Deck hidden"
+            });
         }
         self.refresh_predictive_sources();
         self.on_prompt_changed(cx);
@@ -2253,15 +2272,7 @@ impl JinraiApp {
             self.layout.zen_mode = false;
         }
         let next = !self.layout.collage_mode;
-        if !next && self.layout.doc_col_open {
-            self.layout.doc_col_open = false;
-            self.persist_session_layout();
-        }
         self.set_collage_mode(next, cx);
-        if !next {
-            self.status_text = SharedString::from("Collage closed");
-            cx.notify();
-        }
     }
 
 
@@ -3119,12 +3130,18 @@ impl JinraiApp {
             return;
         } else if self.comfy.editing_source_image.is_some() {
             self.comfy.editing_source_image = None;
+            self.comfy.edit_override_workflow = None;
+            self.comfy.edit_override_res = None;
             self.prompt.vision_images.clear();
+            self.restore_bar_mode_after_staged_clear(Some(window), cx);
             self.status_text = SharedString::from("Cleared Image Edit source");
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if !self.comfy.posing_source_images.is_empty() {
             self.comfy.posing_source_images.clear();
+            self.comfy.pose_override_workflow = None;
+            self.comfy.pose_override_ar = None;
+            self.restore_bar_mode_after_staged_clear(Some(window), cx);
             self.status_text = SharedString::from("Cleared Image Pose subject(s)");
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
@@ -3645,7 +3662,22 @@ impl JinraiApp {
             .map(PathBuf::from)
             .filter(|p| p.is_file());
         self.comfy.editing_source_image = None;
+        self.comfy.edit_override_workflow = None;
+        self.comfy.edit_override_res = None;
         self.comfy.posing_source_images.clear();
+        self.comfy.pose_override_workflow = None;
+        self.comfy.pose_override_ar = None;
+        self.layout.pre_staged_bar_mode = None;
+        if matches!(
+            self.layout.model_bar_mode,
+            ModelBarMode::ComfyEdit | ModelBarMode::ComfyPose
+        ) {
+            self.layout.model_bar_mode = if self.comfy.diffusion_enabled {
+                ModelBarMode::Comfy
+            } else {
+                ModelBarMode::Llm
+            };
+        }
         self.prompt.vision_images.clear();
         self.comfy.negative_popover_open = None;
         self.apply_active_comfy_workflow_profile();
@@ -5315,7 +5347,7 @@ impl JinraiApp {
             BoardCommand::Open => match ensure_moodboard(&root) {
                 Ok(_) => {
                     self.refresh_workspace_files();
-                    if !self.layout.doc_col_open && !self.layout.collage_mode {
+                    if !self.layout.doc_col_open {
                         self.layout.doc_col_open = true;
                         self.persist_session_layout();
                     }
@@ -5351,7 +5383,7 @@ impl JinraiApp {
             BoardCommand::AddNote(note) => match append_moodboard_note(&root, &note) {
                 Ok(_) => {
                     self.refresh_workspace_files();
-                    if !self.layout.doc_col_open && !self.layout.collage_mode {
+                    if !self.layout.doc_col_open {
                         self.layout.doc_col_open = true;
                         self.persist_session_layout();
                     }

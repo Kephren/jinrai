@@ -488,6 +488,10 @@ pub(crate) enum PickerKind {
     ComfyEditRes,
     ComfyUpscaleScale,
     ComfyAspect,
+    PromptEditWorkflow,
+    PromptEditRes,
+    PromptPoseWorkflow,
+    PromptPoseAspect,
     ComfySampler,
     ComfyScheduler,
     UiFont,
@@ -545,7 +549,14 @@ impl PickerKind {
     }
 
     pub(crate) fn opens_above(self) -> bool {
-        matches!(self, Self::Session)
+        matches!(
+            self,
+            Self::Session
+                | Self::PromptEditWorkflow
+                | Self::PromptEditRes
+                | Self::PromptPoseWorkflow
+                | Self::PromptPoseAspect
+        )
     }
 
     pub(crate) fn search_placeholder(self) -> &'static str {
@@ -571,6 +582,10 @@ impl PickerKind {
             Self::ComfyEditRes => "Filter edit resolutions…",
             Self::ComfyUpscaleScale => "Filter upscale factors…",
             Self::ComfyAspect => "Filter aspect ratios…",
+            Self::PromptEditWorkflow => "Override Edit workflow for this image…",
+            Self::PromptEditRes => "Override Edit resolution for this image…",
+            Self::PromptPoseWorkflow => "Override Pose workflow for this subject…",
+            Self::PromptPoseAspect => "Override Pose aspect ratio for this subject…",
             Self::ComfySampler => "Filter samplers…",
             Self::ComfyScheduler => "Filter schedulers…",
             Self::UiFont => "Filter UI fonts…",
@@ -631,6 +646,10 @@ impl PickerKind {
             Self::ComfyEditRes => "Edit Resolution",
             Self::ComfyUpscaleScale => "Upscale Scale",
             Self::ComfyAspect => "Aspect Ratio",
+            Self::PromptEditWorkflow => "Edit Workflow Override",
+            Self::PromptEditRes => "Edit Resolution Override",
+            Self::PromptPoseWorkflow => "Pose Workflow Override",
+            Self::PromptPoseAspect => "Pose Aspect Ratio Override",
             Self::ComfySampler => "Sampler",
             Self::ComfyScheduler => "Scheduler",
             Self::UiFont => "UI Font",
@@ -688,8 +707,11 @@ impl PickerKind {
             | Self::ComfyEditWorkflow
             | Self::ComfyPoseWorkflow
             | Self::ComfyUpscaleWorkflow
-            | Self::ComfyAspect => 320.0,
-            Self::ComfyEditRes | Self::ComfyUpscaleScale => 200.0,
+            | Self::ComfyAspect
+            | Self::PromptEditWorkflow
+            | Self::PromptPoseWorkflow
+            | Self::PromptPoseAspect => 320.0,
+            Self::ComfyEditRes | Self::ComfyUpscaleScale | Self::PromptEditRes => 220.0,
             Self::ComfySampler | Self::ComfyScheduler => 240.0,
             Self::UiFont | Self::MonoFont | Self::DocFont => 320.0,
             Self::TableDelimiter => 220.0,
@@ -739,6 +761,10 @@ impl PickerKind {
             Self::ComfyEditRes => "Select Image Edit resolution override (✦ uses workflow default)",
             Self::ComfyUpscaleScale => "Select Image Upscale multiplier override (✦ uses workflow default)",
             Self::ComfyAspect => "Select output image aspect ratio",
+            Self::PromptEditWorkflow => "Temporary Edit workflow override for this staged image\n(✦ inherits top bar default without changing saved settings)",
+            Self::PromptEditRes => "Temporary Edit resolution override for this staged image\n(✦ inherits top bar default without changing saved settings)",
+            Self::PromptPoseWorkflow => "Temporary Pose workflow override for this staged subject\n(✦ inherits top bar default without changing saved settings)",
+            Self::PromptPoseAspect => "Temporary Pose aspect ratio override for this staged subject\n(✦ inherits top bar default without changing saved settings)",
             Self::ComfySampler => "Select diffusion sampler override (Auto uses workflow default)",
             Self::ComfyScheduler => "Select diffusion scheduler override (Auto uses workflow default)",
             Self::UiFont => "Choose font family for all UI chrome, buttons & menus",
@@ -880,6 +906,8 @@ pub(crate) struct LayoutState {
     pub(crate) collage_mode: bool,
     pub(crate) dark_mode: bool,
     pub(crate) model_bar_mode: ModelBarMode,
+    /// Top-bar mode active right before staging an image into Edit or Pose, restored when dismissed.
+    pub(crate) pre_staged_bar_mode: Option<ModelBarMode>,
     pub(crate) sidebar_width: f32,
     pub(crate) doc_width: f32,
     pub(crate) prompt_height: f32,
@@ -1544,9 +1572,17 @@ pub(crate) struct ComfyState {
     pub(crate) active_upscale_workflow: Option<String>,
     /// Active source image attached for chained `✎ Edit Image` iterations (Option 1).
     pub(crate) editing_source_image: Option<PathBuf>,
+    /// Temporary per-staged-session workflow override on the Edit prompt strip (`None` = inherit top bar).
+    pub(crate) edit_override_workflow: Option<String>,
+    /// Temporary per-staged-session resolution override on the Edit prompt strip (`None` = inherit top bar).
+    pub(crate) edit_override_res: Option<u32>,
     /// Active subject reference image(s) staged for ComfyUI Pose (`{SUBJECT}`) workflows.
     /// Kept pinned across poses so the user can pose the same subject in multiple scenes cleanly.
     pub(crate) posing_source_images: Vec<PathBuf>,
+    /// Temporary per-staged-session workflow override on the Pose prompt strip (`None` = inherit top bar).
+    pub(crate) pose_override_workflow: Option<String>,
+    /// Temporary per-staged-session aspect ratio override on the Pose prompt strip (`None` = inherit top bar).
+    pub(crate) pose_override_ar: Option<String>,
     pub(crate) server_info: ComfyServerInfo,
     pub(crate) conn_status: SharedString,
     pub(crate) progress: Option<ComfyProgress>,

@@ -9581,7 +9581,8 @@ impl JinraiApp {
         let natural_size = lb.natural_size;
         let raw_pan = lb.pan;
 
-        let stage_content = if zoom > 1.001 && stage_w > 20.0 && stage_h > 20.0 {
+        let is_zoomed = zoom > 1.001 && stage_w > 20.0 && stage_h > 20.0;
+        let stage_content = if is_zoomed {
             let fit = Self::lightbox_fit_size(stage_w, stage_h, natural_size);
             let disp_w = fit.0 * zoom;
             let disp_h = fit.1 * zoom;
@@ -9589,7 +9590,6 @@ impl JinraiApp {
             let left = (stage_w - disp_w) * 0.5 + pan.0;
             let top = (stage_h - disp_h) * 0.5 + pan.1;
             img(path_for_img)
-                .id("jinrai-image-lightbox-img")
                 .absolute()
                 .left(px(left))
                 .top(px(top))
@@ -9598,18 +9598,9 @@ impl JinraiApp {
                 .object_fit(gpui_kit::gpui::ObjectFit::Contain)
                 .into_any_element()
         } else {
-            div()
+            img(path_for_img)
                 .size_full()
-                .p_3()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    img(path_for_img)
-                        .id("jinrai-image-lightbox-img")
-                        .size_full()
-                        .object_fit(gpui_kit::gpui::ObjectFit::Contain),
-                )
+                .object_fit(gpui_kit::gpui::ObjectFit::Contain)
                 .into_any_element()
         };
 
@@ -9878,6 +9869,9 @@ impl JinraiApp {
                             .min_h_0()
                             .w_full()
                             .relative()
+                            .when(!is_zoomed, |d| {
+                                d.p_3().flex().items_center().justify_center()
+                            })
                             .overflow_hidden()
                             .bg(secondary.opacity(0.32))
                             .map(|d| {

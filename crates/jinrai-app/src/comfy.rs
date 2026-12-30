@@ -1346,17 +1346,31 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             .and_then(|n| n.to_str())
             .unwrap_or("image")
             .to_string();
-        let wf_lbl = self
-            .active_comfy_edit_workflow_stem()
-            .unwrap_or_else(|| "no edit workflow".to_string());
+        if self.layout.pre_staged_bar_mode.is_none()
+            && !matches!(
+                self.layout.model_bar_mode,
+                ModelBarMode::ComfyEdit | ModelBarMode::ComfyPose
+            )
+        {
+            self.layout.pre_staged_bar_mode = Some(self.layout.model_bar_mode);
+        }
         self.comfy.editing_source_image = Some(path.clone());
         self.comfy.posing_source_images.clear();
+        self.comfy.pose_override_workflow = None;
+        self.comfy.pose_override_ar = None;
         self.set_active_comfy_image(Some(path), cx);
         self.prompt.intent_override = IntentOverride::Auto;
         if !self.comfy.diffusion_enabled {
             self.comfy.diffusion_enabled = true;
             self.persist_session_toggles();
         }
+        self.set_config_bar_mode(ModelBarMode::ComfyEdit, Some(window), cx);
+        let wf_lbl = self
+            .comfy
+            .edit_override_workflow
+            .clone()
+            .or_else(|| self.active_comfy_edit_workflow_stem())
+            .unwrap_or_else(|| "no edit workflow".to_string());
         self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         self.status_text = SharedString::from(sc_hint(&format!(
             "Editing {fname} ({wf_lbl}) — type your edit & press Ctrl+Enter (Esc exits)"
@@ -1413,8 +1427,15 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         self.edit_image_in_comfy(edit_src, instruction, None, None, None, cx);
     }
 
-    pub(crate) fn clear_edit_image_source(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_edit_image_source(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if self.comfy.editing_source_image.take().is_some() {
+            self.comfy.edit_override_workflow = None;
+            self.comfy.edit_override_res = None;
+            self.restore_bar_mode_after_staged_clear(window, cx);
             self.status_text = SharedString::from("Cleared Image Edit source");
             cx.notify();
         }
@@ -1448,7 +1469,19 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         let session_id = self.active_session_id.clone();
         let session_name = self.active_session_name();
         let wf_req = workflow_override
+            .or_else(|| {
+                self.comfy
+                    .editing_source_image
+                    .as_ref()
+                    .and_then(|_| self.comfy.edit_override_workflow.clone())
+            })
             .or_else(|| self.active_comfy_edit_workflow_stem());
+        let edit_res_override = edit_res_override.or_else(|| {
+            self.comfy
+                .editing_source_image
+                .as_ref()
+                .and_then(|_| self.comfy.edit_override_res)
+        });
         let batch_count = batch_override
             .or_else(|| wf_req.as_deref().and_then(|s| self.config.comfyui.profile_for(s).batch_count))
             .unwrap_or(1)
@@ -1765,7 +1798,17 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                 valid
             }
         };
+        if self.layout.pre_staged_bar_mode.is_none()
+            && !matches!(
+                self.layout.model_bar_mode,
+                ModelBarMode::ComfyEdit | ModelBarMode::ComfyPose
+            )
+        {
+            self.layout.pre_staged_bar_mode = Some(self.layout.model_bar_mode);
+        }
         self.comfy.editing_source_image = None;
+        self.comfy.edit_override_workflow = None;
+        self.comfy.edit_override_res = None;
         self.prompt.vision_images.clear();
         self.comfy.posing_source_images = persisted.into_iter().take(4).collect();
         if let Some(first) = self.comfy.posing_source_images.first().cloned() {
@@ -1779,8 +1822,12 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             self.comfy.diffusion_enabled = true;
             self.persist_session_toggles();
         }
+        self.set_config_bar_mode(ModelBarMode::ComfyPose, Some(window), cx);
         let wf_lbl = self
-            .active_comfy_pose_workflow_stem()
+            .comfy
+            .pose_override_workflow
+            .clone()
+            .or_else(|| self.active_comfy_pose_workflow_stem())
             .unwrap_or_else(|| "no pose workflow".to_string());
         let cnt = self.comfy.posing_source_images.len();
         let first_name = self.comfy.posing_source_images[0]
@@ -1855,13 +1902,25 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
     pub(crate) fn remove_pose_source_image(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx < self.comfy.posing_source_images.len() {
             self.comfy.posing_source_images.remove(idx);
+            if self.comfy.posing_source_images.is_empty() {
+                self.comfy.pose_override_workflow = None;
+                self.comfy.pose_override_ar = None;
+                self.restore_bar_mode_after_staged_clear(None, cx);
+            }
             cx.notify();
         }
     }
 
-    pub(crate) fn clear_pose_source_images(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_pose_source_images(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.comfy.posing_source_images.is_empty() {
             self.comfy.posing_source_images.clear();
+            self.comfy.pose_override_workflow = None;
+            self.comfy.pose_override_ar = None;
+            self.restore_bar_mode_after_staged_clear(window, cx);
             self.status_text = SharedString::from("Cleared Image Pose subject(s)");
             cx.notify();
         }
@@ -1955,7 +2014,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         &mut self,
         source_paths: Vec<PathBuf>,
         prompt_text: String,
-        overrides: RenderOverrides,
+        mut overrides: RenderOverrides,
         cx: &mut Context<Self>,
     ) {
         let prompt_text = prompt_text.trim().to_string();
@@ -1969,6 +2028,14 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             self.status_text = SharedString::from("Attach at least one subject image for Pose");
             cx.notify();
             return;
+        }
+        if !self.comfy.posing_source_images.is_empty() {
+            if overrides.workflow.is_none() {
+                overrides.workflow = self.comfy.pose_override_workflow.clone();
+            }
+            if overrides.aspect_ratio.is_none() {
+                overrides.aspect_ratio = self.comfy.pose_override_ar.clone();
+            }
         }
         let session_id = self.active_session_id.clone();
         let session_name = self.active_session_name();
@@ -4735,21 +4802,53 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         (None, "Default ✦")
     }
 
-    /// Cycles the top configuration bar across all 4 modes (`Alt+X` / `⌘⌥X`):
-    /// `LLM → Comfy Image Generator (Create) → Comfy Image Editor → Comfy Image Upscaler → LLM`.
-    pub(crate) fn toggle_config_bar_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Persist current workflow profile before switching away from a Comfy bar mode
+    /// Switches the top configuration bar to `target`, persisting the outgoing Comfy workflow
+    /// profile and hydrating the incoming one cleanly.
+    pub(crate) fn set_config_bar_mode(
+        &mut self,
+        target: ModelBarMode,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.model_bar_mode == target {
+            return;
+        }
         if self.layout.model_bar_mode.is_comfy() {
             self.persist_active_comfy_workflow_profile();
         }
-        self.layout.model_bar_mode = self.layout.model_bar_mode.next();
+        self.layout.model_bar_mode = target;
         if let Some(stem) = self.active_bar_workflow_stem() {
             self.config.comfyui.apply_workflow_profile(&stem);
         }
-        if self.layout.model_bar_mode.is_comfy() {
-            self.sync_comfy_param_selects(window, cx);
-            self.comfy.params_dirty = false;
+        if target.is_comfy() {
+            if let Some(win) = window {
+                self.sync_comfy_param_selects(win, cx);
+                self.comfy.params_dirty = false;
+            } else {
+                self.comfy.params_dirty = true;
+            }
         }
+    }
+
+    /// Restores the top bar mode that was active before staging an image into Edit or Pose
+    /// (only when the user hasn't manually cycled the top bar away with `Alt+X`).
+    pub(crate) fn restore_bar_mode_after_staged_clear(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prev) = self.layout.pre_staged_bar_mode.take() {
+            self.set_config_bar_mode(prev, window, cx);
+        }
+    }
+
+    /// Cycles the top configuration bar across all 5 modes (`Alt+X` / `⌘⌥X`):
+    /// `LLM → Create → Edit → Pose → Upscale → LLM`.
+    pub(crate) fn toggle_config_bar_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Manual override via Alt+X / mode button takes ownership of the top bar.
+        self.layout.pre_staged_bar_mode = None;
+        let next = self.layout.model_bar_mode.next();
+        self.set_config_bar_mode(next, Some(window), cx);
         self.status_text = SharedString::from(format!(
             "Config bar: {}",
             match self.layout.model_bar_mode {

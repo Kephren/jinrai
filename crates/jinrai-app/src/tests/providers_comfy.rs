@@ -1506,16 +1506,24 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
         window.render_frame(cx);
         assert!(window.try_find("jinrai-deck-pane").is_none());
 
-        // 2. Toggle Collage layout -> renders Deck header, Deck Grid, and Collage Document breadcrumb
+        // 2. Toggle Deck independently -> renders full-height Deck; opening Document too enters 2×2 Collage!
         app_entity.update(cx, |app, cx| {
             app.toggle_collage_layout(cx);
             assert!(app.layout.collage_mode);
+            assert!(!app.layout.doc_col_open);
             assert_eq!(app.deck.items.len(), 2);
         });
         window.render_frame(cx);
         assert!(window.try_find("jinrai-deck-pane").is_some());
         assert!(window.try_find("jinrai-deck-header-bar").is_some());
         assert!(window.try_find("jinrai-deck-grid").is_some());
+        assert!(window.try_find("jinrai-collage-doc-breadcrumb-bar").is_none());
+
+        // Now open Document independently alongside Deck -> 2×2 Collage with Collage Document breadcrumb!
+        window.click("toggle-doc", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.collage_mode);
+        assert!(app_entity.read(cx).layout.doc_col_open);
         assert!(window.try_find("jinrai-collage-doc-breadcrumb-bar").is_some());
         assert!(window.try_find("jinrai-collage-doc-breadcrumb").is_none());
         assert!(window.try_find("jinrai-doc-breadcrumb-bar").is_none());
@@ -1854,18 +1862,80 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
 
         app_entity.update(cx, |app, cx| {
             app.deck.matrix_menu_open = false;
-            // Duplicating session preserves Collage mode
+            // Duplicating session preserves Deck/Collage open state
             app.duplicate_active_session(window, cx);
             assert!(app.layout.collage_mode);
-
-            // Toggling back via Alt+Shift+D closes Collage AND the whole right panel cleanly!
-            app.layout.doc_col_open = true;
-            app.toggle_collage_layout(cx);
-            assert!(!app.layout.collage_mode);
-            assert!(!app.layout.doc_col_open);
+            // Start with Deck open & Document closed -> Full-height Deck!
+            app.layout.doc_col_open = false;
+            cx.notify();
         });
         window.render_frame(cx);
+        {
+            let body_h: f32 = window.find("jinrai-workspace-body").bounds().size.height.into();
+            let deck_h: f32 = window.find("jinrai-deck-pane").bounds().size.height.into();
+            assert!(
+                deck_h >= body_h - 4.0,
+                "Deck-only mode must fill full workspace height (deck_h={deck_h}, body_h={body_h})"
+            );
+            assert!(window.try_find("jinrai-doc-header-bar").is_none());
+            assert!(window.try_find("jinrai-collage-workspace").is_none());
+        }
+
+        // Opening Document independently while Deck is open switches to 2×2 Collage (both visible!)
+        window.click("toggle-doc", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.collage_mode);
+        assert!(app_entity.read(cx).layout.doc_col_open);
+        assert!(window.find("jinrai-collage-workspace").visible());
+        assert!(window.find("jinrai-deck-pane").visible());
+        assert!(window.find("jinrai-doc-header-bar").visible());
+        {
+            let body_h: f32 = window.find("jinrai-workspace-body").bounds().size.height.into();
+            let deck_h: f32 = window.find("jinrai-deck-pane").bounds().size.height.into();
+            assert!(
+                deck_h < body_h - 80.0,
+                "When both Deck & Document are open, Deck sits in the top-right quadrant (deck_h={deck_h}, body_h={body_h})"
+            );
+        }
+
+        // Closing Document while in Deck Inspect must immediately expand `deck-inspect-img` on a
+        // SINGLE frame (zero extra wrapper lag!), matching Compare's direct flex scaling!
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_scope(DeckScope::All, cx);
+            app.set_deck_view(DeckViewMode::Inspect, cx);
+        });
+        window.render_frame(cx);
+        let inspect_h_collage: f32 = window.find("deck-inspect-img").bounds().size.height.into();
+        window.click("close-doc", cx);
+        window.render_frame(cx);
+        let inspect_h_full: f32 = window.find("deck-inspect-img").bounds().size.height.into();
+        assert!(
+            inspect_h_full > inspect_h_collage + 100.0,
+            "Closing Document must expand Deck Inspect stage immediately on the first frame (collage={inspect_h_collage}, full={inspect_h_full})"
+        );
+        // Re-open Document and switch back to Grid for the remaining checks
+        window.click("toggle-doc", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Grid, cx);
+        });
+        window.render_frame(cx);
+
+        // Closing Deck via its `close-deck` button leaves Document open at full height!
+        window.click("close-deck", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.collage_mode);
+        assert!(app_entity.read(cx).layout.doc_col_open);
         assert!(window.try_find("jinrai-deck-pane").is_none());
+        assert!(window.find("jinrai-doc-header-bar").visible());
+
+        // Closing Document via `close-doc` returns to Chat-only!
+        window.click("close-doc", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.collage_mode);
+        assert!(!app_entity.read(cx).layout.doc_col_open);
+        assert!(window.try_find("jinrai-deck-pane").is_none());
+        assert!(window.try_find("jinrai-doc-header-bar").is_none());
     })
     .unwrap();
 
@@ -6368,13 +6438,13 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             Some(&sample_img)
         );
         assert!(window.find("jinrai-edit-image-bar").visible());
-        // Negative invariant: top bar stays on LLM, AND jinrai-intent-pill is hidden so there
-        // is ONLY ONE unmistakable `Edit Image` button (`send-btn`) — zero crossed wires with
-        // Workspace Document Edit!
+        // Top bar auto-switches to Edit (`ModelBarMode::ComfyEdit`) to fit the active mode,
+        // while `jinrai-intent-pill` stays hidden so there is ONLY ONE unmistakable `Edit Image`
+        // submit button (`send-btn`).
         assert_eq!(
             app_entity.read(cx).layout.model_bar_mode,
-            ModelBarMode::Llm,
-            "Clicking Edit Image must NOT auto-switch the top bar away from LLM"
+            ModelBarMode::ComfyEdit,
+            "Clicking Edit Image must auto-switch the top bar to ComfyEdit"
         );
         assert!(
             window.try_find("jinrai-intent-pill").is_none(),
@@ -6382,15 +6452,15 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         );
         assert!(window.find("send-btn").visible());
 
-        // Changing Edit Resolution inside the strip while top bar is in LLM mode MUST save onto
-        // the active Edit workflow profile, NEVER onto Create's workflow profile!
-        // Presets: [0]=1.0 MP ✦, [1]=Native (0), [2]=0.5 MP (704), [3]=1.0 MP (1024),
+        // Changing Edit Resolution inside the prompt strip sets a TEMPORARY per-staged-session
+        // override WITHOUT mutating the saved top-bar workflow profile (or Create's profile)!
+        // Presets: [0]=Default (Top Bar) ✦, [1]=Native (0), [2]=0.5 MP (704), [3]=1.0 MP (1024),
         //          [4]=1.5 MP (1216), [5]=2.0 MP (1408), [6]=3.0 MP (1728), [7]=4.0 MP (2048).
         window.click("edit-image-res-select", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::ComfyEditRes)
+            Some(PickerKind::PromptEditRes)
         );
         for _ in 0..5 {
             window.press("down", cx);
@@ -6401,27 +6471,38 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             let app = app_entity.read(cx);
             let edit_stem = app.active_comfy_edit_workflow_stem().unwrap();
             assert_eq!(
-                app.config.comfyui.profile_for(&edit_stem).edit_resolution,
+                app.comfy.edit_override_res,
                 Some(1408),
-                "2.0 MP edit resolution must save as 1408px onto active Edit workflow profile ({edit_stem})"
+                "Prompt strip 2.0 MP selection must set temporary edit_override_res = 1408"
+            );
+            assert_eq!(
+                app.config.comfyui.profile_for(&edit_stem).edit_resolution,
+                None,
+                "Prompt strip override must NOT mutate saved Edit top-bar workflow profile ({edit_stem})"
             );
             assert_eq!(
                 app.config.comfyui.profile_for("qwen-quality").edit_resolution,
                 None,
-                "Changing Edit resolution must NEVER contaminate the Create workflow profile"
+                "Changing Edit resolution override must NEVER contaminate the Create workflow profile"
             );
         }
 
-        // 4. Clicking the edit workflow chip inside the strip opens a role-filtered Edit picker
+        // 4. Clicking the edit workflow override chip inside the strip opens a role-filtered
+        //    PromptEditWorkflow picker (Default from Top Bar + Edit workflows only)
         window.click("edit-image-wf-select", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::ComfyEditWorkflow)
+            Some(PickerKind::PromptEditWorkflow)
         );
         {
             let items = &app_entity.read(cx).overlays.picker_all_items;
-            assert_eq!(items.len(), 2, "Edit picker must list ONLY Edit workflows, got: {items:?}");
+            assert_eq!(
+                items.len(),
+                3,
+                "Edit override picker must list Top Bar Default + ONLY Edit workflows, got: {items:?}"
+            );
+            assert!(items[0].as_ref().contains("Default"));
             assert!(items.iter().any(|i| i.as_ref() == "qwen-edit-quality"));
             assert!(items.iter().any(|i| i.as_ref() == "qwen-edit-turbo"));
         }
@@ -6498,7 +6579,11 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             );
             assert!(matches!(
                 app.comfy.queue.front().map(|e| &e.job),
-                Some(QueuedComfyJob::EditImage { prompt_text, .. }) if prompt_text == "make the sky golden hour"
+                Some(QueuedComfyJob::EditImage {
+                    prompt_text,
+                    edit_resolution,
+                    ..
+                }) if prompt_text == "make the sky golden hour" && *edit_resolution == Some(1408)
             ));
         }
 
@@ -6524,11 +6609,18 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             ));
         }
 
-        // Esc dismisses the Image Edit strip cleanly — while Active Image stays paired in the
-        // passive Active strip (`jinrai-active-image-chip`) for `/edit-image` & `/upscale-image`!
+        // Esc dismisses the Image Edit strip cleanly, clears temporary overrides, restores the
+        // pre-Edit top bar mode (`Llm`), and preserves Active Image in the passive Active strip!
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.editing_source_image.is_none());
+        assert!(app_entity.read(cx).comfy.edit_override_res.is_none());
+        assert!(app_entity.read(cx).comfy.edit_override_workflow.is_none());
+        assert_eq!(
+            app_entity.read(cx).layout.model_bar_mode,
+            ModelBarMode::Llm,
+            "Dismissing Edit strip must restore the previous top-bar mode (Llm)"
+        );
         assert!(window.try_find("jinrai-edit-image-bar").is_none());
         assert_eq!(
             app_entity.read(cx).comfy.active_image.as_ref(),
@@ -6752,8 +6844,8 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
         assert!(window.find("jinrai-pose-image-bar").visible());
         assert_eq!(
             app_entity.read(cx).layout.model_bar_mode,
-            ModelBarMode::Llm,
-            "Clicking Pose Subject must NOT auto-switch the top bar away from LLM"
+            ModelBarMode::ComfyPose,
+            "Clicking Pose Image must auto-switch the top bar to ComfyPose"
         );
         assert!(window.try_find("jinrai-intent-pill").is_none());
         assert!(window.try_find("direct-comfy-btn").is_none());
@@ -6876,11 +6968,17 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
             ));
         }
 
-        // 4. 1-click flip Pose -> Vision -> Pose and Pose -> Edit preserve the subject image!
+        // 4. 1-click flip Pose -> Vision -> Pose syncs the top bar (`ComfyPose -> Llm -> ComfyPose`)
+        //    and preserves the subject image!
         window.click("pose-flip-to-vision-btn", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
         assert_eq!(app_entity.read(cx).prompt.vision_images.len(), 1);
+        assert_eq!(
+            app_entity.read(cx).layout.model_bar_mode,
+            ModelBarMode::Llm,
+            "Flipping Pose -> Vision must switch top bar to LLM"
+        );
         assert!(window.find("vision-flip-to-pose-btn").visible());
 
         window.click("vision-flip-to-pose-btn", cx);
@@ -6890,11 +6988,17 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
             app_entity.read(cx).comfy.posing_source_images,
             vec![staged_subject.clone()]
         );
+        assert_eq!(
+            app_entity.read(cx).layout.model_bar_mode,
+            ModelBarMode::ComfyPose,
+            "Flipping Vision -> Pose must switch top bar back to ComfyPose"
+        );
 
-        // Esc dismisses Pose strip while keeping Active Image available for `/pose-image`
+        // Esc dismisses Pose strip, restores previous top-bar mode (`Llm`), and keeps Active Image
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
         assert!(window.find("active-image-pose-btn").visible());
 
         // 4b. Dedicated Active Image row stacks cleanly ABOVE Active Prompt row with zero
@@ -6944,22 +7048,19 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
         window.render_frame(cx);
         assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
 
-        // Clicking active-image-pose-btn arms Pose cleanly, and Esc returns to Active Image row
+        // Clicking active-image-pose-btn arms Pose & auto-switches top bar to ComfyPose!
         window.click("active-image-pose-btn", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).comfy.posing_source_images,
             vec![staged_subject.clone()]
         );
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyPose);
 
-        // 4c. Dropdown anchor isolation: when BOTH the top Comfy Pose bar AND the Prompt Pose strip
-        //     are visible, clicking the top bar's workflow/AR dropdown anchors at the TOP bar,
-        //     while clicking the Prompt strip's dropdown anchors at the PROMPT strip!
-        app_entity.update(cx, |app, cx| {
-            app.layout.model_bar_mode = ModelBarMode::ComfyPose;
-            cx.notify();
-        });
-        window.render_frame(cx);
+        // 4c. Dropdown anchor isolation + Temporary Pose Override separation:
+        //     Top bar shows ComfyPoseWorkflow (saved default) anchored at TOP bar;
+        //     Prompt strip shows PromptPoseWorkflow / PromptPoseAspect (temporary overrides)
+        //     anchored cleanly above the Prompt strip WITHOUT mutating saved defaults!
         let top_wf_bounds = window.find("comfy-wf-select").bounds();
         let strip_wf_bounds = window.find("pose-image-wf-select").bounds();
         assert!(
@@ -6969,6 +7070,10 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
 
         window.click("comfy-wf-select", cx);
         window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::ComfyPoseWorkflow)
+        );
         assert_eq!(
             app_entity.read(cx).overlays.active_picker_trigger_id,
             Some("comfy-wf-select")
@@ -6984,25 +7089,66 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
         window.click("pose-image-wf-select", cx);
         window.render_frame(cx);
         assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::PromptPoseWorkflow)
+        );
+        assert_eq!(
             app_entity.read(cx).overlays.active_picker_trigger_id,
             Some("pose-image-wf-select")
         );
         let pop_strip_bounds = window.find("jinrai-picker-popup").bounds();
         assert!(
             pop_strip_bounds.bottom() > top_wf_bounds.bottom() + px(120.0),
-            "Clicking Prompt strip `pose-image-wf-select` must anchor dropdown at the Prompt strip ({pop_strip_bounds:?}), NOT at the top bar ({top_wf_bounds:?})"
+            "Clicking Prompt strip `pose-image-wf-select` must anchor dropdown near the Prompt strip ({pop_strip_bounds:?}), NOT at the top bar ({top_wf_bounds:?})"
         );
         window.press("escape", cx);
         window.render_frame(cx);
 
-        app_entity.update(cx, |app, cx| {
-            app.layout.model_bar_mode = ModelBarMode::Llm;
-            cx.notify();
-        });
+        // Selecting an AR override on the Prompt strip must NOT overwrite saved top-bar AR
+        window.click("pose-image-ar-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::PromptPoseAspect)
+        );
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.pose_override_ar.is_some());
+        assert!(
+            app_entity.read(cx).config.comfyui.aspect_ratio.is_none(),
+            "Prompt strip Pose AR override must NOT overwrite saved top-bar aspect_ratio"
+        );
+
+        // Esc dismisses Pose strip, clears temporary Pose overrides, and restores top bar to LLM!
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
+        assert!(app_entity.read(cx).comfy.pose_override_ar.is_none());
+        assert!(app_entity.read(cx).comfy.pose_override_workflow.is_none());
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
         assert!(window.find("jinrai-active-image-chip").visible());
+
+        // 4d. Diffusion toggle auto-switches top bar (`Llm <-> Create`), and arming Pose from
+        //     `Create` restores `Create` cleanly on Esc!
+        window.click("toggle-diffusion", cx); // currently ON -> OFF (stays LLM)
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).comfy.diffusion_enabled);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+        window.click("toggle-diffusion", cx); // OFF -> ON -> auto-switches to Create!
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.diffusion_enabled);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Comfy);
+        window.click("active-image-pose-btn", cx); // Create -> Pose
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyPose);
+        window.press("escape", cx); // Esc -> restores Create!
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.model_bar_mode,
+            ModelBarMode::Comfy,
+            "Dismissing Pose armed from Create must restore top bar back to Create"
+        );
 
         // 5. Multiline `/pose-image` slash command rejects single-line prose, NEVER flashes
         //    Line-1 option chips back up after hitting space, offers 1-click `↵ Move to Line 2`,

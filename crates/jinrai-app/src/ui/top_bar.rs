@@ -384,7 +384,7 @@ impl JinraiApp {
                         let collage_btn = Button::new("toggle-collage-btn")
                             .outline()
                             .xsmall()
-                            .icon(Icon::new(IconName::Grid2x2))
+                            .icon(Icon::new(IconName::Images))
                             .tooltip(sc_hint(control_tooltip("toggle-collage-btn")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_collage_layout(cx);
@@ -398,7 +398,7 @@ impl JinraiApp {
                             } else {
                                 zen_btn
                             })
-                            .child(if self.layout.doc_col_open && !self.layout.collage_mode {
+                            .child(if self.layout.doc_col_open {
                                 doc_btn.primary()
                             } else {
                                 doc_btn
@@ -530,6 +530,13 @@ impl JinraiApp {
                 _ => false,
             };
         let is_locked_offline = is_online_trigger && !self.config.providers.global_online;
+        let is_active_override = match kind {
+            PickerKind::PromptEditWorkflow => self.comfy.edit_override_workflow.is_some(),
+            PickerKind::PromptEditRes => self.comfy.edit_override_res.is_some(),
+            PickerKind::PromptPoseWorkflow => self.comfy.pose_override_workflow.is_some(),
+            PickerKind::PromptPoseAspect => self.comfy.pose_override_ar.is_some(),
+            _ => false,
+        };
         let online_amber: Hsla = rgb(0xf59e0b).into();
 
         let tip: SharedString = SharedString::from(sc_hint(&if is_locked_offline {
@@ -549,15 +556,18 @@ impl JinraiApp {
             .h(if small { px(28.) } else { px(28.) })
             .px_2()
             .rounded_md()
-            .bg(if is_kbd {
+            .bg(if is_kbd || is_active_override {
                 theme.primary.opacity(0.10)
             } else {
                 theme.background
             })
             .when(is_kbd, |d| d.border_2().border_color(theme.primary))
             .when(!is_kbd, |d| {
-                d.border_1()
-                    .border_color(if is_open { theme.primary } else { theme.input })
+                d.border_1().border_color(if is_open || is_active_override {
+                    theme.primary
+                } else {
+                    theme.input
+                })
             })
             .hover(|s| s.border_color(theme.primary))
             .cursor_pointer()
@@ -1850,7 +1860,19 @@ impl JinraiApp {
                                                 .child(count_lbl),
                                         )
                                     })
-                                    .child(deck_expand_btn),
+                                    .child(deck_expand_btn)
+                                    .when(!deck_is_max, |row| {
+                                        row.child(
+                                            Button::new("close-deck")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::X))
+                                                .tooltip(sc_hint("Hide Deck (Alt+Shift+D)"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.toggle_collage_layout(cx);
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
                     .into_any_element()
@@ -2138,7 +2160,7 @@ impl JinraiApp {
             .gap_1()
             .flex_shrink_0()
             .child(expand_btn)
-            .when(!self.layout.collage_mode && !doc_is_max, |row| {
+            .when(!doc_is_max, |row| {
                 row.child(
                     Button::new("close-doc")
                         .outline()

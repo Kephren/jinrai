@@ -360,25 +360,35 @@ impl Render for JinraiApp {
         let sidebar_w = self.layout.sidebar_width;
         let doc_w = self.layout.doc_width;
 
-        let workspace_body = if self.layout.collage_mode {
+        let workspace_body = if self.layout.collage_mode && self.layout.doc_col_open {
             self.render_collage_workspace(cx).into_any_element()
-        } else if self.layout.maximized_pane == Some(MaximizedPane::Document) {
+        } else if self.layout.maximized_pane == Some(MaximizedPane::Document)
+            && self.layout.doc_col_open
+        {
             div()
                 .size_full()
                 .child(self.render_doc_column(cx))
                 .into_any_element()
+        } else if self.layout.maximized_pane == Some(MaximizedPane::Deck)
+            && self.layout.collage_mode
+        {
+            div()
+                .size_full()
+                .child(self.render_deck_pane(cx))
+                .into_any_element()
         } else {
-            let show_doc = self.layout.doc_col_open
+            let show_right = (self.layout.doc_col_open || self.layout.collage_mode)
                 && !matches!(
                     self.layout.maximized_pane,
                     Some(MaximizedPane::Results | MaximizedPane::Prompt)
                 );
+            let show_deck_solo = self.layout.collage_mode && !self.layout.doc_col_open;
             div()
                 .size_full()
                 .flex()
                 .flex_row()
                 .child(div().flex_1().min_w_0().h_full().child(self.render_chat_column(cx)))
-                .when(show_doc, |el| {
+                .when(show_right, |el| {
                     el.child(
                         div()
                             .id("doc-resize-bar")
@@ -415,7 +425,11 @@ impl Render for JinraiApp {
                                     .bg(muted_fg.opacity(0.35)),
                             ),
                     )
-                    .child(div().w(px(doc_w)).h_full().child(self.render_doc_column(cx)))
+                    .child(div().w(px(doc_w)).h_full().child(if show_deck_solo {
+                        self.render_deck_pane(cx).into_any_element()
+                    } else {
+                        self.render_doc_column(cx).into_any_element()
+                    }))
                 })
                 .into_any_element()
         };

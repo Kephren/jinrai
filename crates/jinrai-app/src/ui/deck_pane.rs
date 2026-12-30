@@ -2329,8 +2329,10 @@ impl JinraiApp {
                     .flex_col()
                     .gap_2()
                     .child({
+                        let is_zoomed =
+                            inspect_zoom > 1.001 && inspect_sw > 20.0 && inspect_sh > 20.0;
                         let inspect_img_el = if let Some(src) = preview_src {
-                            if inspect_zoom > 1.001 && inspect_sw > 20.0 && inspect_sh > 20.0 {
+                            if is_zoomed {
                                 let fit = Self::lightbox_fit_size(
                                     inspect_sw,
                                     inspect_sh,
@@ -2347,7 +2349,6 @@ impl JinraiApp {
                                 let left = (inspect_sw - disp_w) * 0.5 + pan.0;
                                 let top = (inspect_sh - disp_h) * 0.5 + pan.1;
                                 img(src)
-                                    .id("deck-inspect-img-el")
                                     .absolute()
                                     .left(px(left))
                                     .top(px(top))
@@ -2356,26 +2357,13 @@ impl JinraiApp {
                                     .object_fit(gpui_kit::gpui::ObjectFit::Contain)
                                     .into_any_element()
                             } else {
-                                div()
+                                img(src)
                                     .size_full()
-                                    .p_2()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        img(src)
-                                            .id("deck-inspect-img-el")
-                                            .size_full()
-                                            .object_fit(gpui_kit::gpui::ObjectFit::Contain),
-                                    )
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain)
                                     .into_any_element()
                             }
                         } else {
                             div()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
                                 .text_base()
                                 .text_color(muted_fg)
                                 .child("Generating preview…")
@@ -2387,8 +2375,11 @@ impl JinraiApp {
                             .test_support()
                             .relative()
                             .flex_1()
-                            .min_h(px(200.))
+                            .min_h(px(160.))
                             .w_full()
+                            .when(!is_zoomed, |d| {
+                                d.p_2().flex().items_center().justify_center()
+                            })
                             .rounded_md()
                             .overflow_hidden()
                             .border_1()

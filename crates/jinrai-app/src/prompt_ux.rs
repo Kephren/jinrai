@@ -568,7 +568,7 @@ impl JinraiApp {
     /// - Workspace docs & active document structural symbols ONLY when Document is visible (or Collage layout is active)
     /// - ComfyUI images (both rendered turns in this session + session output folder, newest-first) ONLY when Diffusion is enabled
     pub(crate) fn refresh_predictive_sources(&mut self) {
-        let doc_visible = self.layout.doc_col_open || self.layout.collage_mode;
+        let doc_visible = self.layout.doc_col_open;
         if doc_visible {
             let ws_dir = self.workspace.dir.clone().or_else(|| {
                 self.sessions
@@ -2349,12 +2349,20 @@ impl JinraiApp {
     /// Detects the active ComfyUI prompt-lint profile (`Qwen`, `Moss`, or `Generic`) and whether
     /// the active workflow exposes a negative-prompt node.
     pub(crate) fn active_comfy_lint_profile(&self) -> (ComfyPromptProfile, bool) {
-        let active_stem = self.comfy.active_workflow.as_deref().or_else(|| {
+        let active_stem = if !self.comfy.posing_source_images.is_empty() {
             self.comfy
-                .workflows
-                .first()
-                .map(|w| w.stem.as_str())
-        });
+                .pose_override_workflow
+                .as_deref()
+                .or(self.comfy.active_pose_workflow.as_deref())
+        } else if self.comfy.editing_source_image.is_some() {
+            self.comfy
+                .edit_override_workflow
+                .as_deref()
+                .or(self.comfy.active_edit_workflow.as_deref())
+        } else {
+            self.comfy.active_workflow.as_deref()
+        }
+        .or_else(|| self.comfy.workflows.first().map(|w| w.stem.as_str()));
         let profile = ComfyPromptProfile::from_workflow_name(active_stem);
         let has_neg = active_stem
             .and_then(|stem| self.comfy.workflows.iter().find(|w| w.stem == stem))
@@ -4317,10 +4325,65 @@ impl JinraiApp {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| {
-                        comfy_default_ar_label(self.active_comfy_workflow_summary().as_ref())
+                        comfy_default_ar_label(self.active_bar_workflow_summary().as_ref())
                             .to_string()
                     });
                 SharedString::from(compact_aspect_ratio_label(&full))
+            }
+            PickerKind::PromptEditWorkflow => {
+                if let Some(ref ov) = self.comfy.edit_override_workflow {
+                    SharedString::from(ov.clone())
+                } else {
+                    let base = self
+                        .active_comfy_edit_workflow_stem()
+                        .unwrap_or_else(|| "Default".to_string());
+                    SharedString::from(format!("{AUTO_SYMBOL} {base}"))
+                }
+            }
+            PickerKind::PromptEditRes => {
+                if let Some(res) = self.comfy.edit_override_res {
+                    SharedString::from(format_edit_res_label(res))
+                } else {
+                    let base = self.picker_display_label(PickerKind::ComfyEditRes);
+                    let clean = base.replace(AUTO_SYMBOL, "").trim().to_string();
+                    if clean.is_empty() {
+                        SharedString::from(format!("{AUTO_SYMBOL} Default"))
+                    } else {
+                        SharedString::from(format!("{AUTO_SYMBOL} {clean}"))
+                    }
+                }
+            }
+            PickerKind::PromptPoseWorkflow => {
+                if let Some(ref ov) = self.comfy.pose_override_workflow {
+                    SharedString::from(ov.clone())
+                } else {
+                    let base = self
+                        .active_comfy_pose_workflow_stem()
+                        .unwrap_or_else(|| "Default".to_string());
+                    SharedString::from(format!("{AUTO_SYMBOL} {base}"))
+                }
+            }
+            PickerKind::PromptPoseAspect => {
+                if let Some(ref ar) = self.comfy.pose_override_ar {
+                    SharedString::from(compact_aspect_ratio_label(ar))
+                } else {
+                    let wf = self.active_comfy_pose_workflow_summary();
+                    let saved_ar = wf
+                        .as_ref()
+                        .and_then(|w| self.config.comfyui.profile_for(&w.stem).aspect_ratio);
+                    let full = saved_ar.unwrap_or_else(|| {
+                        comfy_default_ar_label(wf.as_ref()).to_string()
+                    });
+                    let clean = compact_aspect_ratio_label(&full)
+                        .replace(AUTO_SYMBOL, "")
+                        .trim()
+                        .to_string();
+                    if clean.is_empty() {
+                        SharedString::from(format!("{AUTO_SYMBOL} Default"))
+                    } else {
+                        SharedString::from(format!("{AUTO_SYMBOL} {clean}"))
+                    }
+                }
             }
             PickerKind::ComfySampler => self
                 .config
@@ -5011,7 +5074,7 @@ impl JinraiApp {
                 (items, idx)
             }
             PickerKind::ComfyAspect => {
-                let wf = self.active_comfy_workflow_summary();
+                let wf = self.active_bar_workflow_summary();
                 let mut items: Vec<SharedString> = vec![comfy_default_ar_label(wf.as_ref())];
                 if !self.comfy.server_info.aspect_ratios.is_empty() {
                     items.extend(
@@ -5032,6 +5095,132 @@ impl JinraiApp {
                     .config
                     .comfyui
                     .aspect_ratio
+                    .as_deref()
+                    .and_then(|cur| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, s)| s.as_ref() == cur)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::PromptEditWorkflow => {
+                let base = self
+                    .active_comfy_edit_workflow_stem()
+                    .unwrap_or_else(|| "Top Bar".to_string());
+                let mut items: Vec<SharedString> =
+                    vec![SharedString::from(format!("Default ({base}) {AUTO_SYMBOL}"))];
+                let edit_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Edit);
+                items.extend(edit_wfs.iter().map(|w| SharedString::from(w.stem.clone())));
+                let idx = self
+                    .comfy
+                    .edit_override_workflow
+                    .as_deref()
+                    .and_then(|ov| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, n)| n.as_ref() == ov)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::PromptEditRes => {
+                let base = self
+                    .picker_display_label(PickerKind::ComfyEditRes)
+                    .replace(AUTO_SYMBOL, "")
+                    .trim()
+                    .to_string();
+                let def_lbl = if base.is_empty() {
+                    SharedString::from(format!("Default (Top Bar) {AUTO_SYMBOL}"))
+                } else {
+                    SharedString::from(format!("Default ({base}) {AUTO_SYMBOL}"))
+                };
+                let mut items = vec![def_lbl];
+                items.extend(
+                    COMFY_EDIT_RES_PRESETS
+                        .iter()
+                        .map(|&(_, lbl)| SharedString::from(lbl)),
+                );
+                let idx = self
+                    .comfy
+                    .edit_override_res
+                    .and_then(|r| {
+                        let target = format_edit_res_label(r);
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, it)| it.as_ref() == target)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::PromptPoseWorkflow => {
+                let base = self
+                    .active_comfy_pose_workflow_stem()
+                    .unwrap_or_else(|| "Top Bar".to_string());
+                let mut items: Vec<SharedString> =
+                    vec![SharedString::from(format!("Default ({base}) {AUTO_SYMBOL}"))];
+                let pose_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Pose);
+                items.extend(pose_wfs.iter().map(|w| SharedString::from(w.stem.clone())));
+                let idx = self
+                    .comfy
+                    .pose_override_workflow
+                    .as_deref()
+                    .and_then(|ov| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, n)| n.as_ref() == ov)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::PromptPoseAspect => {
+                let wf = self.active_comfy_pose_workflow_summary();
+                let saved_ar = wf
+                    .as_ref()
+                    .and_then(|w| self.config.comfyui.profile_for(&w.stem).aspect_ratio);
+                let base_full = saved_ar
+                    .unwrap_or_else(|| comfy_default_ar_label(wf.as_ref()).to_string());
+                let base_clean = compact_aspect_ratio_label(&base_full)
+                    .replace(AUTO_SYMBOL, "")
+                    .trim()
+                    .to_string();
+                let def_lbl = if base_clean.is_empty() {
+                    SharedString::from(format!("Default (Top Bar) {AUTO_SYMBOL}"))
+                } else {
+                    SharedString::from(format!("Default ({base_clean}) {AUTO_SYMBOL}"))
+                };
+                let mut items: Vec<SharedString> = vec![def_lbl];
+                if !self.comfy.server_info.aspect_ratios.is_empty() {
+                    items.extend(
+                        self.comfy
+                            .server_info
+                            .aspect_ratios
+                            .iter()
+                            .cloned()
+                            .map(SharedString::from),
+                    );
+                } else {
+                    items.extend(
+                        COMFY_DEFAULT_ASPECT_RATIOS
+                            .iter()
+                            .map(|s| SharedString::from(*s)),
+                    );
+                }
+                let idx = self
+                    .comfy
+                    .pose_override_ar
                     .as_deref()
                     .and_then(|cur| {
                         items
@@ -6284,6 +6473,60 @@ impl JinraiApp {
                     Some(s.to_string())
                 };
                 self.persist_active_comfy_workflow_profile();
+            }
+            PickerKind::PromptEditWorkflow => {
+                let s = chosen.as_ref().trim();
+                self.comfy.edit_override_workflow = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.status_text = SharedString::from(match &self.comfy.edit_override_workflow {
+                    Some(wf) => format!("Edit override workflow: {wf} (top bar default unchanged)"),
+                    None => "Edit workflow override cleared (using top bar default)".to_string(),
+                });
+            }
+            PickerKind::PromptEditRes => {
+                let s = chosen.as_ref().trim();
+                self.comfy.edit_override_res = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    parse_edit_res_token(s)
+                };
+                self.status_text = SharedString::from(match self.comfy.edit_override_res {
+                    Some(res) => format!(
+                        "Edit override resolution: {} (top bar default unchanged)",
+                        format_edit_res_label(res)
+                    ),
+                    None => "Edit resolution override cleared (using top bar default)".to_string(),
+                });
+            }
+            PickerKind::PromptPoseWorkflow => {
+                let s = chosen.as_ref().trim();
+                self.comfy.pose_override_workflow = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.status_text = SharedString::from(match &self.comfy.pose_override_workflow {
+                    Some(wf) => format!("Pose override workflow: {wf} (top bar default unchanged)"),
+                    None => "Pose workflow override cleared (using top bar default)".to_string(),
+                });
+            }
+            PickerKind::PromptPoseAspect => {
+                let s = chosen.as_ref().trim();
+                self.comfy.pose_override_ar = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.status_text = SharedString::from(match &self.comfy.pose_override_ar {
+                    Some(ar) => format!(
+                        "Pose override aspect ratio: {} (top bar default unchanged)",
+                        compact_aspect_ratio_label(ar)
+                    ),
+                    None => "Pose aspect ratio override cleared (using top bar default)".to_string(),
+                });
             }
             PickerKind::ComfySampler => {
                 let s = chosen.as_ref().trim();

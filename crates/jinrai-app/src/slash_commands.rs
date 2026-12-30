@@ -570,7 +570,7 @@ impl JinraiApp {
                                     Ok(created) => {
                                         self.refresh_workspace_files();
                                         if let Some(first) = created.first() {
-                                            if !self.layout.doc_col_open && !self.layout.collage_mode {
+                                            if !self.layout.doc_col_open {
                                                 self.layout.doc_col_open = true;
                                                 self.persist_session_layout();
                                             }

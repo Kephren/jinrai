@@ -119,7 +119,13 @@ impl JinraiApp {
 
         // Leaving chained ComfyUI Image Edit / Pose mode cleanly if user explicitly attaches for Vision
         self.comfy.editing_source_image = None;
+        self.comfy.edit_override_workflow = None;
+        self.comfy.edit_override_res = None;
         self.comfy.posing_source_images.clear();
+        self.comfy.pose_override_workflow = None;
+        self.comfy.pose_override_ar = None;
+        self.layout.pre_staged_bar_mode = None;
+        self.set_config_bar_mode(ModelBarMode::Llm, None, cx);
         let mut added = 0usize;
         for p in persisted {
             if self.prompt.vision_images.len() >= VISION_MAX_ATTACHMENTS_PER_TURN {

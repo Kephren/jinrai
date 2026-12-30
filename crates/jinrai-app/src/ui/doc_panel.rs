@@ -2385,7 +2385,10 @@ impl JinraiApp {
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_external_drop_on_doc(paths.paths(), window, cx);
             }))
-            .when(self.layout.collage_mode, |el| {
+            .when(
+                self.layout.collage_mode
+                    && self.layout.maximized_pane != Some(MaximizedPane::Document),
+                |el| {
                 el.child(
                     div()
                         .id("jinrai-collage-doc-breadcrumb-bar")

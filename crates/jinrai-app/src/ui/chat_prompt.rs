@@ -1756,7 +1756,10 @@ impl JinraiApp {
         if self.workspace.editing_file.is_some() {
             bars_h += 32.0;
         }
-        if self.layout.collage_mode && !self.workspace.pinned_context.is_empty() {
+        if self.layout.collage_mode
+            && self.layout.doc_col_open
+            && !self.workspace.pinned_context.is_empty()
+        {
             bars_h += 32.0;
         }
         if !in_ws_or_table && self.comfy.editing_source_image.is_some() {
@@ -1813,7 +1816,10 @@ impl JinraiApp {
         } else {
             0.0
         };
-        let pin_bar_h = if self.layout.collage_mode && !self.workspace.pinned_context.is_empty() {
+        let pin_bar_h = if self.layout.collage_mode
+            && self.layout.doc_col_open
+            && !self.workspace.pinned_context.is_empty()
+        {
             32.0
         } else {
             0.0
@@ -2249,7 +2255,7 @@ impl JinraiApp {
                                 .gap_1p5()
                                 .child({
                                     let edit_wf_w = self.picker_trigger_width(
-                                        PickerKind::ComfyEditWorkflow,
+                                        PickerKind::PromptEditWorkflow,
                                         180.0,
                                         300.0,
                                     );
@@ -2258,16 +2264,16 @@ impl JinraiApp {
                                         .w(px(edit_wf_w))
                                         .flex_shrink_0()
                                         .child(self.render_picker_trigger(
-                                            PickerKind::ComfyEditWorkflow,
+                                            PickerKind::PromptEditWorkflow,
                                             "edit-image-wf-select",
-                                            "Edit Workflow…",
+                                            "✦ Default",
                                             false,
                                             cx,
                                         ))
                                 })
                                 .child({
                                     let edit_res_w = self.picker_trigger_width(
-                                        PickerKind::ComfyEditRes,
+                                        PickerKind::PromptEditRes,
                                         104.0,
                                         168.0,
                                     );
@@ -2276,7 +2282,7 @@ impl JinraiApp {
                                         .w(px(edit_res_w))
                                         .flex_shrink_0()
                                         .child(self.render_picker_trigger(
-                                            PickerKind::ComfyEditRes,
+                                            PickerKind::PromptEditRes,
                                             "edit-image-res-select",
                                             AUTO_SYMBOL,
                                             false,
@@ -2299,8 +2305,8 @@ impl JinraiApp {
                                         .xsmall()
                                         .icon(Icon::new(IconName::X))
                                         .tooltip("Dismiss Image Edit source (Esc)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.clear_edit_image_source(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.clear_edit_image_source(Some(window), cx);
                                         })),
                                 ),
                         ),
@@ -2510,7 +2516,7 @@ impl JinraiApp {
                                 .gap_1p5()
                                 .child({
                                     let pose_wf_w = self.picker_trigger_width(
-                                        PickerKind::ComfyPoseWorkflow,
+                                        PickerKind::PromptPoseWorkflow,
                                         180.0,
                                         300.0,
                                     );
@@ -2519,16 +2525,16 @@ impl JinraiApp {
                                         .w(px(pose_wf_w))
                                         .flex_shrink_0()
                                         .child(self.render_picker_trigger(
-                                            PickerKind::ComfyPoseWorkflow,
+                                            PickerKind::PromptPoseWorkflow,
                                             "pose-image-wf-select",
-                                            "Pose Workflow…",
+                                            "✦ Default",
                                             false,
                                             cx,
                                         ))
                                 })
                                 .child({
                                     let pose_ar_w = self.picker_trigger_width(
-                                        PickerKind::ComfyAspect,
+                                        PickerKind::PromptPoseAspect,
                                         88.0,
                                         160.0,
                                     );
@@ -2537,7 +2543,7 @@ impl JinraiApp {
                                         .w(px(pose_ar_w))
                                         .flex_shrink_0()
                                         .child(self.render_picker_trigger(
-                                            PickerKind::ComfyAspect,
+                                            PickerKind::PromptPoseAspect,
                                             "pose-image-ar-select",
                                             AUTO_SYMBOL,
                                             false,
@@ -2570,8 +2576,8 @@ impl JinraiApp {
                                         .xsmall()
                                         .icon(Icon::new(IconName::X))
                                         .tooltip("Dismiss Image Pose subject(s) (Esc)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.clear_pose_source_images(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.clear_pose_source_images(Some(window), cx);
                                         })),
                                 ),
                         ),
