@@ -4342,5 +4342,207 @@ fn persistent_interactive_spelling_and_grammar_hover_popover(cx: &mut TestAppCon
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn prompt_history_auto_prune_row_delete_and_clear_confirmation_modal(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-hist-del-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("HistoryClean", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let t_secret = store
+        .append_turn(&sess.id, "user", "Secret draft prompt", "", "")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "assistant", "Secret reply", "", "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "user", "Keep this architecture note", "", "")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "assistant", "Kept reply", "", "gemma4:latest")
+        .unwrap();
+    let t_render = store
+        .append_turn_with_kind(
+            &sess.id,
+            "assistant",
+            "```prompt\nNeon skyline render prompt\n```",
+            "",
+            "ComfyUI (qwen-turbo)",
+            TurnKind::ComfyRender,
+        )
+        .unwrap();
+    store
+        .push_prompt_history(&sess.id, "Secret draft prompt")
+        .unwrap();
+    store
+        .push_prompt_history(&sess.id, "Keep this architecture note")
+        .unwrap();
+    store
+        .push_prompt_history(&sess.id, "Neon skyline render prompt")
+        .unwrap();
+    store
+        .push_prompt_history(&sess.id, "Standalone slash prompt")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Deleting a user chat entry prunes its prompt from Ctrl+R history automatically
+        app_entity.update(cx, |app, cx| {
+            app.request_delete_entry_by_id(&t_secret.id, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-del-turn-panel").visible());
+        window.click("del-turn-confirm", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(
+                !app.prompt.history.iter().any(|h| h == "Secret draft prompt"),
+                "Deleting chat entry must prune its prompt from prompt_history"
+            );
+            assert!(
+                app.prompt
+                    .history
+                    .iter()
+                    .any(|h| h == "Keep this architecture note")
+            );
+        }
+
+        // 2. Deleting a ComfyRender turn prunes its prompt card text from Ctrl+R history too
+        app_entity.update(cx, |app, cx| {
+            app.request_delete_entry_by_id(&t_render.id, cx);
+        });
+        window.render_frame(cx);
+        window.click("del-turn-confirm", cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity
+                .read(cx)
+                .prompt
+                .history
+                .iter()
+                .any(|h| h == "Neon skyline render prompt"),
+            "Deleting ComfyRender turn must prune its prompt card from prompt_history"
+        );
+
+        // 3. Individual deletion inside Ctrl+R: clicking row flame button removes ONLY that row
+        //    without accepting it into the prompt box, and Shift+Delete removes the highlighted row!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("My current draft".into(), true, window, cx);
+            app.record_prompt_history_entry("Third entry to remove via Shift+Del");
+            app.open_history_search(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-history-popup").visible());
+        assert_eq!(app_entity.read(cx).prompt.history_matches.len(), 3);
+        let newest = app_entity.read(cx).prompt.history_matches[0].clone();
+        assert_eq!(newest, "Third entry to remove via Shift+Del");
+
+        // Click `hist-del-0` -> removes newest without closing Ctrl+R or mutating prompt draft
+        window.click("hist-del-0", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.prompt.history_popup_open);
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_ref(),
+                "My current draft",
+                "Clicking row delete button must NOT accept the row into the prompt editor"
+            );
+            assert_eq!(app.prompt.history_matches.len(), 2);
+            assert!(!app.prompt.history.iter().any(|h| h == &newest));
+        }
+
+        // Shift+Delete removes the currently highlighted match in place
+        let highlighted = app_entity.read(cx).prompt.history_matches[0].clone();
+        window.press("shift-delete", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.prompt.history_popup_open);
+            assert_eq!(app.prompt.history_matches.len(), 1);
+            assert!(!app.prompt.history.iter().any(|h| h == &highlighted));
+        }
+
+        // 4. Clear All Session History goes through the confirmation popover:
+        //    Esc cancels -> keeps history; Cancel button -> keeps history; Confirm -> wipes all
+        //    and NEVER resurrects kept chat turns on reload!
+        window.click("history-clear-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-clear-history-panel").visible());
+        assert_eq!(app_entity.read(cx).prompt.history.len(), 1);
+
+        // Esc cancels confirmation popover and keeps Ctrl+R history intact
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-clear-history-panel").is_none());
+        assert!(window.find("jinrai-history-popup").visible());
+        assert_eq!(app_entity.read(cx).prompt.history.len(), 1);
+
+        // Cancel button also keeps history intact
+        window.click("history-clear-btn", cx);
+        window.render_frame(cx);
+        window.click("clear-history-cancel", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-clear-history-panel").is_none());
+        assert!(window.find("jinrai-history-popup").visible());
+        assert_eq!(app_entity.read(cx).prompt.history.len(), 1);
+
+        // Confirm clears ALL history, closes both popovers, preserves chat turns, and stays empty on reload
+        window.click("history-clear-btn", cx);
+        window.render_frame(cx);
+        window.click("clear-history-confirm", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-clear-history-panel").is_none());
+        assert!(window.try_find("jinrai-history-popup").is_none());
+        app_entity.update(cx, |app, _cx| {
+            assert!(!app.prompt.history_popup_open);
+            assert!(app.prompt.history.is_empty());
+            assert!(
+                app.turns
+                    .iter()
+                    .any(|t| t.content == "Keep this architecture note"),
+                "Clearing prompt history must NOT delete chat Results turns"
+            );
+            app.reload_session_prompt_intelligence();
+            assert!(
+                app.prompt.history.is_empty(),
+                "Cleared prompt history must NEVER resurrect old chat turns on reload"
+            );
+        });
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 

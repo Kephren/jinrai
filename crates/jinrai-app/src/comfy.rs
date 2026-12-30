@@ -1795,6 +1795,31 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         cx.notify();
     }
 
+    /// Appends a single image (e.g. from Gallery/Results/Lightbox right-click menu) to the
+    /// active Pose strip (up to 4 images, deduplicated).
+    pub(crate) fn append_pose_image_from_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.image_context_menu = None;
+        self.overlays.image_lightbox = None;
+        if self.comfy.posing_source_images.contains(&path) {
+            self.status_text = SharedString::from("Image is already staged in Pose");
+            cx.notify();
+            return;
+        }
+        if self.comfy.posing_source_images.len() >= 4 {
+            self.status_text = SharedString::from("Pose supports up to 4 reference images");
+            cx.notify();
+            return;
+        }
+        let mut combined = self.comfy.posing_source_images.clone();
+        combined.push(path);
+        self.start_pose_images_from_paths(&combined, window, cx);
+    }
+
     /// Appends additional subject/reference image(s) to the active Pose strip (up to 4).
     pub(crate) fn prompt_add_pose_reference_images(
         &mut self,

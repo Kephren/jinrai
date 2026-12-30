@@ -109,6 +109,7 @@ impl JinraiApp {
             self.deck.compare_b = None;
         }
         self.deck.confirm_empty_trash = false;
+        self.deck.confirm_delete_trash_path = None;
         self.deck.selects_dirty = true;
     }
 
@@ -132,6 +133,7 @@ impl JinraiApp {
         self.deck.loading = true;
         self.deck.visible_limit = DECK_PAGE_SIZE;
         self.deck.confirm_empty_trash = false;
+        self.deck.confirm_delete_trash_path = None;
         self.deck.selects_dirty = true;
 
         let sess_name = self.active_session_name();
@@ -498,6 +500,7 @@ impl JinraiApp {
     pub(crate) fn set_deck_scope(&mut self, scope: DeckScope, cx: &mut Context<Self>) {
         self.deck.scope = scope;
         self.deck.confirm_empty_trash = false;
+        self.deck.confirm_delete_trash_path = None;
         if scope == DeckScope::Trash && self.deck.view == DeckViewMode::Matrix {
             self.deck.view = DeckViewMode::Grid;
         }
@@ -696,14 +699,61 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn delete_trashed_deck_item_path(
+        &mut self,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let out_dir = self.config.comfyui.output_dir.clone();
+        match delete_trashed_deck_image(&out_dir, path) {
+            Ok(name) => {
+                self.deck.confirm_delete_trash_path = None;
+                self.deck.confirm_empty_trash = false;
+                if self
+                    .overlays
+                    .image_lightbox
+                    .as_ref()
+                    .is_some_and(|lb| lb.path == path)
+                {
+                    self.overlays.image_lightbox = None;
+                }
+                if self.deck.compare_a.as_deref() == Some(path) {
+                    self.deck.compare_a = None;
+                }
+                if self.deck.compare_b.as_deref() == Some(path) {
+                    self.deck.compare_b = None;
+                }
+                self.refresh_deck_items();
+                self.hydrate_visible_deck_items(cx);
+                if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
+                    self.deck.view = DeckViewMode::Grid;
+                    self.deck.selects_dirty = true;
+                }
+                self.status_text = SharedString::from(format!(
+                    "Permanently deleted `{name}` from Trash"
+                ));
+            }
+            Err(err) => {
+                self.deck.confirm_delete_trash_path = None;
+                self.status_text = SharedString::from(format!("Permanent delete failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn empty_deck_trash_confirmed(&mut self, cx: &mut Context<Self>) {
         let out_dir = self.config.comfyui.output_dir.clone();
         let sess_name = self.active_session_name();
         match empty_deck_trash_for_session(&out_dir, &sess_name) {
             Ok(n) => {
                 self.deck.confirm_empty_trash = false;
+                self.deck.confirm_delete_trash_path = None;
                 self.refresh_deck_items();
                 self.hydrate_visible_deck_items(cx);
+                if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
+                    self.deck.view = DeckViewMode::Grid;
+                    self.deck.selects_dirty = true;
+                }
                 self.status_text = SharedString::from(format!(
                     "Emptied session Trash ({n} {} permanently deleted)",
                     if n == 1 { "render" } else { "renders" }
@@ -1685,7 +1735,10 @@ impl JinraiApp {
                 let item_path_lb = item.path.clone();
                 let item_path_ctx = item.path.clone();
                 let item_path_restore = item.path.clone();
+                let item_path_perm_del = item.path.clone();
                 let item_path_trash = item.path.clone();
+                let is_confirming_perm_del =
+                    self.deck.confirm_delete_trash_path.as_ref() == Some(&item.path);
                 let caption = if !item.meta.workflow.is_empty() {
                     item.meta.workflow.clone()
                 } else {
@@ -1824,7 +1877,7 @@ impl JinraiApp {
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap_0p5()
                                     .child(
                                         Button::new(SharedString::from(format!("deck-restore-{idx}")))
                                             .outline()
@@ -1835,6 +1888,41 @@ impl JinraiApp {
                                                 this.restore_deck_item_path(&item_path_restore, cx);
                                             })),
                                     )
+                                    .child({
+                                        let btn = Button::new(SharedString::from(format!(
+                                            "deck-perm-delete-{idx}"
+                                        )))
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Flame))
+                                        .tooltip(if is_confirming_perm_del {
+                                            "Click again to permanently delete (cannot be undone)"
+                                        } else {
+                                            "Delete permanently from Trash (click twice to confirm)"
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.deck.confirm_delete_trash_path.as_ref()
+                                                == Some(&item_path_perm_del)
+                                            {
+                                                this.delete_trashed_deck_item_path(
+                                                    &item_path_perm_del,
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.deck.confirm_empty_trash = false;
+                                                this.deck.confirm_delete_trash_path =
+                                                    Some(item_path_perm_del.clone());
+                                                this.status_text = SharedString::from(
+                                                    "Click the flame icon again to permanently delete this render",
+                                                );
+                                                cx.notify();
+                                            }
+                                        }));
+                                        if is_confirming_perm_del {
+                                            btn.danger()
+                                        } else {
+                                            btn.outline()
+                                        }
+                                    })
                                     .into_any_element()
                             } else {
                                 div()
@@ -1989,6 +2077,9 @@ impl JinraiApp {
         let path_z_out = item.path.clone();
         let path_z_wheel = item.path.clone();
         let path_restore = item.path.clone();
+        let path_perm_del = item.path.clone();
+        let is_confirming_inspect_del =
+            self.deck.confirm_delete_trash_path.as_ref() == Some(&item.path);
         let item_for_pull = item.clone();
         let summary = item.summary_line();
         let prompt_text = item.meta.prompt_text.clone();
@@ -2163,7 +2254,7 @@ impl JinraiApp {
                                 })
                             })
                             .when(item.in_trash, |row| {
-                                row.child(
+                                let row = row.child(
                                     Button::new("deck-inspect-restore")
                                         .primary()
                                         .large()
@@ -2175,7 +2266,55 @@ impl JinraiApp {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.restore_deck_item_path(&path_restore, cx);
                                         })),
-                                )
+                                );
+                                if is_confirming_inspect_del {
+                                    row.child(
+                                        Button::new("deck-inspect-confirm-perm-delete")
+                                            .danger()
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .icon(Icon::new(IconName::Flame))
+                                            .label("Confirm Delete")
+                                            .tooltip("Permanently delete this render from disk (cannot be undone)")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.delete_trashed_deck_item_path(
+                                                    &path_perm_del,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("deck-inspect-cancel-perm-delete")
+                                            .ghost()
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .label("Cancel")
+                                            .tooltip("Keep this render in Deck Trash")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.deck.confirm_delete_trash_path = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                } else {
+                                    row.child(
+                                        Button::new("deck-inspect-perm-delete")
+                                            .outline()
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .icon(Icon::new(IconName::Flame))
+                                            .label("Delete")
+                                            .tooltip("Permanently delete this render from Deck Trash")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.deck.confirm_empty_trash = false;
+                                                this.deck.confirm_delete_trash_path =
+                                                    Some(path_perm_del.clone());
+                                                cx.notify();
+                                            })),
+                                    )
+                                }
                             }),
                     ),
             )

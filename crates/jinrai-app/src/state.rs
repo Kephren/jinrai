@@ -1755,6 +1755,7 @@ pub(crate) struct DeckState {
     pub(crate) compare_a: Option<PathBuf>,
     pub(crate) compare_b: Option<PathBuf>,
     pub(crate) confirm_empty_trash: bool,
+    pub(crate) confirm_delete_trash_path: Option<PathBuf>,
     pub(crate) visible_limit: usize,
     pub(crate) loading: bool,
     pub(crate) scan_seq: u64,
@@ -1985,6 +1986,7 @@ pub(crate) struct OverlaysState {
     pub(crate) pending_delete_turn: Option<(String, usize, String)>,
     pub(crate) pending_delete_session: Option<(String, String, usize)>,
     pub(crate) pending_delete_provider: Option<(ProvidersModalTab, String, String)>,
+    pub(crate) pending_clear_history: Option<(String, usize)>,
     pub(crate) kbd_focus: Option<KbdFocusTarget>,
     pub(crate) kbd_focus_return: Option<KbdFocusTarget>,
 }

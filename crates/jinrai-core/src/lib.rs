@@ -126,8 +126,8 @@ pub use export::{
 };
 pub use gallery::{
     DECK_TRASH_DIR_NAME, DeckItem, DeckMetaDiffEntry, DeckScope, MatrixAxis, MatrixRunSpec,
-    PngComfyMeta, count_deck_trash, count_deck_trash_for_session, diff_deck_items,
-    empty_deck_trash, empty_deck_trash_for_session, extract_png_comfy_meta,
+    PngComfyMeta, count_deck_trash, count_deck_trash_for_session, delete_trashed_deck_image,
+    diff_deck_items, empty_deck_trash, empty_deck_trash_for_session, extract_png_comfy_meta,
     import_images_into_session_gallery, is_supported_image_ext, parse_deck_matrix_args,
     rename_session_image_folder, restore_trashed_deck_image, scan_deck_items, trash_deck_image,
 };

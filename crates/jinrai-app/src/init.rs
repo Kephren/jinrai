@@ -428,7 +428,14 @@ impl JinraiApp {
         let db_prompt_history = store
             .list_prompt_history(&active_session_id, 200)
             .unwrap_or_default();
-        let prompt_history = merge_session_prompt_history(&turns, &db_prompt_history);
+        let prompt_history = if store
+            .is_prompt_history_seeded(&active_session_id)
+            .unwrap_or(false)
+        {
+            db_prompt_history
+        } else {
+            merge_session_prompt_history(&turns, &db_prompt_history)
+        };
         let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
         let spell_enabled = config.editor.spellcheck;
         let vim_enabled = config.editor.vim_mode;
@@ -1781,6 +1788,7 @@ impl JinraiApp {
                 compare_a: None,
                 compare_b: None,
                 confirm_empty_trash: false,
+                confirm_delete_trash_path: None,
                 visible_limit: 24,
                 loading: false,
                 scan_seq: 0,
@@ -1891,6 +1899,7 @@ impl JinraiApp {
                 pending_delete_turn: None,
                 pending_delete_session: None,
                 pending_delete_provider: None,
+                pending_clear_history: None,
                 kbd_focus: None,
                 kbd_focus_return: None,
             },
@@ -1898,12 +1907,34 @@ impl JinraiApp {
 
         let weak_for_rebind = cx.entity().downgrade();
         app._subscriptions
-            .push(cx.intercept_keystrokes(move |ev, _window, cx| {
+            .push(cx.intercept_keystrokes(move |ev, window, cx| {
                 let Some(entity) = weak_for_rebind.upgrade() else {
                     return;
                 };
                 let handled = entity.update(cx, |this, cx| {
-                    this.handle_shortcut_recording_keystroke(&ev.keystroke, cx)
+                    if this.handle_shortcut_recording_keystroke(&ev.keystroke, cx) {
+                        return true;
+                    }
+                    let ks = &ev.keystroke;
+                    if this.prompt.history_popup_open
+                        && !this.has_blocking_modal_overlay()
+                        && !this.has_open_dropdown(cx)
+                        && ks.modifiers.shift
+                        && !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && matches!(ks.key.as_str(), "delete" | "backspace")
+                    {
+                        if !this.prompt.history_matches.is_empty() {
+                            this.delete_history_item_at(
+                                this.prompt.history_selected_idx,
+                                window,
+                                cx,
+                            );
+                        }
+                        return true;
+                    }
+                    false
                 });
                 if handled {
                     cx.stop_propagation();

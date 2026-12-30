@@ -2026,6 +2026,7 @@ impl JinraiApp {
         if self.overlays.pending_delete_session.is_some()
             || self.overlays.pending_delete_turn.is_some()
             || self.overlays.pending_delete_provider.is_some()
+            || self.overlays.pending_clear_history.is_some()
         {
             OverlayState::ConfirmDelete
         } else if self.overlays.global_online_confirm_open {

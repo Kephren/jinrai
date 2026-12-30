@@ -1670,12 +1670,16 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
         );
         assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Grid);
 
-        // 6. Recoverable Trash lifecycle: Trash -> `/deck trash` -> Restore -> Trash -> Empty Trash
+        // 6. Recoverable Trash lifecycle + Individual Permanent Delete (Grid 2-click flame,
+        //    Inspect Delete/Cancel, right-click Delete Permanently, and Empty Trash)
+        let img_c = img_b.parent().unwrap().join("render_c.png");
+        let img_d = img_b.parent().unwrap().join("render_d.png");
+        std::fs::copy(&img_b, &img_c).unwrap();
+        std::fs::copy(&img_b, &img_d).unwrap();
         app_entity.update(cx, |app, cx| {
             app.trash_deck_item_path(&img_b, cx);
             assert!(!img_b.exists());
             assert_eq!(app.deck.trash_count, 1);
-            assert_eq!(app.deck.items.len(), 1);
 
             app.handle_deck_slash_command("trash", Some(window), cx);
             assert_eq!(app.deck.scope, DeckScope::Trash);
@@ -1691,12 +1695,93 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
             assert!(img_b.exists());
             assert_eq!(app.deck.trash_count, 0);
 
-            // Trash again and permanently empty Trash
+            // Trash 3 items: img_c (2-click card flame), img_d (Inspect Cancel + ctx Delete Permanently),
+            // and img_b (Empty Trash).
             app.trash_deck_item_path(&img_b, cx);
+            app.trash_deck_item_path(&img_c, cx);
+            app.trash_deck_item_path(&img_d, cx);
+            assert_eq!(app.deck.trash_count, 3);
+            assert_eq!(app.deck.items.len(), 3);
+        });
+        window.render_frame(cx);
+
+        // 6a. Trash Grid card: 1st click on flame arms confirmation WITHOUT deleting;
+        //     2nd click permanently deletes ONLY that item!
+        let first_trashed = app_entity.read(cx).deck.items[0].path.clone();
+        let second_trashed = app_entity.read(cx).deck.items[1].path.clone();
+        assert!(window.find("deck-perm-delete-0").visible());
+        window.click("deck-perm-delete-0", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.deck.confirm_delete_trash_path.as_ref(), Some(&first_trashed));
+            assert_eq!(app.deck.trash_count, 3, "1st click must only arm confirmation");
+            assert!(first_trashed.is_file());
+        }
+        window.click("deck-perm-delete-0", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.deck.confirm_delete_trash_path.is_none());
+            assert!(!first_trashed.exists(), "2nd click must permanently delete target from disk");
+            assert!(second_trashed.is_file(), "sibling trashed items must remain intact");
+            assert_eq!(app.deck.trash_count, 2);
+        }
+
+        // 6b. Deck Inspect: Delete -> Cancel keeps item; right-click `Delete Permanently` deletes immediately
+        app_entity.update(cx, |app, cx| {
+            app.select_deck_item_inspect(0, cx);
+        });
+        window.render_frame(cx);
+        let inspected_trashed = app_entity.read(cx).deck.items[0].path.clone();
+        assert!(window.find("deck-inspect-perm-delete").visible());
+        window.click("deck-inspect-perm-delete", cx);
+        window.render_frame(cx);
+        assert!(window.find("deck-inspect-confirm-perm-delete").visible());
+        assert!(window.find("deck-inspect-cancel-perm-delete").visible());
+        assert!(inspected_trashed.is_file());
+
+        window.click("deck-inspect-cancel-perm-delete", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).deck.confirm_delete_trash_path.is_none());
+        assert!(inspected_trashed.is_file());
+
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(
+                inspected_trashed.clone(),
+                point(px(320.), px(260.)),
+                true,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-restore").visible());
+        assert!(window.find("img-ctx-perm-delete").visible());
+        let perm_del_center = window.find("img-ctx-perm-delete").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: perm_del_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(!inspected_trashed.exists(), "Right-click Delete Permanently must remove file");
             assert_eq!(app.deck.trash_count, 1);
+        }
+
+        // 6c. Empty Trash clears the remaining item cleanly
+        app_entity.update(cx, |app, cx| {
             app.empty_deck_trash_confirmed(cx);
             assert_eq!(app.deck.trash_count, 0);
             assert!(!img_b.exists());
+            assert_eq!(app.deck.view, DeckViewMode::Grid);
 
             // 7. `/deck matrix` view: inline Seeds stepper + inline multi-select dropdown for AR/Workflows
             app.handle_deck_slash_command("matrix", Some(window), cx);
@@ -6672,6 +6757,50 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
         );
         assert!(window.try_find("jinrai-intent-pill").is_none());
         assert!(window.try_find("direct-comfy-btn").is_none());
+
+        // 1a. Right-clicking a second Gallery image offers `Add to Pose (1/4)` (appending instead
+        //     of replacing), and right-clicking a staged image offers `Remove from Pose ✓`!
+        let second_ref = tmp_dir.join("character_side.png");
+        std::fs::copy(&subject_img, &second_ref).unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(
+                second_ref.clone(),
+                point(px(320.), px(260.)),
+                false,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-pose-add").visible());
+        window.click("img-ctx-pose-add", cx);
+        window.render_frame(cx);
+        let staged_second = {
+            let staged = &app_entity.read(cx).comfy.posing_source_images;
+            assert_eq!(staged.len(), 2, "Add to Pose must append 2nd reference image");
+            staged[1].clone()
+        };
+        assert!(window.find("pose-source-chip-0").visible());
+        assert!(window.find("pose-source-chip-1").visible());
+
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(
+                staged_second.clone(),
+                point(px(320.), px(260.)),
+                false,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-pose-remove").visible());
+        assert!(window.try_find("img-ctx-pose-add").is_none());
+        window.click("img-ctx-pose-remove", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.posing_source_images,
+            vec![staged_subject.clone()]
+        );
 
         // 1b. Pose LLM system prompt instructs the model to preserve `{SUBJECT}` and NOT
         //     re-describe subject appearance (person, animal, motorcycle/vehicle, object).

@@ -112,7 +112,7 @@ use jinrai_core::{
     chat_once_provider,
     check_safe_autocorrect, classify_prompt_intent, compute_column_stats_for_rows,
     compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip,
-    count_deck_trash_for_session,
+    count_deck_trash_for_session, delete_trashed_deck_image,
     create_empty_workspace_files, create_session_starter_workspace_in, decode_guide_uri_component,
     default_chart_columns, default_session_workspace_dir, default_workspaces_root,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
@@ -513,7 +513,11 @@ impl Render for JinraiApp {
                     || this.overlays.word_web_context_menu.is_some()
                     || this.overlays.spark_context_menu.is_some()
                     || this.overlays.timeline_context_menu.is_some()
-                    || this.overlays.image_lightbox.is_some())
+                    || this.overlays.image_lightbox.is_some()
+                    || this.overlays.pending_clear_history.is_some()
+                    || this.overlays.pending_delete_turn.is_some()
+                    || this.overlays.pending_delete_session.is_some()
+                    || this.overlays.pending_delete_provider.is_some())
                     && (ks.key == "escape"
                         || crate::keybindings::keystroke_matches_action(
                             "close_overlay_alt",
@@ -872,6 +876,7 @@ impl Render for JinraiApp {
                     || this.overlays.pending_delete_turn.is_some()
                     || this.overlays.pending_delete_session.is_some()
                     || this.overlays.pending_delete_provider.is_some()
+                    || this.overlays.pending_clear_history.is_some()
                     || this.overlays.help_modal.is_some()
                     || this.overlays.about_modal_open
                     || this.workspace.zen_redline.is_some()
@@ -1658,6 +1663,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.pending_delete_provider.as_ref(), |el, (tab, _, name)| {
                 el.child(self.render_delete_provider_modal(*tab, name, cx))
+            })
+            .when_some(self.overlays.pending_clear_history.as_ref(), |el, (name, count)| {
+                el.child(self.render_clear_history_modal(name, *count, cx))
             })
             .when_some(self.overlays.image_lightbox.as_ref(), |el, _| {
                 el.child(self.render_image_lightbox(cx))

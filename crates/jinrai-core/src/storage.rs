@@ -683,6 +683,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN active_comfy_prompt_source TEXT",
             "ALTER TABLE sessions ADD COLUMN active_comfy_negative TEXT",
             "ALTER TABLE sessions ADD COLUMN active_comfy_image TEXT",
+            "ALTER TABLE sessions ADD COLUMN prompt_history_seeded INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'",
             "ALTER TABLE turns ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
         ] {
@@ -1455,6 +1456,10 @@ impl JinraiStore {
             "DELETE FROM turns_fts WHERE session_id = ?1",
             params![session_id],
         )?;
+        self.conn.execute(
+            "DELETE FROM prompt_history WHERE session_id = ?1",
+            params![session_id],
+        )?;
         self.conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
         Ok(())
     }
@@ -1493,6 +1498,85 @@ impl JinraiStore {
         }
         out.reverse();
         Ok(out)
+    }
+
+    pub fn is_prompt_history_seeded(&self, session_id: &str) -> Result<bool> {
+        let seeded: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT prompt_history_seeded FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(seeded.unwrap_or(0) != 0)
+    }
+
+    /// Materializes a legacy session's merged prompt history into `prompt_history` and marks
+    /// `prompt_history_seeded = 1` so subsequent per-item deletes or Clear History never
+    /// resurrect deleted prompts from older `turns`.
+    pub fn seed_prompt_history_from_turns(
+        &self,
+        session_id: &str,
+        merged_entries: &[String],
+    ) -> Result<()> {
+        if self.is_prompt_history_seeded(session_id)? {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "DELETE FROM prompt_history WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        let mut prev: Option<&str> = None;
+        for entry in merged_entries {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() || prev == Some(trimmed) {
+                continue;
+            }
+            self.conn.execute(
+                "INSERT INTO prompt_history (session_id, prompt, created_at) VALUES (?1, ?2, ?3)",
+                params![session_id, trimmed, &now],
+            )?;
+            prev = Some(trimmed);
+        }
+        self.conn.execute(
+            "UPDATE sessions SET prompt_history_seeded = 1 WHERE id = ?1",
+            params![session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Permanently deletes all matching entries for `prompt` from `session_id`'s `prompt_history`
+    /// and marks `prompt_history_seeded = 1`.
+    pub fn delete_prompt_history_entry(&self, session_id: &str, prompt: &str) -> Result<usize> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return Ok(0);
+        }
+        let deleted = self.conn.execute(
+            "DELETE FROM prompt_history WHERE session_id = ?1 AND trim(prompt) = ?2",
+            params![session_id, trimmed],
+        )?;
+        self.conn.execute(
+            "UPDATE sessions SET prompt_history_seeded = 1 WHERE id = ?1",
+            params![session_id],
+        )?;
+        Ok(deleted)
+    }
+
+    /// Permanently clears all `prompt_history` rows for `session_id` and marks
+    /// `prompt_history_seeded = 1` so old chat turns are not re-imported.
+    pub fn clear_prompt_history(&self, session_id: &str) -> Result<usize> {
+        let deleted = self.conn.execute(
+            "DELETE FROM prompt_history WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        self.conn.execute(
+            "UPDATE sessions SET prompt_history_seeded = 1 WHERE id = ?1",
+            params![session_id],
+        )?;
+        Ok(deleted)
     }
 
     pub fn update_session_workspace(
@@ -3518,6 +3602,19 @@ mod tests {
             store.list_prompt_history(&s.id, 10).unwrap(),
             vec!["first prompt".to_string(), "second prompt".to_string()]
         );
+        assert!(!store.is_prompt_history_seeded(&s.id).unwrap());
+        let removed = store
+            .delete_prompt_history_entry(&s.id, "first prompt")
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert!(store.is_prompt_history_seeded(&s.id).unwrap());
+        assert_eq!(
+            store.list_prompt_history(&s.id, 10).unwrap(),
+            vec!["second prompt".to_string()]
+        );
+        let cleared = store.clear_prompt_history(&s.id).unwrap();
+        assert_eq!(cleared, 1);
+        assert!(store.list_prompt_history(&s.id, 10).unwrap().is_empty());
 
         store.rename_session(&s.id, "Roadmap").unwrap();
         let reloaded = store.list_sessions().unwrap();

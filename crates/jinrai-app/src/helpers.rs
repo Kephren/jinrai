@@ -2204,11 +2204,19 @@ pub(crate) fn estimate_llm_context_tokens(turns: &[TurnRecord]) -> u64 {
 
 
 pub(crate) fn merge_session_prompt_history(turns: &[TurnRecord], db_history: &[String]) -> Vec<String> {
+    let db_set: std::collections::HashSet<&str> = db_history
+        .iter()
+        .map(|h| h.trim())
+        .filter(|h| !h.is_empty())
+        .collect();
     let mut out = Vec::with_capacity(turns.len() + db_history.len());
     for t in turns {
         if t.role == "user" {
             let trimmed = t.content.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty()
+                && !db_set.contains(trimmed)
+                && out.last().map(String::as_str) != Some(trimmed)
+            {
                 out.push(trimmed.to_string());
             }
         }

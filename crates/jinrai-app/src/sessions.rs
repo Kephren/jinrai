@@ -418,6 +418,34 @@ impl JinraiApp {
         {
             self.prompt.editing_turn = None;
         }
+        // Collect prompts from the turn(s) about to be deleted so we can prune them from
+        // `prompt_history` as well (covering both chat prompts and ComfyUI render prompts).
+        let mut deleted_prompts: Vec<String> = Vec::new();
+        if let Some(idx) = self.turns.iter().position(|t| t.id == turn_id) {
+            let mut end = idx + 1;
+            if self.turns[idx].role == "user" {
+                while end < self.turns.len()
+                    && matches!(self.turns[end].role.as_str(), "assistant" | "error")
+                {
+                    end += 1;
+                }
+            }
+            for t in &self.turns[idx..end] {
+                if t.role == "user" {
+                    let trimmed = t.content.trim();
+                    if !trimmed.is_empty() {
+                        deleted_prompts.push(trimmed.to_string());
+                    }
+                } else if t.kind == TurnKind::ComfyRender {
+                    for card in extract_prompt_cards(&t.content) {
+                        let trimmed = card.trim();
+                        if !trimmed.is_empty() {
+                            deleted_prompts.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
         match self
             .store
             .delete_entry_by_user_turn_id(&self.active_session_id, &turn_id)
@@ -427,6 +455,29 @@ impl JinraiApp {
                     .store
                     .list_turns(&self.active_session_id)
                     .unwrap_or_default();
+                if !deleted_prompts.is_empty() {
+                    let sid = self.active_session_id.clone();
+                    for p in &deleted_prompts {
+                        let still_present = self.turns.iter().any(|t| {
+                            (t.role == "user" && t.content.trim() == p.as_str())
+                                || (t.kind == TurnKind::ComfyRender
+                                    && extract_prompt_cards(&t.content)
+                                        .iter()
+                                        .any(|c| c.trim() == p.as_str()))
+                        });
+                        if !still_present {
+                            if !self.store.is_prompt_history_seeded(&sid).unwrap_or(false) {
+                                let db_hist = self
+                                    .store
+                                    .list_prompt_history(&sid, 500)
+                                    .unwrap_or_default();
+                                let merged = merge_session_prompt_history(&self.turns, &db_hist);
+                                let _ = self.store.seed_prompt_history_from_turns(&sid, &merged);
+                            }
+                            let _ = self.store.delete_prompt_history_entry(&sid, p);
+                        }
+                    }
+                }
                 self.llm.last_prompt_tokens = None;
                 self.reload_session_prompt_intelligence();
                 self.sync_results_views(Some(window), cx);
@@ -2898,6 +2949,15 @@ impl JinraiApp {
         } else if self.overlays.pending_delete_session.take().is_some() {
             self.focus_after_overlay(window, cx);
             changed = true;
+        } else if self.overlays.pending_clear_history.take().is_some() {
+            if self.prompt.history_popup_open {
+                self.prompt
+                    .history_search_input
+                    .update(cx, |inp, cx| inp.focus(window, cx));
+            } else {
+                self.focus_after_overlay(window, cx);
+            }
+            changed = true;
         } else if self.overlays.pending_delete_turn.take().is_some() {
             self.focus_after_overlay(window, cx);
             changed = true;
@@ -3510,6 +3570,7 @@ impl JinraiApp {
             || self.overlays.pending_delete_turn.is_some()
             || self.overlays.pending_delete_session.is_some()
             || self.overlays.pending_delete_provider.is_some()
+            || self.overlays.pending_clear_history.is_some()
             || self.comfy.modal_open
             || self.workspace.panel_open
     }
@@ -3602,6 +3663,7 @@ impl JinraiApp {
         self.deck.compare_b = None;
         self.deck.selected_idx = None;
         self.deck.confirm_empty_trash = false;
+        self.deck.confirm_delete_trash_path = None;
         self.deck.items.clear();
         self.deck.trash_count = 0;
         if self.deck.view == DeckViewMode::Inspect {

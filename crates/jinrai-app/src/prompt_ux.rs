@@ -129,6 +129,12 @@ impl JinraiApp {
     ) -> Option<ActivePopover> {
         if self.overlays.active_picker.is_some() {
             Some(ActivePopover::Picker)
+        } else if self.overlays.pending_clear_history.is_some()
+            || self.overlays.pending_delete_turn.is_some()
+            || self.overlays.pending_delete_session.is_some()
+            || self.overlays.pending_delete_provider.is_some()
+        {
+            None
         } else if self.overlays.help_modal.is_some() {
             Some(ActivePopover::HelpModal)
         } else if self.results.global_search_open {
@@ -637,7 +643,15 @@ impl JinraiApp {
             .store
             .list_prompt_history(&self.active_session_id, 200)
             .unwrap_or_default();
-        self.prompt.history = merge_session_prompt_history(&self.turns, &db_hist);
+        self.prompt.history = if self
+            .store
+            .is_prompt_history_seeded(&self.active_session_id)
+            .unwrap_or(false)
+        {
+            db_hist
+        } else {
+            merge_session_prompt_history(&self.turns, &db_hist)
+        };
         self.prompt.history_cursor = None;
         self.prompt.history_saved_draft.clear();
         self.prompt.session_vocab = extract_session_vocab(&self.turns, &self.prompt.history, 300);
@@ -1362,11 +1376,12 @@ impl JinraiApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.prompt.history_popup_open {
+        if !self.prompt.history_popup_open || self.overlays.pending_clear_history.is_some() {
             return;
         }
         // `down`, `up`, `enter`, `tab`, `escape` are owned exclusively by the root
-        // `ActivePopover` router (`main.rs`) so they never double-fire or bleed through.
+        // `ActivePopover` router (`main.rs`), and `Shift+Delete`/`Shift+Backspace` is owned by
+        // root `capture_key_down` so they never double-fire or bleed through.
         // Only handle Emacs-style Ctrl+N/R/P chords here.
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control;
@@ -1420,6 +1435,107 @@ impl JinraiApp {
         if self.prompt.history_popup_open && !self.prompt.history_matches.is_empty() {
             self.accept_history_item(self.prompt.history_selected_idx, window, cx);
         }
+    }
+
+    pub(crate) fn delete_history_item_at(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.prompt.history_matches.get(idx).cloned() else {
+            return;
+        };
+        let sid = self.active_session_id.clone();
+        if !self.store.is_prompt_history_seeded(&sid).unwrap_or(false) {
+            let _ = self
+                .store
+                .seed_prompt_history_from_turns(&sid, &self.prompt.history);
+        }
+        let _ = self.store.delete_prompt_history_entry(&sid, &entry);
+        let prev_sel = self.prompt.history_selected_idx;
+        self.reload_session_prompt_intelligence();
+        let q = self.prompt.history_search_input.read(cx).value().to_string();
+        self.prompt.history_matches = search_prompt_history(&self.prompt.history, &q, 60);
+        self.prompt.history_selected_idx = if self.prompt.history_matches.is_empty() {
+            0
+        } else {
+            prev_sel.min(self.prompt.history_matches.len() - 1)
+        };
+        self.prompt
+            .history_scroll
+            .scroll_to_item(self.prompt.history_selected_idx);
+        if self.prompt.history_popup_open {
+            self.prompt
+                .history_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        }
+        self.status_text = SharedString::from("Removed entry from prompt history");
+        cx.notify();
+    }
+
+    pub(crate) fn request_clear_prompt_history(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let unique_count = search_prompt_history(&self.prompt.history, "", usize::MAX).len();
+        if unique_count == 0 {
+            return;
+        }
+        self.overlays.pending_clear_history = Some((self.active_session_name(), unique_count));
+        self.root_focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_clear_prompt_history(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.pending_clear_history.take().is_some() {
+            if self.prompt.history_popup_open {
+                self.prompt
+                    .history_search_input
+                    .update(cx, |inp, cx| inp.focus(window, cx));
+            } else {
+                self.focus_after_overlay(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm_clear_prompt_history(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((sess_name, count)) = self.overlays.pending_clear_history.take() else {
+            return;
+        };
+        let sid = self.active_session_id.clone();
+        match self.store.clear_prompt_history(&sid) {
+            Ok(_) => {
+                self.prompt.history.clear();
+                self.prompt.history_matches.clear();
+                self.prompt.history_cursor = None;
+                self.prompt.history_saved_draft.clear();
+                self.prompt.history_selected_idx = 0;
+                self.prompt.history_popup_open = false;
+                self.prompt.session_vocab =
+                    extract_session_vocab(&self.turns, &self.prompt.history, 300);
+                self.refresh_predictive_sources();
+                self.focus_after_overlay(window, cx);
+                self.status_text = SharedString::from(format!(
+                    "Cleared prompt history for \"{sess_name}\" ({count} {} removed)",
+                    if count == 1 { "entry" } else { "entries" }
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Clear history failed: {err}"));
+            }
+        }
+        cx.notify();
     }
 
 

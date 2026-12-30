@@ -839,6 +839,38 @@ pub fn restore_trashed_deck_image(output_dir_raw: &str, trashed_path: &Path) -> 
     Ok(dest)
 }
 
+/// Permanently deletes a single trashed image inside `<output_dir>/.trash/`.
+/// Refuses any path outside `.trash/` or non-image files. Returns the original filename.
+pub fn delete_trashed_deck_image(output_dir_raw: &str, trashed_path: &Path) -> Result<String> {
+    let base_dir = expand_tilde_path(output_dir_raw)
+        .canonicalize()
+        .with_context(|| format!("output_dir not found: {output_dir_raw}"))?;
+    let trash_dir = base_dir
+        .join(DECK_TRASH_DIR_NAME)
+        .canonicalize()
+        .with_context(|| "Deck Trash directory not found")?;
+    let canon_src = trashed_path
+        .canonicalize()
+        .with_context(|| format!("trashed image not found: {}", trashed_path.display()))?;
+    if !canon_src.starts_with(&trash_dir) {
+        return Err(anyhow!("refusing to permanently delete file outside Deck Trash"));
+    }
+    if !canon_src.is_file() || !is_supported_image_ext(&canon_src) {
+        return Err(anyhow!("target is not a supported trashed image file"));
+    }
+    let fname = canon_src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("invalid trash filename"))?;
+    let orig_name = fname
+        .split_once("__")
+        .map(|(_, f)| f.to_string())
+        .unwrap_or_else(|| fname.to_string());
+    std::fs::remove_file(&canon_src)
+        .with_context(|| format!("failed to permanently delete {}", canon_src.display()))?;
+    Ok(orig_name)
+}
+
 /// Permanently deletes every image inside `<output_dir>/.trash/`. Returns count deleted.
 pub fn empty_deck_trash(output_dir_raw: &str) -> Result<usize> {
     let trash_dir = expand_tilde_path(output_dir_raw).join(DECK_TRASH_DIR_NAME);
@@ -1268,6 +1300,29 @@ mod tests {
         let gamma_sess = scan_deck_items(&out_s, "Gamma Studio", DeckScope::Session, &stars, None, 320, &mut cache);
         assert_eq!(gamma_sess.len(), 1);
         assert_eq!(gamma_sess[0].filename, "a1.png");
+
+        // Permanently delete a single trashed item: refuses active files outside .trash/,
+        // deletes only the targeted trashed file, and leaves sibling trashed items intact.
+        let active_a1 = out_dir.join("Gamma_Studio/a1.png");
+        assert!(
+            delete_trashed_deck_image(&out_s, &active_a1).is_err(),
+            "must refuse permanent delete on files outside Deck Trash"
+        );
+        assert!(active_a1.is_file());
+
+        let gamma_trash_before =
+            scan_deck_items(&out_s, "Gamma Studio", DeckScope::Trash, &stars, None, 320, &mut cache);
+        assert_eq!(gamma_trash_before.len(), 1);
+        let extra = out_dir.join("Gamma_Studio/a3.png");
+        std::fs::write(&extra, b"a3").unwrap();
+        let trashed_a3 = trash_deck_image(&out_s, &extra).unwrap();
+        assert_eq!(count_deck_trash_for_session(&out_s, "Gamma Studio"), 2);
+
+        let deleted_name = delete_trashed_deck_image(&out_s, &trashed_a3).unwrap();
+        assert_eq!(deleted_name, "a3.png");
+        assert!(!trashed_a3.exists());
+        assert_eq!(count_deck_trash_for_session(&out_s, "Gamma Studio"), 1);
+        assert!(gamma_trash_before[0].path.is_file());
     }
 
     #[test]

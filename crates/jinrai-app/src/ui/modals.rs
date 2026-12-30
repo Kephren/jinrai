@@ -727,11 +727,12 @@ impl JinraiApp {
                 };
                 list = list.child(
                     div()
-                        .id(SharedString::from(format!("hist-hit-{idx}")))
+                        .id(SharedString::from(format!("hist-row-{idx}")))
                         .flex_shrink_0()
                         .w_full()
                         .px_2()
-                        .py_1()
+                        .py_0p5()
+                        .gap_1p5()
                         .rounded_sm()
                         .bg(row_bg)
                         .hover(|s| {
@@ -741,25 +742,37 @@ impl JinraiApp {
                                 s.bg(theme.list_hover)
                             }
                         })
-                        .cursor_pointer()
                         .flex()
                         .items_center()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.accept_history_item(idx, window, cx);
-                                cx.stop_propagation();
-                            }),
-                        )
                         .child(
                             div()
+                                .id(SharedString::from(format!("hist-hit-{idx}")))
                                 .flex_1()
                                 .min_w_0()
+                                .py_0p5()
+                                .cursor_pointer()
                                 .text_base()
                                 .text_color(text_fg)
-                                .child(preview),
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.accept_history_item(idx, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(preview)
+                                .test_support(),
                         )
-                        .test_support(),
+                        .child(
+                            Button::new(SharedString::from(format!("hist-del-{idx}")))
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Flame))
+                                .tooltip("Remove from prompt history (Shift+Del)")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.delete_history_item_at(idx, window, cx);
+                                })),
+                        ),
                 );
             }
         }
@@ -850,6 +863,18 @@ impl JinraiApp {
                                 )
                             }),
                     )
+                    .when(!self.prompt.history.is_empty(), |row| {
+                        row.child(
+                            Button::new("history-clear-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Flame))
+                                .tooltip("Clear all prompt history for this session")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.request_clear_prompt_history(window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("history-close")
                             .outline()
@@ -8495,6 +8520,105 @@ impl JinraiApp {
             )
     }
 
+    pub(crate) fn render_clear_history_modal(
+        &self,
+        name: &str,
+        entry_count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("jinrai-clear-history-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.cancel_clear_prompt_history(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("jinrai-clear-history-panel")
+                    .w(px(420.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::Flame).small().text_color(theme.danger))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(format!("Clear Prompt History for \"{name}\"?")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "Permanently removes all {entry_count} saved {} from Ctrl+R and ↑/↓ prompt history for this session. Your chat Results will not be deleted.",
+                                if entry_count == 1 { "entry" } else { "entries" }
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("clear-history-cancel")
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel_clear_prompt_history(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("clear-history-confirm")
+                                    .danger()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .icon(Icon::new(IconName::Flame))
+                                    .label("Clear History")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_clear_prompt_history(window, cx);
+                                    })),
+                            ),
+                    )
+                    .test_support(),
+            )
+    }
+
     pub(crate) fn render_delete_provider_modal(
         &self,
         tab: ProvidersModalTab,
@@ -9938,6 +10062,7 @@ impl JinraiApp {
         let path_copy = menu.path.to_string_lossy().to_string();
         let path_trash = menu.path.clone();
         let path_restore = menu.path.clone();
+        let path_perm_del = menu.path.clone();
 
         let make_row = |id: &'static str, icon: Icon, label: String, text_col: Hsla| {
             div()
@@ -10304,6 +10429,12 @@ impl JinraiApp {
             );
 
             let path_pose_img = menu.path.clone();
+            let pose_count = self.comfy.posing_source_images.len();
+            let pose_existing_idx = self
+                .comfy
+                .posing_source_images
+                .iter()
+                .position(|p| p == &menu.path);
             let active_pose_wf = self.active_comfy_pose_workflow_stem();
             let pose_lbl = match active_pose_wf {
                 Some(ref w) => format!("Pose Subject ({w})"),
@@ -10328,6 +10459,41 @@ impl JinraiApp {
                     }),
                 ),
             );
+            if let Some(existing_idx) = pose_existing_idx {
+                card = card.child(
+                    make_row(
+                        "img-ctx-pose-remove",
+                        Icon::new(IconName::X).small().text_color(theme.primary),
+                        "Remove from Pose ✓".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.remove_pose_source_image(existing_idx, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            } else if pose_count > 0 && pose_count < 4 {
+                let path_pose_add = menu.path.clone();
+                card = card.child(
+                    make_row(
+                        "img-ctx-pose-add",
+                        Icon::new(IconName::Plus).small().text_color(theme.primary),
+                        format!("Add to Pose ({pose_count}/4)"),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.append_pose_image_from_path(path_pose_add.clone(), window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
 
             let active_up_wf = self.active_comfy_upscale_workflow_stem();
             let path_up_default = menu.path.clone();
@@ -10589,22 +10755,39 @@ impl JinraiApp {
         card = card.child(make_sep());
 
         if in_trash {
-            card = card.child(
-                make_row(
-                    "img-ctx-restore",
-                    Icon::new(IconName::RotateCcw).small().text_color(muted_fg),
-                    "Restore from Trash".to_string(),
-                    fg,
+            card = card
+                .child(
+                    make_row(
+                        "img-ctx-restore",
+                        Icon::new(IconName::RotateCcw).small().text_color(muted_fg),
+                        "Restore from Trash".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.restore_deck_item_path(&path_restore, cx);
+                            this.close_image_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.restore_deck_item_path(&path_restore, cx);
-                        this.close_image_context_menu(window, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
-            );
+                .child(
+                    make_row(
+                        "img-ctx-perm-delete",
+                        Icon::new(IconName::Flame).small().text_color(danger),
+                        "Delete Permanently".to_string(),
+                        danger,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.delete_trashed_deck_item_path(&path_perm_del, cx);
+                            this.close_image_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
         } else {
             card = card.child(
                 make_row(
