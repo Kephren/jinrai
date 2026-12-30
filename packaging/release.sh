@@ -6,8 +6,8 @@ set -euo pipefail
 # By default (zero arguments):
 #   1. Auto-detects <phase> from the highest completed `### Phase N ... ✅` in PLAN.md
 #      (falls back to Cargo.toml's current minor when PLAN.md is absent).
-#   2. Auto-computes monotonic <build> from `git rev-list --count HEAD` (never resets to 0
-#      across phases; guaranteed strictly > previous build).
+#   2. Increments `<build>` monotonically from Cargo.toml's patch number (sole source of truth;
+#      never resets to 0 across phases). Pass `same` if `./packaging/build.sh` already bumped it.
 #   3. Auto-stamps today's date (YYYY-MM-DD).
 #   4. Syncs Cargo.toml, Cargo.lock, Info.plist, jinrai.wxs, and PKGBUILD.
 #   5. Builds & installs locally (~/.local/bin/jinrai) + packages local platform installers.
@@ -109,16 +109,7 @@ PY
 fi
 
 IFS='.' read -r CUR_MAJ CUR_MIN CUR_PAT <<< "$CURRENT_VER"
-GIT_COUNT="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 0)"
-# If release.sh will create a version-bump commit, add +1 so the tagged commit's count matches exactly.
-TARGET_GIT_BUILD="$GIT_COUNT"
-if [[ "$DO_COMMIT" -eq 1 ]]; then
-  TARGET_GIT_BUILD=$((GIT_COUNT + 1))
-fi
 NEXT_MONOTONIC_BUILD=$((CUR_PAT + 1))
-if [[ "$TARGET_GIT_BUILD" -gt "$NEXT_MONOTONIC_BUILD" ]]; then
-  NEXT_MONOTONIC_BUILD="$TARGET_GIT_BUILD"
-fi
 if [[ "$NEXT_MONOTONIC_BUILD" -lt 1 ]]; then
   NEXT_MONOTONIC_BUILD=1
 fi

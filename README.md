@@ -404,7 +404,7 @@ Download the latest release (`jinrai-v1.3.<build>-<YYYY-MM-DD>`) from [GitHub Re
   - *(Unsigned build: if macOS Gatekeeper prompts on first launch, run `xattr -dr com.apple.quarantine /Applications/Jinr.ai.app` or right-click → Open. Allow the Local Network prompt if connecting to LAN Ollama or ComfyUI.)*
 - **Windows (`x86_64`):**
   - Run `jinrai-v1.3.*-windows-x86_64.msi` for Start Menu + Desktop install with uninstaller, or extract `jinrai-v1.3.*-windows-x86_64.zip` to run portably.
-- Verify checksums against `*-SHA256SUMS.txt`, and check your version anytime via `jinrai --version`, the `⚡ jinr.ai` hover tooltip, or the `F1` Help modal header (`<build>` increments monotonically from `git rev-list --count HEAD` and never resets).
+- Verify checksums against `*-SHA256SUMS.txt`, and check your version anytime via `jinrai --version`, the `⚡ jinr.ai` hover tooltip, or the `F1` Help modal header (`<build>` increments monotonically on every release build and never resets).
 
 ### Prerequisites (Building from Source)
 - Rust toolchain (`stable`, edition 2024)
@@ -417,8 +417,8 @@ Download the latest release (`jinrai-v1.3.<build>-<YYYY-MM-DD>`) from [GitHub Re
 # Run from source (Linux & macOS)
 cargo run --release -p jinrai-app --bin jinrai
 
-# Install locally on Linux / Omarchy (~/.local/bin/jinrai + desktop entry + icons + skills)
-cargo build --release -p jinrai-app --bin jinrai && ./packaging/linux/install-local.sh
+# Build & auto-increment <build> across Cargo.toml and packaging manifests, then install locally on Linux / Omarchy
+./packaging/build.sh --install
 
 # Build native macOS .app bundle & .dmg installer
 ./packaging/macos/bundle-macos.sh
