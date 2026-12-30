@@ -275,9 +275,10 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
             "euler ✦"
         );
 
-        // Cycle Create -> Edit -> Upscale -> back to LLM bar via exact same button!
+        // Cycle Create -> Edit -> Pose -> Upscale -> back to LLM bar via exact same button!
         for expected in [
             ModelBarMode::ComfyEdit,
+            ModelBarMode::ComfyPose,
             ModelBarMode::ComfyUpscale,
             ModelBarMode::Llm,
         ] {
@@ -1569,6 +1570,30 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
         assert!(window.try_find("jinrai-deck-compare-diff").is_some());
         assert!(window.try_find("deck-cmp-pick-a").is_some());
         assert!(window.try_find("deck-cmp-pick-b").is_some());
+
+        // Maximizing the Deck pane scales BOTH A & B image viewports to fill available space!
+        let split_a = window.find("deck-cmp-img-A").bounds();
+        let split_b = window.find("deck-cmp-img-B").bounds();
+        app_entity.update(cx, |app, cx| {
+            app.toggle_maximize_pane(MaximizedPane::Deck, window, cx);
+        });
+        window.render_frame(cx);
+        let max_a = window.find("deck-cmp-img-A").bounds();
+        let max_b = window.find("deck-cmp-img-B").bounds();
+        assert!(
+            max_a.size.height > split_a.size.height + px(120.0)
+                && max_a.size.width > split_a.size.width + px(150.0),
+            "Maximizing Deck must scale Compare slot A fluidly (split={split_a:?}, max={max_a:?})"
+        );
+        assert!(
+            max_b.size.height > split_b.size.height + px(120.0)
+                && max_b.size.width > split_b.size.width + px(150.0),
+            "Maximizing Deck must scale Compare slot B fluidly (split={split_b:?}, max={max_b:?})"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.toggle_maximize_pane(MaximizedPane::Deck, window, cx);
+        });
+        window.render_frame(cx);
 
         // Switching slot A directly from Compare's searchable dropdown works!
         app_entity.update(cx, |app, cx| {
@@ -5704,7 +5729,7 @@ fn comfy_modal_installs_bundled_sample_workflows_without_overwriting_existing(
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.workflows.is_empty());
 
-        // Real click on the Install Sample Templates button installs all 4 bundled templates
+        // Real click on the Install Sample Templates button installs all 8 bundled templates
         window.click("comfy-wf-samples-btn", cx);
         window.render_frame(cx);
         let stems: Vec<String> = app_entity
@@ -5716,7 +5741,16 @@ fn comfy_modal_installs_bundled_sample_workflows_without_overwriting_existing(
             .collect();
         assert_eq!(
             stems,
-            vec!["moss-quality", "moss-turbo", "qwen-quality", "qwen-turbo"]
+            vec![
+                "moss-quality",
+                "moss-turbo",
+                "qwen-edit-quality",
+                "qwen-edit-turbo",
+                "qwen-pose-quality",
+                "qwen-pose-turbo",
+                "qwen-quality",
+                "qwen-turbo"
+            ]
         );
 
         // Second click reports already installed and never overwrites a customized file
@@ -5761,7 +5795,9 @@ fn phase_1_2_comfy_image_prompt_linter_prompt_triage_and_results_card_pill(
     let _ = install_sample_comfy_workflows(&wf_dir);
     let cfg_path = tmp_dir.join("config.toml");
     let db_path = tmp_dir.join("jinrai.db");
-    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let out_dir = tmp_dir.join("out");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
     let store = JinraiStore::open(&db_path).unwrap();
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let mut app_entity: Option<Entity<JinraiApp>> = None;
@@ -6014,7 +6050,9 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
 
     let cfg_path = tmp_dir.join("config.toml");
     let db_path = tmp_dir.join("jinrai.db");
-    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let out_dir = tmp_dir.join("out");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
     let store = JinraiStore::open(&db_path).unwrap();
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let mut app_entity: Option<Entity<JinraiApp>> = None;
@@ -6074,6 +6112,17 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         #[cfg(not(target_os = "macos"))]
         window.press("alt-x", cx);
         window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyPose);
+        assert!(window.find("comfy-ar-select").visible());
+        assert!(window.find("comfy-neg-btn").visible());
+        assert!(window.try_find("comfy-edit-res-select").is_none());
+        assert!(window.try_find("comfy-upscale-scale-select").is_none());
+
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-x", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-x", cx);
+        window.render_frame(cx);
         assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyUpscale);
         assert!(window.find("comfy-upscale-scale-select").visible());
         assert!(window.try_find("comfy-ar-select").is_none());
@@ -6088,7 +6137,7 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
         assert!(window.find("jinrai-llm-bar").visible());
 
-        // 2. Providers Modal has dedicated Image Edit & Image Upscale tabs
+        // 2. Providers Modal has dedicated Image Edit, Image Pose & Image Upscale tabs
         #[cfg(target_os = "macos")]
         window.press("cmd-alt-g", cx);
         #[cfg(not(target_os = "macos"))]
@@ -6097,6 +6146,7 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         assert!(app_entity.read(cx).comfy.modal_open);
         assert!(window.find("providers-tab-comfy").visible());
         assert!(window.find("providers-tab-comfy-edit").visible());
+        assert!(window.find("providers-tab-comfy-pose").visible());
         assert!(window.find("providers-tab-comfy-upscale").visible());
 
         window.click("providers-tab-comfy-edit", cx);
@@ -6106,6 +6156,14 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             ProvidersModalTab::ComfyEdit
         );
         assert!(window.find("providers-comfy-edit-panel").visible());
+
+        window.click("providers-tab-comfy-pose", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.providers_modal_tab,
+            ProvidersModalTab::ComfyPose
+        );
+        assert!(window.find("providers-comfy-pose-panel").visible());
 
         window.click("providers-tab-comfy-upscale", cx);
         window.render_frame(cx);
@@ -6404,6 +6462,554 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
                     && *scale_factor == Some(2.0)
             ));
         }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-test-phase13c-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    // Install the real bundled qwen-pose-turbo workflow plus a Create & Edit workflow
+    let (_, pose_json) = jinrai_core::SAMPLE_COMFY_WORKFLOWS
+        .iter()
+        .find(|(name, _)| *name == "qwen-pose-turbo.json")
+        .expect("qwen-pose-turbo.json must be bundled");
+    std::fs::write(wf_dir.join("qwen-pose-turbo.json"), pose_json).unwrap();
+    std::fs::write(
+        wf_dir.join("qwen-quality.json"),
+        r#"{
+            "1": { "class_type": "CLIPTextEncode", "inputs": { "text": "hello" } },
+            "2": { "class_type": "KSampler", "inputs": { "steps": 25, "cfg": 2.5, "sampler_name": "euler", "scheduler": "simple", "positive": ["1", 0] } },
+            "3": { "class_type": "SaveImage", "inputs": { "images": ["2", 0] } }
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        wf_dir.join("qwen-edit-turbo.json"),
+        r#"{
+            "121": { "class_type": "LoadImage", "inputs": { "image": "input.png" } },
+            "122": { "class_type": "TextEncodeQwenImage21", "inputs": { "prompt": "", "negative_prompt": "blurry", "resolution": 1024, "images.image_1": ["121", 0] } },
+            "70": { "class_type": "KSampler", "inputs": { "steps": 6, "cfg": 1.0, "denoise": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["122", 0], "negative": ["122", 1] } },
+            "94": { "class_type": "SaveImage", "inputs": { "images": ["70", 0] } }
+        }"#,
+    )
+    .unwrap();
+
+    let subject_img = tmp_dir.join("character_ref.png");
+    std::fs::write(&subject_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let out_dir = tmp_dir.join("out");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1360.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.comfy.queue_paused = true;
+        });
+        window.render_frame(cx);
+
+        // 1. Right-click Image Context Menu exposes `Pose Subject`, arms Pose strip WITHOUT
+        //    auto-switching top bar from LLM, and hides `jinrai-intent-pill` / `direct-comfy-btn`.
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(
+                subject_img.clone(),
+                point(px(320.), px(260.)),
+                false,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-pose-image").visible());
+
+        window.click("img-ctx-pose-image", cx);
+        window.render_frame(cx);
+        let staged_subject = {
+            let staged = &app_entity.read(cx).comfy.posing_source_images;
+            assert_eq!(staged.len(), 1);
+            assert!(
+                staged[0].starts_with(&out_dir) && staged[0].ends_with("character_ref.png"),
+                "External subject image must be imported into session gallery ({:?})",
+                staged[0]
+            );
+            staged[0].clone()
+        };
+        assert!(window.find("jinrai-pose-image-bar").visible());
+        assert_eq!(
+            app_entity.read(cx).layout.model_bar_mode,
+            ModelBarMode::Llm,
+            "Clicking Pose Subject must NOT auto-switch the top bar away from LLM"
+        );
+        assert!(window.try_find("jinrai-intent-pill").is_none());
+        assert!(window.try_find("direct-comfy-btn").is_none());
+
+        // 1b. Pose LLM system prompt instructs the model to preserve `{SUBJECT}` and NOT
+        //     re-describe subject appearance (person, animal, motorcycle/vehicle, object).
+        {
+            let app = app_entity.read(cx);
+            let sys = app.build_live_draw_system_prompt();
+            assert!(sys.contains("POSE MODE ACTIVE"));
+            assert!(sys.contains("{SUBJECT}"));
+            assert!(sys.contains("DO NOT describe the inherent visual details of the subject"));
+            assert!(app.is_pose_prompt_context_active("put it on a mountain road"));
+        }
+
+        // 2. Typing a prompt without `{SUBJECT}` triggers RULE_COMFY_POSE_MISSING_SUBJECT lint hint,
+        //    and clicking the `{SUBJECT}` insert chip prepends `{SUBJECT}, ` & clears that hint!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("standing on a rainy neon rooftop", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .grammar_issues
+                .iter()
+                .any(|i| i.rule_name == jinrai_core::RULE_COMFY_POSE_MISSING_SUBJECT),
+            "Missing {{SUBJECT}} while Pose is armed must surface RULE_COMFY_POSE_MISSING_SUBJECT"
+        );
+
+        window.click("pose-subject-token-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value(),
+            "{SUBJECT}, standing on a rainy neon rooftop"
+        );
+        assert!(
+            !app_entity
+                .read(cx)
+                .prompt
+                .grammar_issues
+                .iter()
+                .any(|i| i.rule_name == jinrai_core::RULE_COMFY_POSE_MISSING_SUBJECT),
+            "Once {{SUBJECT}} is present, RULE_COMFY_POSE_MISSING_SUBJECT must clear"
+        );
+
+        // 3. Pressing Ctrl+Enter dispatches QueuedComfyJob::PoseImage directly (zero LLM call!)
+        //    AND even if user omits `{SUBJECT}`, auto-prepend safety net guarantees `{SUBJECT}`!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("sitting at a quiet Paris cafe", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(!app.llm.busy, "Ctrl+Enter in Pose mode must NOT invoke LLM");
+            assert_eq!(app.comfy.queue.len(), 1);
+            assert!(matches!(
+                app.comfy.queue.back().map(|e| &e.job),
+                Some(QueuedComfyJob::PoseImage {
+                    source_paths,
+                    prompt_text,
+                    ..
+                }) if source_paths == &vec![staged_subject.clone()]
+                    && prompt_text == "{SUBJECT}, sitting at a quiet Paris cafe"
+            ));
+        }
+
+        // 4. 1-click flip Pose -> Vision -> Pose and Pose -> Edit preserve the subject image!
+        window.click("pose-flip-to-vision-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
+        assert_eq!(app_entity.read(cx).prompt.vision_images.len(), 1);
+        assert!(window.find("vision-flip-to-pose-btn").visible());
+
+        window.click("vision-flip-to-pose-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.vision_images.is_empty());
+        assert_eq!(
+            app_entity.read(cx).comfy.posing_source_images,
+            vec![staged_subject.clone()]
+        );
+
+        // Esc dismisses Pose strip while keeping Active Image available for `/pose-image`
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
+        assert!(window.find("active-image-pose-btn").visible());
+
+        // 4b. Dedicated Active Image row stacks cleanly ABOVE Active Prompt row with zero
+        //     overlap, all buttons inside bounds, and real clicks work on Lightbox & Pose!
+        app_entity.update(cx, |app, cx| {
+            app.layout.collage_mode = true;
+            app.set_active_comfy_prompt(
+                Some("A vintage brass motorcycle parked on wet cobblestones".into()),
+                ActivePromptSource::User,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        {
+            let img_row = window.find("jinrai-active-image-chip").bounds();
+            let prompt_row = window.find("jinrai-active-prompt-bar").bounds();
+            assert!(
+                img_row.bottom() <= prompt_row.top() + px(1.0),
+                "Active Image row ({img_row:?}) must stack cleanly above Active Prompt row ({prompt_row:?}) without vertical overlap"
+            );
+            for btn_id in [
+                "active-image-open-btn",
+                "active-image-vision-btn",
+                "active-image-edit-btn",
+                "active-image-pose-btn",
+                "active-image-upscale-btn",
+                "active-image-clear-btn",
+            ] {
+                let b = window.find(btn_id).bounds();
+                assert!(
+                    b.left() >= img_row.left() - px(1.0)
+                        && b.right() <= img_row.right() + px(1.0)
+                        && b.top() >= img_row.top() - px(1.0)
+                        && b.bottom() <= img_row.bottom() + px(1.0),
+                    "Button `{btn_id}` ({b:?}) must sit cleanly inside Active Image row ({img_row:?})"
+                );
+            }
+        }
+        // Clicking the Active Image row opens Lightbox cleanly, and Esc closes it
+        window.click("active-image-open-btn", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).overlays.image_lightbox.is_some(),
+            "Clicking Active Image row must open the Lightbox"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+
+        // Clicking active-image-pose-btn arms Pose cleanly, and Esc returns to Active Image row
+        window.click("active-image-pose-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.posing_source_images,
+            vec![staged_subject.clone()]
+        );
+
+        // 4c. Dropdown anchor isolation: when BOTH the top Comfy Pose bar AND the Prompt Pose strip
+        //     are visible, clicking the top bar's workflow/AR dropdown anchors at the TOP bar,
+        //     while clicking the Prompt strip's dropdown anchors at the PROMPT strip!
+        app_entity.update(cx, |app, cx| {
+            app.layout.model_bar_mode = ModelBarMode::ComfyPose;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let top_wf_bounds = window.find("comfy-wf-select").bounds();
+        let strip_wf_bounds = window.find("pose-image-wf-select").bounds();
+        assert!(
+            top_wf_bounds.bottom() + px(120.0) < strip_wf_bounds.top(),
+            "Top bar trigger ({top_wf_bounds:?}) must sit far above Prompt strip trigger ({strip_wf_bounds:?})"
+        );
+
+        window.click("comfy-wf-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker_trigger_id,
+            Some("comfy-wf-select")
+        );
+        let pop_top_bounds = window.find("jinrai-picker-popup").bounds();
+        assert!(
+            pop_top_bounds.top() < strip_wf_bounds.top() - px(100.0),
+            "Clicking top-bar `comfy-wf-select` must anchor dropdown at the top bar ({pop_top_bounds:?}), NOT at the Prompt strip ({strip_wf_bounds:?})"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        window.click("pose-image-wf-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker_trigger_id,
+            Some("pose-image-wf-select")
+        );
+        let pop_strip_bounds = window.find("jinrai-picker-popup").bounds();
+        assert!(
+            pop_strip_bounds.bottom() > top_wf_bounds.bottom() + px(120.0),
+            "Clicking Prompt strip `pose-image-wf-select` must anchor dropdown at the Prompt strip ({pop_strip_bounds:?}), NOT at the top bar ({top_wf_bounds:?})"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        app_entity.update(cx, |app, cx| {
+            app.layout.model_bar_mode = ModelBarMode::Llm;
+            cx.notify();
+        });
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
+        assert!(window.find("jinrai-active-image-chip").visible());
+
+        // 5. Multiline `/pose-image` slash command rejects single-line prose, NEVER flashes
+        //    Line-1 option chips back up after hitting space, offers 1-click `↵ Move to Line 2`,
+        //    and dispatches Line 1 + Line 2 with `{subject}` -> `{SUBJECT}` normalization!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/pose-image qwen-pose-turbo walking in snow ", window, cx);
+                ed.set_selections(vec![(44..44, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        {
+            let sig = app_entity
+                .read(cx)
+                .prompt
+                .active_signature_help
+                .as_ref()
+                .expect("Single-line prose on multiline command must show steady Line-2 guidance");
+            assert!(sig.is_warning);
+            assert!(
+                sig.completions.is_empty(),
+                "Hitting space after prose on Line 1 must NOT flash Line-1 setting chips back up!"
+            );
+            assert!(window.find("cmd-sig-newline-fix-btn").visible());
+        }
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.queue.len(),
+            1,
+            "Single-line `/pose-image <settings> <prose>` without newline must be strictly rejected"
+        );
+
+        // Clicking `↵ Move to Line 2` splits cleanly right before the prose while keeping Line 1 settings!
+        window.click("cmd-sig-newline-fix-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value(),
+            "/pose-image qwen-pose-turbo\nwalking in snow "
+        );
+        assert!(
+            !app_entity
+                .read(cx)
+                .prompt
+                .active_signature_help
+                .as_ref()
+                .unwrap()
+                .is_warning
+        );
+
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(
+                    "/pose-image qwen-pose-turbo 16:9 2mp x2\n{subject} walking across a snowy mountain bridge",
+                    window,
+                    cx,
+                );
+                ed.set_selections(vec![(88..88, false)], cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .active_signature_help
+                .as_ref()
+                .map(|s| s.cmd),
+            Some("/pose-image")
+        );
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.prompt.active_signature_help.is_none());
+            assert_eq!(app.comfy.queue.len(), 2);
+            assert!(matches!(
+                app.comfy.queue.back().map(|e| &e.job),
+                Some(QueuedComfyJob::PoseImage {
+                    source_paths,
+                    prompt_text,
+                    overrides,
+                    ..
+                }) if source_paths == &vec![staged_subject.clone()]
+                    && prompt_text == "{SUBJECT} walking across a snowy mountain bridge"
+                    && overrides.workflow.as_deref() == Some("qwen-pose-turbo")
+                    && overrides.aspect_ratio.as_deref() == Some("16:9")
+                    && overrides.megapixels == Some(2.0)
+                    && overrides.batch_count == Some(2)
+            ));
+        }
+
+        // 6. Mode-aware Re-render across ALL 4 ComfyUI modes (Pose, Edit, Upscale, Create):
+        //    Seed an Upscale workflow too so all 4 roles exist simultaneously.
+        std::fs::write(
+            wf_dir.join("seedvr2-upscale.json"),
+            r#"{
+                "1": { "class_type": "LoadImage", "inputs": { "image": "in.png" } },
+                "66:57": { "class_type": "ResizeImageMaskNode", "inputs": { "resize_type.multiplier": 2, "input": ["1", 0] } },
+                "66:54": { "class_type": "KSampler", "inputs": { "steps": 1, "cfg": 1, "sampler_name": "euler", "scheduler": "simple" } },
+                "9": { "class_type": "SaveImage", "inputs": { "images": ["66:54", 0] } }
+            }"#,
+        )
+        .unwrap();
+        let (pose_turn_id, edit_turn_id, upscale_turn_id) = app_entity.update(cx, |app, cx| {
+            app.reload_comfy_workflows(cx);
+            let sid = app.active_session_id.clone();
+            let uri = jinrai_core::path_to_file_uri(&staged_subject);
+            let t_pose = app
+                .store
+                .append_turn_with_kind(
+                    &sid,
+                    "assistant",
+                    &format!("[![ref]({uri})]({uri})\n\n```prompt\n{{SUBJECT}}, leaning on a coastal cliff\n```"),
+                    "",
+                    "ComfyUI Pose (qwen-pose-turbo)",
+                    TurnKind::ComfyRender,
+                )
+                .unwrap();
+            let t_edit = app
+                .store
+                .append_turn_with_kind(
+                    &sid,
+                    "assistant",
+                    &format!("[![ref]({uri})]({uri})\n\n```prompt\nmake the lighting dramatic dusk\n```"),
+                    "",
+                    "ComfyUI Edit (qwen-edit-turbo)",
+                    TurnKind::ComfyRender,
+                )
+                .unwrap();
+            let t_up = app
+                .store
+                .append_turn_with_kind(
+                    &sid,
+                    "assistant",
+                    &format!("[![ref]({uri})]({uri})\n\n*Upscaled character_ref.png*"),
+                    "",
+                    "ComfyUI Upscale (seedvr2-upscale)",
+                    TurnKind::ComfyRender,
+                )
+                .unwrap();
+            let ids = (t_pose.id.clone(), t_edit.id.clone(), t_up.id.clone());
+            app.turns.push(t_pose);
+            app.turns.push(t_edit);
+            app.turns.push(t_up);
+            ids
+        });
+
+        // 6a. Clicking `[◈ Re-render]` (`jinrai://render-card/{id}`) on a Pose turn dispatches PoseImage (NOT Create!)
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(
+                &format!("jinrai://render-card/{pose_turn_id}"),
+                window,
+                cx,
+            );
+        });
+        assert!(matches!(
+            app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
+            Some(QueuedComfyJob::PoseImage { prompt_text, overrides, .. })
+                if prompt_text == "{SUBJECT}, leaning on a coastal cliff"
+                    && overrides.workflow.as_deref() == Some("qwen-pose-turbo")
+        ));
+
+        // 6b. Clicking `[◈ Re-render]` on an Edit turn dispatches EditImage (NOT Create!)
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(
+                &format!("jinrai://render-card/{edit_turn_id}"),
+                window,
+                cx,
+            );
+        });
+        assert!(matches!(
+            app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
+            Some(QueuedComfyJob::EditImage { prompt_text, workflow, .. })
+                if prompt_text == "make the lighting dramatic dusk"
+                    && workflow.as_deref() == Some("qwen-edit-turbo")
+        ));
+
+        // 6c. Clicking `[◈ Re-render]` on an Upscale turn dispatches UpscaleImage (NOT Create!)
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(
+                &format!("jinrai://render-card/{upscale_turn_id}"),
+                window,
+                cx,
+            );
+        });
+        assert!(matches!(
+            app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
+            Some(QueuedComfyJob::UpscaleImage { workflow, .. })
+                if workflow.as_deref() == Some("seedvr2-upscale")
+        ));
+
+        // 6d. Top-bar mode awareness: when top bar is in ComfyEdit / ComfyPose / ComfyUpscale,
+        //     `Alt+Enter` (`send_direct_comfy_from_prompt`) routes to that active Comfy mode!
+        app_entity.update(cx, |app, cx| {
+            app.layout.model_bar_mode = ModelBarMode::ComfyEdit;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("turn headlights warm amber", window, cx);
+                ed.focus(window, cx);
+            });
+            app.send_direct_comfy_from_prompt(window, cx);
+        });
+        assert!(matches!(
+            app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
+            Some(QueuedComfyJob::EditImage { prompt_text, .. })
+                if prompt_text == "turn headlights warm amber"
+        ));
+
+        app_entity.update(cx, |app, cx| {
+            app.layout.model_bar_mode = ModelBarMode::ComfyUpscale;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("", window, cx);
+                ed.focus(window, cx);
+            });
+            app.send_direct_comfy_from_prompt(window, cx);
+        });
+        assert!(matches!(
+            app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
+            Some(QueuedComfyJob::UpscaleImage { .. })
+        ));
     })
     .unwrap();
 

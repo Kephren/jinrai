@@ -49,7 +49,8 @@ use jinrai_core::{
     CompletionItem, CreativeSpark, SLASH_COMMAND_ALIASES, SLASH_COMMANDS, WorkflowRole,
     command_examples, extract_comfy_lint_segments, find_command_schema,
     format_edit_res_label, import_images_into_session_gallery, is_comfy_lint_rule,
-    is_supported_image_ext, lint_comfy_prompt_card, lint_comfy_prompt_draft,
+    is_supported_image_ext, lint_comfy_pose_subject, lint_comfy_prompt_card,
+    lint_comfy_prompt_draft,
     parse_comfy_multiline_command, parse_edit_res_token, resolve_comfy_workflow_for_role,
     workflows_for_role,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
@@ -124,7 +125,7 @@ use jinrai_core::{
     discover_lan_servers, discover_local_servers, discover_user_skills,
     download_local_model,
     empty_deck_trash_for_session,
-    enforce_global_online_gate,
+    enforce_global_online_gate, ensure_pose_subject_placeholder,
     ensure_cached_diagram_png, ensure_fresh_oauth_credential, ensure_moodboard,
     ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
     export_manuscript_markdown, export_workbook_to_path, export_workspace_document,
@@ -1275,7 +1276,7 @@ impl Render for JinraiApp {
                 } else if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
                     let scope = if matches!(
                         this.layout.model_bar_mode,
-                        ModelBarMode::Comfy | ModelBarMode::ComfyEdit
+                        ModelBarMode::Comfy | ModelBarMode::ComfyEdit | ModelBarMode::ComfyPose
                     ) {
                         NegativePromptScope::Workflow
                     } else {

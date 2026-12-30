@@ -157,11 +157,45 @@ pub(crate) struct PendingWsApproval {
     pub(crate) workbook_write: Option<LoadedWorkbook>,
     pub(crate) focus_target: Option<String>,
     pub(crate) focus_line: Option<usize>,
+    /// Word/phrase-level cherry-pickable redline for text & prompt draft approvals
+    /// (every change starts `Accepted` so `Alt+Y` applies all in 1 step, while the user can
+    /// toggle any individual change on/off before applying).
+    pub(crate) redline: Option<EditorialRedline>,
 }
 
 impl PendingWsApproval {
     pub(crate) fn is_prompt_draft(&self) -> bool {
         matches!(self.target, ApprovalTarget::PromptDraft { .. })
+    }
+
+    pub(crate) fn build_initial_redline(
+        rel_path: Option<String>,
+        old: &str,
+        new: &str,
+    ) -> Option<EditorialRedline> {
+        let mut rl = EditorialRedline::build(rel_path, old, new);
+        if rl.change_count == 0 {
+            return None;
+        }
+        for seg in &mut rl.segments {
+            if let RedlineSegment::Change { decision, .. } = seg {
+                *decision = RedlineDecision::Accepted;
+            }
+        }
+        Some(rl)
+    }
+
+    pub(crate) fn redline_counts(&self) -> Option<(usize, usize)> {
+        let rl = self.redline.as_ref()?;
+        Some((rl.accepted_count(), rl.change_count))
+    }
+
+    pub(crate) fn effective_new_content(&self) -> String {
+        if let Some(ref rl) = self.redline {
+            rl.materialize()
+        } else {
+            self.new_content.clone()
+        }
     }
 }
 
@@ -425,6 +459,7 @@ pub(crate) enum ProvidersModalTab {
     Llm,
     ComfyUi,
     ComfyEdit,
+    ComfyPose,
     ComfyUpscale,
     Semantic,
 }
@@ -448,6 +483,7 @@ pub(crate) enum PickerKind {
     ZenReferenceDoc,
     ComfyWorkflow,
     ComfyEditWorkflow,
+    ComfyPoseWorkflow,
     ComfyUpscaleWorkflow,
     ComfyEditRes,
     ComfyUpscaleScale,
@@ -530,6 +566,7 @@ impl PickerKind {
             Self::ZenReferenceDoc => "Filter reference docs (Preview, Workspace, External)…",
             Self::ComfyWorkflow => "Filter Create workflows…",
             Self::ComfyEditWorkflow => "Filter Image Edit workflows…",
+            Self::ComfyPoseWorkflow => "Filter Image Pose workflows…",
             Self::ComfyUpscaleWorkflow => "Filter Image Upscale workflows…",
             Self::ComfyEditRes => "Filter edit resolutions…",
             Self::ComfyUpscaleScale => "Filter upscale factors…",
@@ -589,6 +626,7 @@ impl PickerKind {
             Self::ZenReferenceDoc => "Reference Document",
             Self::ComfyWorkflow => "Image Create Workflow",
             Self::ComfyEditWorkflow => "Image Edit Workflow",
+            Self::ComfyPoseWorkflow => "Image Pose Workflow",
             Self::ComfyUpscaleWorkflow => "Image Upscale Workflow",
             Self::ComfyEditRes => "Edit Resolution",
             Self::ComfyUpscaleScale => "Upscale Scale",
@@ -648,6 +686,7 @@ impl PickerKind {
             Self::ZenReferenceDoc => 320.0,
             Self::ComfyWorkflow
             | Self::ComfyEditWorkflow
+            | Self::ComfyPoseWorkflow
             | Self::ComfyUpscaleWorkflow
             | Self::ComfyAspect => 320.0,
             Self::ComfyEditRes | Self::ComfyUpscaleScale => 200.0,
@@ -695,6 +734,7 @@ impl PickerKind {
             Self::ZenReferenceDoc => "Pick read-only Reference document or current Preview (Alt+Shift+P)",
             Self::ComfyWorkflow => "Select ComfyUI Image Create workflow",
             Self::ComfyEditWorkflow => "Select ComfyUI Image Edit workflow",
+            Self::ComfyPoseWorkflow => "Select ComfyUI Image Pose workflow",
             Self::ComfyUpscaleWorkflow => "Select ComfyUI Image Upscale workflow",
             Self::ComfyEditRes => "Select Image Edit resolution override (✦ uses workflow default)",
             Self::ComfyUpscaleScale => "Select Image Upscale multiplier override (✦ uses workflow default)",
@@ -770,6 +810,8 @@ pub(crate) enum ModelBarMode {
     Comfy,
     /// ComfyUI Image Editor (Edit / Img2Img workflows).
     ComfyEdit,
+    /// ComfyUI Image Pose (Subject-preserving `{SUBJECT}` workflows).
+    ComfyPose,
     /// ComfyUI Image Upscaler (Upscale workflows).
     ComfyUpscale,
 }
@@ -784,6 +826,7 @@ impl ModelBarMode {
             Self::Llm => "LLM",
             Self::Comfy => "Create",
             Self::ComfyEdit => "Edit",
+            Self::ComfyPose => "Pose",
             Self::ComfyUpscale => "Upscale",
         }
     }
@@ -792,7 +835,8 @@ impl ModelBarMode {
         match self {
             Self::Llm => Self::Comfy,
             Self::Comfy => Self::ComfyEdit,
-            Self::ComfyEdit => Self::ComfyUpscale,
+            Self::ComfyEdit => Self::ComfyPose,
+            Self::ComfyPose => Self::ComfyUpscale,
             Self::ComfyUpscale => Self::Llm,
         }
     }
@@ -1339,6 +1383,14 @@ pub(crate) enum QueuedComfyJob {
         batch_count: u8,
         session_negative: Option<String>,
     },
+    PoseImage {
+        session_id: String,
+        session_name: String,
+        source_paths: Vec<PathBuf>,
+        prompt_text: String,
+        overrides: RenderOverrides,
+        session_negative: Option<String>,
+    },
     UpscaleImage {
         session_id: String,
         session_name: String,
@@ -1374,6 +1426,14 @@ impl QueuedComfyEntry {
                     format!("Edit ×{batch_count}")
                 } else {
                     "Edit".to_string()
+                }
+            }
+            QueuedComfyJob::PoseImage { overrides, .. } => {
+                let n = overrides.batch_count.unwrap_or(1);
+                if n > 1 {
+                    format!("Pose ×{n}")
+                } else {
+                    "Pose".to_string()
                 }
             }
             QueuedComfyJob::UpscaleImage { .. } => "Upscale".to_string(),
@@ -1412,6 +1472,9 @@ impl QueuedComfyEntry {
             | QueuedComfyJob::UpscaleImage { workflow, .. } => {
                 workflow.as_deref().unwrap_or(fallback).to_string()
             }
+            QueuedComfyJob::PoseImage { overrides, .. } => {
+                overrides.workflow.as_deref().unwrap_or(fallback).to_string()
+            }
         }
     }
 
@@ -1419,7 +1482,8 @@ impl QueuedComfyEntry {
         match &self.job {
             QueuedComfyJob::Single { prompt_text, .. }
             | QueuedComfyJob::Matrix { prompt_text, .. }
-            | QueuedComfyJob::EditImage { prompt_text, .. } => prompt_text.clone(),
+            | QueuedComfyJob::EditImage { prompt_text, .. }
+            | QueuedComfyJob::PoseImage { prompt_text, .. } => prompt_text.clone(),
             QueuedComfyJob::UpscaleImage { source_path, .. } => source_path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1476,9 +1540,13 @@ pub(crate) struct ComfyState {
     pub(crate) workflows: Vec<ComfyWorkflowSummary>,
     pub(crate) active_workflow: Option<String>,
     pub(crate) active_edit_workflow: Option<String>,
+    pub(crate) active_pose_workflow: Option<String>,
     pub(crate) active_upscale_workflow: Option<String>,
     /// Active source image attached for chained `✎ Edit Image` iterations (Option 1).
     pub(crate) editing_source_image: Option<PathBuf>,
+    /// Active subject reference image(s) staged for ComfyUI Pose (`{SUBJECT}`) workflows.
+    /// Kept pinned across poses so the user can pose the same subject in multiple scenes cleanly.
+    pub(crate) posing_source_images: Vec<PathBuf>,
     pub(crate) server_info: ComfyServerInfo,
     pub(crate) conn_status: SharedString,
     pub(crate) progress: Option<ComfyProgress>,
@@ -1878,6 +1946,11 @@ pub(crate) struct OverlaysState {
     pub(crate) picker_selected_idx: usize,
     pub(crate) picker_scroll: ScrollHandle,
     pub(crate) picker_trigger_bounds: HashMap<PickerKind, Rc<Cell<Bounds<Pixels>>>>,
+    /// Exact trigger bounds & trigger ID captured from the specific button clicked to open
+    /// `active_picker` — prevents duplicate triggers of the same `PickerKind` (e.g. top Comfy
+    /// bar vs. Prompt-strip Pose/Edit chips) from hijacking each other's dropdown anchor.
+    pub(crate) active_picker_anchor_bounds: Option<Bounds<Pixels>>,
+    pub(crate) active_picker_trigger_id: Option<&'static str>,
     pub(crate) picker_custom_sizes: HashMap<PickerKind, (f32, f32)>,
     pub(crate) popover_resize_drag:
         Option<(PopoverResizeKind, LexiconResizeEdge, Point<Pixels>, f32, f32)>,

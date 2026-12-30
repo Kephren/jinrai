@@ -743,18 +743,26 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) {
         let prompt = item.meta.prompt_text.trim().to_string();
-        if prompt.is_empty() {
+        let wf = (!item.meta.workflow.trim().is_empty()).then(|| item.meta.workflow.clone());
+        let role = self.resolve_comfy_rerender_role(None, wf.as_deref(), &prompt);
+        if role != WorkflowRole::Upscale && prompt.is_empty() {
             self.status_text =
                 SharedString::from("No embedded prompt metadata found to re-render");
             cx.notify();
             return;
         }
-        let wf = (!item.meta.workflow.trim().is_empty()).then(|| item.meta.workflow.clone());
         let ov = RenderOverrides {
             workflow: wf,
             ..Default::default()
         };
-        self.render_in_comfy(prompt, ov, None, cx);
+        self.dispatch_mode_aware_comfy_rerender(
+            prompt,
+            ov,
+            Some(role),
+            Some(item.path.clone()),
+            None,
+            cx,
+        );
     }
 
     /// Resolves a Compare slot path into a full [`DeckItem`] (even if the image belongs to another
@@ -1157,20 +1165,33 @@ impl JinraiApp {
         }
 
         if !img_paths.is_empty() {
-            let arm_comfy_edit = self.layout.model_bar_mode == ModelBarMode::ComfyEdit
-                && img_paths.len() == 1
-                && other_paths.is_empty()
-                && img_paths[0].is_file();
-            if arm_comfy_edit {
-                self.import_images_to_gallery_paths(
-                    &img_paths,
-                    true,
-                    false,
-                    Some(window),
-                    cx,
-                );
+            if self.layout.model_bar_mode == ModelBarMode::ComfyPose && other_paths.is_empty() {
+                let mut combined = self.comfy.posing_source_images.clone();
+                for p in &img_paths {
+                    if combined.len() >= 4 {
+                        break;
+                    }
+                    if !combined.contains(p) {
+                        combined.push(p.clone());
+                    }
+                }
+                self.start_pose_images_from_paths(&combined, window, cx);
             } else {
-                self.attach_vision_images(&img_paths, Some(window), cx);
+                let arm_comfy_edit = self.layout.model_bar_mode == ModelBarMode::ComfyEdit
+                    && img_paths.len() == 1
+                    && other_paths.is_empty()
+                    && img_paths[0].is_file();
+                if arm_comfy_edit {
+                    self.import_images_to_gallery_paths(
+                        &img_paths,
+                        true,
+                        false,
+                        Some(window),
+                        cx,
+                    );
+                } else {
+                    self.attach_vision_images(&img_paths, Some(window), cx);
+                }
             }
         }
 
@@ -1933,20 +1954,20 @@ impl JinraiApp {
         let item_for_pull = item.clone();
         let summary = item.summary_line();
         let prompt_text = item.meta.prompt_text.clone();
+        let same_inspect_target =
+            self.deck.inspect_zoom_path.as_deref() == Some(item.path.as_path());
         let inspect_natural = if item.meta.width > 0 && item.meta.height > 0 {
             Some((item.meta.width, item.meta.height))
-        } else if self.deck.inspect_zoom_path.as_deref() == Some(item.path.as_path()) {
+        } else if same_inspect_target {
             self.deck.inspect_natural_size
         } else {
-            jinrai_core::thumbs::read_image_dimensions(&item.path)
+            None
         };
         let preview_src = if item.path.is_file() {
             Some(item.path.clone())
         } else {
             item.thumb_path.clone()
         };
-        let same_inspect_target =
-            self.deck.inspect_zoom_path.as_deref() == Some(item.path.as_path());
         let inspect_zoom = if same_inspect_target {
             self.deck.inspect_zoom
         } else {
@@ -2122,24 +2143,17 @@ impl JinraiApp {
             )
             .child(
                 div()
-                    .relative()
+                    .id("jinrai-deck-inspect-body")
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(
-                        div()
-                            .id("jinrai-deck-inspect-body")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.deck.view_scroll)
-                            .p_3()
-                            .pr_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .child({
                         let inspect_img_el = if let Some(src) = preview_src {
-                            if inspect_sw > 20.0 && inspect_sh > 20.0 {
+                            if inspect_zoom > 1.001 && inspect_sw > 20.0 && inspect_sh > 20.0 {
                                 let fit = Self::lightbox_fit_size(
                                     inspect_sw,
                                     inspect_sh,
@@ -2195,8 +2209,9 @@ impl JinraiApp {
                             .id("deck-inspect-img")
                             .test_support()
                             .relative()
+                            .flex_1()
+                            .min_h(px(200.))
                             .w_full()
-                            .h(px(340.))
                             .rounded_md()
                             .overflow_hidden()
                             .border_1()
@@ -2214,10 +2229,12 @@ impl JinraiApp {
                             .on_prepaint(move |b, window, _cx| {
                                 let prev = inspect_bounds_cell.get();
                                 inspect_bounds_cell.set(b);
-                                let dw: f32 = (b.size.width - prev.size.width).abs().into();
-                                let dh: f32 = (b.size.height - prev.size.height).abs().into();
-                                if dw > 1.0 || dh > 1.0 {
-                                    window.refresh();
+                                if inspect_zoom > 1.001 {
+                                    let dw: f32 = (b.size.width - prev.size.width).abs().into();
+                                    let dh: f32 = (b.size.height - prev.size.height).abs().into();
+                                    if dw > 1.0 || dh > 1.0 {
+                                        window.refresh();
+                                    }
                                 }
                             })
                             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
@@ -2269,6 +2286,7 @@ impl JinraiApp {
                         div()
                             .id("deck-inspect-info-bar")
                             .test_support()
+                            .flex_shrink_0()
                             .px_2p5()
                             .py_1p5()
                             .rounded_md()
@@ -2356,19 +2374,30 @@ impl JinraiApp {
                     .when(!prompt_text.trim().is_empty(), |col| {
                         col.child(
                             div()
-                                .px_2()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(secondary.opacity(0.35))
-                                .border_l_2()
-                                .border_color(theme.primary)
-                                .text_base()
-                                .text_color(fg.opacity(0.92))
-                                .child(prompt_text),
+                                .relative()
+                                .flex_shrink_0()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .id("deck-inspect-prompt-scroll")
+                                        .w_full()
+                                        .max_h(px(120.))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.deck.view_scroll)
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .pr_4()
+                                        .rounded_md()
+                                        .bg(secondary.opacity(0.35))
+                                        .border_l_2()
+                                        .border_color(theme.primary)
+                                        .text_base()
+                                        .text_color(fg.opacity(0.92))
+                                        .child(prompt_text),
+                                )
+                                .child(Scrollbar::vertical(&self.deck.view_scroll)),
                         )
                     }),
-                    )
-                    .child(Scrollbar::vertical(&self.deck.view_scroll)),
             )
     }
 
@@ -2405,6 +2434,8 @@ impl JinraiApp {
             let mut box_el = div()
                 .flex_1()
                 .min_w_0()
+                .h_full()
+                .min_h_0()
                 .rounded_md()
                 .overflow_hidden()
                 .border_1()
@@ -2420,13 +2451,17 @@ impl JinraiApp {
             if let Some(it) = item {
                 let rel_key = it.rel_key.clone();
                 let it_pull = it.clone();
-                let preview = it
-                    .thumb_path
-                    .clone()
-                    .or_else(|| (it.size_bytes <= 2_500_000).then(|| it.path.clone()));
+                // Always prefer the full-resolution image in A/B Compare so fine details stay
+                // razor-sharp when scaling up or maximizing the Deck/window.
+                let preview = if it.path.is_file() {
+                    Some(it.path.clone())
+                } else {
+                    it.thumb_path.clone()
+                };
                 box_el = box_el
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_2()
                             .py_1()
                             .border_b_1()
@@ -2489,8 +2524,10 @@ impl JinraiApp {
                         div()
                             .id(SharedString::from(format!("deck-cmp-img-{slot_lbl}")))
                             .test_support()
+                            .flex_1()
+                            .min_h(px(160.))
                             .w_full()
-                            .h(px(200.))
+                            .overflow_hidden()
                             .bg(theme.background)
                             .cursor_pointer()
                             .flex()
@@ -2520,8 +2557,7 @@ impl JinraiApp {
                             )
                             .child(if let Some(src) = preview {
                                 img(src)
-                                    .w_full()
-                                    .h_full()
+                                    .size_full()
                                     .object_fit(gpui_kit::gpui::ObjectFit::Contain)
                                     .into_any_element()
                             } else {
@@ -2536,6 +2572,7 @@ impl JinraiApp {
                 box_el = box_el
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_2()
                             .py_1()
                             .border_b_1()
@@ -2546,7 +2583,9 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .h(px(200.))
+                            .flex_1()
+                            .min_h(px(160.))
+                            .w_full()
                             .p_3()
                             .flex()
                             .items_center()
@@ -2616,23 +2655,18 @@ impl JinraiApp {
             )
             .child(
                 div()
-                    .relative()
+                    .id("jinrai-deck-compare-body")
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .child(
                         div()
-                            .id("jinrai-deck-compare-body")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.deck.view_scroll)
-                            .p_2()
-                            .pr_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                    .child(
-                        div()
+                            .flex_1()
+                            .min_h(px(200.))
                             .w_full()
                             .flex()
                             .flex_row()
@@ -2657,7 +2691,11 @@ impl JinraiApp {
                             .id("jinrai-deck-compare-diff")
                             .test_support()
                             .w_full()
+                            .max_h(px(164.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.deck.view_scroll)
                             .p_2()
+                            .pr_4()
                             .rounded_md()
                             .bg(secondary.opacity(0.55))
                             .border_1()
@@ -2722,10 +2760,13 @@ impl JinraiApp {
                                 );
                             }
                         }
-                        diff_box
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .w_full()
+                            .child(diff_box)
+                            .child(Scrollbar::vertical(&self.deck.view_scroll))
                     }),
-                    )
-                    .child(Scrollbar::vertical(&self.deck.view_scroll)),
             )
     }
 

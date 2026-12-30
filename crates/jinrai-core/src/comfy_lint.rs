@@ -17,6 +17,7 @@ pub const RULE_COMFY_QWEN_UNQUOTED_TEXT: &str = "ComfyQwenUnquotedText";
 pub const RULE_COMFY_STRUCTURE_BLEED: &str = "ComfyStructureBleed";
 pub const RULE_COMFY_MOSS_WEAK_ADJECTIVE: &str = "ComfyMossWeakAdjective";
 pub const RULE_COMFY_MOSS_LENGTH: &str = "ComfyMossLength";
+pub const RULE_COMFY_POSE_MISSING_SUBJECT: &str = "ComfyPoseMissingSubject";
 
 /// Active ComfyUI model-family profile used to tailor prompt linting rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,7 +81,7 @@ pub fn extract_comfy_lint_segments<'a>(
     //    Line 2+ = prompt body (never lint Line 1 settings!)
     let lead_ws = text.len() - text.trim_start().len();
     let trimmed = &text[lead_ws..];
-    for cmd in ["/comfy", "/edit-image", "/draw", "/draft"] {
+    for cmd in ["/comfy", "/edit-image", "/pose-image", "/draw", "/draft"] {
         if let Some(rest) = strip_ascii_prefix_ci(trimmed, cmd)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
@@ -299,8 +300,9 @@ fn dedup_overlapping_issues(issues: Vec<GrammarIssue>) -> Vec<GrammarIssue> {
     out
 }
 
-/// Computes straight double-quoted `"..."` byte ranges inside `seg` so typography strings
-/// (e.g. Qwen poster text reading `"8K CINEMA"` or `"NO ENTRY"`) are never falsely linted!
+/// Computes straight double-quoted `"..."` and Pose/Edit placeholder (`{SUBJECT}`, `{image1}`,
+/// `<image1>`) byte ranges inside `seg` so typography strings and workflow placeholders are
+/// never falsely linted as typos or syntax artifacts!
 fn quoted_ranges(seg: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut open: Option<usize> = None;
@@ -313,7 +315,80 @@ fn quoted_ranges(seg: &str) -> Vec<Range<usize>> {
             }
         }
     }
+    let bytes = seg.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' || bytes[i] == b'<' {
+            let close = if bytes[i] == b'{' { b'}' } else { b'>' };
+            if let Some(rel_end) = bytes[i + 1..].iter().position(|&b| b == close) {
+                let end = i + 1 + rel_end + 1;
+                let inner = &seg[i + 1..end - 1];
+                if !inner.is_empty()
+                    && inner.len() <= 24
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    out.push(i..end);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
     out
+}
+
+/// Emits a gentle Info hint when Pose mode is armed (or `/pose-image` is typed) and the prompt
+/// body omits `{SUBJECT}`, offering a 1-click quick-fix to insert `{SUBJECT}, ` at the start.
+pub fn lint_comfy_pose_subject(
+    text: &str,
+    pose_armed: bool,
+    ignored_rules: &[String],
+) -> Option<GrammarIssue> {
+    if ignored_rules
+        .iter()
+        .any(|r| r == RULE_COMFY_POSE_MISSING_SUBJECT)
+    {
+        return None;
+    }
+    let lead_ws = text.len() - text.trim_start().len();
+    let trimmed = &text[lead_ws..];
+    let is_pose_cmd = strip_ascii_prefix_ci(trimmed, "/pose-image")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+    if !pose_armed && !is_pose_cmd {
+        return None;
+    }
+    let segments = extract_comfy_lint_segments(text, pose_armed);
+    let (base_offset, seg) = segments.first().copied()?;
+    let seg_trimmed = seg.trim();
+    if seg_trimmed.is_empty() || seg_trimmed.to_ascii_uppercase().contains("{SUBJECT}") {
+        return None;
+    }
+    let first_word_len = seg_trimmed
+        .find(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';'))
+        .unwrap_or(seg_trimmed.len())
+        .max(1);
+    let ws_in_seg = seg.len() - seg.trim_start().len();
+    let start = base_offset + ws_in_seg;
+    let end = (start + first_word_len).min(text.len());
+    let first_tok = &text[start..end];
+    let (line, col) = line_col_at(text, start);
+    Some(GrammarIssue {
+        byte_range: start..end,
+        line,
+        col,
+        rule_name: RULE_COMFY_POSE_MISSING_SUBJECT.to_string(),
+        kind_label: "ComfyUI Pose".to_string(),
+        severity: GrammarSeverity::Style,
+        message: "Pose prompt is missing `{SUBJECT}` — Jinr.ai will auto-prepend `{SUBJECT}, ` on send, or insert it where the photographed subject belongs.".to_string(),
+        snippet: first_tok.to_string(),
+        suggestions: vec![GrammarSuggestion {
+            label: format!("Insert `{{SUBJECT}}, {first_tok}`"),
+            replacement: format!("{{SUBJECT}}, {first_tok}"),
+        }],
+    })
 }
 
 fn overlaps_quoted(range: &Range<usize>, quotes: &[Range<usize>]) -> bool {

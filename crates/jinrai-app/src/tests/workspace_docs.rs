@@ -3518,6 +3518,84 @@ fn phase30b_smart_ai_drawer_prompt_selection_doc_approval_and_zen_scratchpad(
             "Keep this first sentence verbatim. The harbor fell silent at dusk."
         );
 
+        // --- 2b. Normal Mode Per-Change Cherry-Picking on `/proofread` (skip change #2, keep #1 & #3) ---
+        let orig_multi = "The quick brown fox jumped over the lazy dog near the old barn.";
+        let rev_multi = "The swift brown fox leaped over the sleepy dog near the old barn.";
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(orig_multi, window, cx);
+            });
+            app.propose_prompt_draft_diff(
+                None,
+                orig_multi.to_string(),
+                rev_multi.to_string(),
+                Some("Tightened three words for stronger imagery.".to_string()),
+                Some(window),
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-ws-approval-cherry-pick").visible());
+        assert!(window.find("ws-approval-hunk-0").visible());
+        assert!(window.find("ws-approval-hunk-1").visible());
+        assert!(window.find("ws-approval-hunk-2").visible());
+        assert!(window.find("ws-hunks-none-btn").visible());
+        assert!(window.find("ws-hunks-all-btn").visible());
+
+        // Click `×` on change #1 ("jumped" -> "leaped") so ONLY #0 ("quick"->"swift") and #2 ("lazy"->"sleepy") apply!
+        window.click("ws-hunk-reject-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .current_pending_ws_approval()
+                .unwrap()
+                .redline_counts(),
+            Some((2, 3))
+        );
+        window.click("ws-approve-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+            "The swift brown fox jumped over the sleepy dog near the old barn.",
+            "Cherry-picking must apply ONLY accepted changes (#0 and #2) and preserve skipped change #1 verbatim"
+        );
+
+        // Also test `None` -> pick single change #0 -> Approve!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(orig_multi, window, cx);
+            });
+            app.propose_prompt_draft_diff(
+                None,
+                orig_multi.to_string(),
+                rev_multi.to_string(),
+                None,
+                Some(window),
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        window.click("ws-hunks-none-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .current_pending_ws_approval()
+                .unwrap()
+                .redline_counts(),
+            Some((0, 3))
+        );
+        window.click("ws-hunk-accept-0", cx);
+        window.render_frame(cx);
+        window.click("ws-approve-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+            "The swift brown fox jumped over the lazy dog near the old barn.",
+            "Clicking None then accepting change #0 must apply ONLY change #0"
+        );
+
         // --- 3. Zen Mode Scratchpad (NO workspace attached!) `/proofread` -> In-Place Editorial Redline ---
         let scratch_draft = "The lantern flickered in the the rain.";
         app_entity.update(cx, |app, cx| {

@@ -73,6 +73,7 @@ impl JinraiApp {
                     ) {
                         Ok(p) => p,
                         Err(err) => {
+                            self.on_prompt_changed(cx);
                             self.status_text = SharedString::from(err.display_message());
                             cx.notify();
                             return None;
@@ -146,6 +147,7 @@ impl JinraiApp {
                     ) {
                         Ok(p) => p,
                         Err(err) => {
+                            self.on_prompt_changed(cx);
                             self.status_text = SharedString::from(err.display_message());
                             cx.notify();
                             return None;
@@ -186,6 +188,64 @@ impl JinraiApp {
                         parsed.overrides.batch_count,
                         cx,
                     );
+                    return None;
+                }
+                "/pose-image" => {
+                    if !self.comfy.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /pose-image",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    let parsed = match parse_comfy_multiline_command(
+                        prompt,
+                        "/pose-image",
+                        &self.comfy.workflows,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            self.on_prompt_changed(cx);
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                            return None;
+                        }
+                    };
+                    let target_imgs = self.resolve_target_pose_images();
+                    if target_imgs.is_empty() {
+                        self.status_text = SharedString::from(
+                            "No Subject / Active Image yet — attach a Pose reference or set an Active Image first",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    let session_id = self.active_session_id.clone();
+                    let fname = target_imgs[0]
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("image");
+                    let extra_cnt = if target_imgs.len() > 1 {
+                        format!(" +{}", target_imgs.len() - 1)
+                    } else {
+                        String::new()
+                    };
+                    let (final_body, _) = ensure_pose_subject_placeholder(&parsed.body, "{SUBJECT}");
+                    let stored_user = format!("/pose-image ({fname}{extra_cnt})\n{final_body}");
+                    self.record_prompt_history_entry(&prompt);
+                    if let Ok(turn) =
+                        self.store
+                            .append_turn(&session_id, "user", &stored_user, "", "")
+                    {
+                        self.turns.push(turn);
+                        self.sync_results_views(Some(window), cx);
+                    }
+                    self.pose_image_in_comfy(target_imgs, parsed.body, parsed.overrides, cx);
                     return None;
                 }
                 "/upscale-image" => {
@@ -298,6 +358,7 @@ impl JinraiApp {
                     ) {
                         Ok(p) => p,
                         Err(err) => {
+                            self.on_prompt_changed(cx);
                             self.status_text = SharedString::from(err.display_message());
                             cx.notify();
                             return None;
@@ -441,6 +502,7 @@ impl JinraiApp {
                     ) {
                         Ok(p) => p,
                         Err(err) => {
+                            self.on_prompt_changed(cx);
                             self.status_text = SharedString::from(err.display_message());
                             cx.notify();
                             return None;
@@ -1519,7 +1581,14 @@ impl JinraiApp {
                 let _ = self.store.update_turn_content(&edit_tid, &prompt);
                 self.turns = self.store.list_turns(&session_id).unwrap_or_default();
                 self.sync_results_views(Some(window), cx);
-                self.render_in_comfy(prompt.clone(), RenderOverrides::default(), Some(edit_tid), cx);
+                self.dispatch_mode_aware_comfy_rerender(
+                    prompt.clone(),
+                    RenderOverrides::default(),
+                    None,
+                    None,
+                    Some(edit_tid),
+                    cx,
+                );
             }
             return None;
         } else if self.prompt.editing_turn.is_some() && was_wikimedia {

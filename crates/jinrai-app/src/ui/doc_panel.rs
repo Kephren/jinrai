@@ -2564,29 +2564,37 @@ impl JinraiApp {
                 let total = self.workspace.pending_approvals.len();
                 let pos = self.workspace.pending_idx + 1;
                 let is_prompt_rev = pending.is_prompt_draft();
+                let redline_counts = pending.redline_counts();
+                let count_suffix = match redline_counts {
+                    Some((sel, ch)) => format!("{sel}/{ch} changes selected"),
+                    None => format!("+{} / -{}", pending.diff.added, pending.diff.removed),
+                };
                 let title_lbl = if is_prompt_rev {
                     if total > 1 {
                         format!(
-                            "Proposed revisions ({pos} of {total}): {} (+{} / -{})",
-                            pending.rel_path, pending.diff.added, pending.diff.removed
+                            "Proposed revisions ({pos} of {total}): {} ({count_suffix})",
+                            pending.rel_path
                         )
                     } else {
                         format!(
-                            "Proposed revision: {} (+{} / -{})",
-                            pending.rel_path, pending.diff.added, pending.diff.removed
+                            "Proposed revision: {} ({count_suffix})",
+                            pending.rel_path
                         )
                     }
                 } else if total > 1 {
                     format!(
-                        "Proposed edits ({pos} of {total}): {} (+{} / -{})",
-                        pending.rel_path, pending.diff.added, pending.diff.removed
+                        "Proposed edits ({pos} of {total}): {} ({count_suffix})",
+                        pending.rel_path
                     )
                 } else {
-                    format!(
-                        "Proposed edit: {} (+{} / -{})",
-                        pending.rel_path, pending.diff.added, pending.diff.removed
-                    )
+                    format!("Proposed edit: {} ({count_suffix})", pending.rel_path)
                 };
+                let approve_label = match redline_counts {
+                    Some((sel, ch)) if sel < ch => format!("Apply ({sel}/{ch})"),
+                    _ => "Approve".to_string(),
+                };
+                let approve_disabled = matches!(redline_counts, Some((0, ch)) if ch > 0);
+                let show_bulk_hunks = matches!(redline_counts, Some((_, ch)) if ch > 1);
                 el.child(
                     div()
                         .id("jinrai-ws-approval-bar")
@@ -2594,6 +2602,7 @@ impl JinraiApp {
                         .px_3()
                         .py_2()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap_2()
@@ -2615,6 +2624,28 @@ impl JinraiApp {
                                 .items_center()
                                 .gap_1()
                                 .flex_shrink_0()
+                                .when(show_bulk_hunks, |row| {
+                                    row.child(
+                                        Button::new("ws-hunks-all-btn")
+                                            .outline()
+                                            .large().h(px(28.)).px_2()
+                                            .label("All")
+                                            .tooltip("Include every suggested change")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_all_pending_approval_hunks(true, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ws-hunks-none-btn")
+                                            .outline()
+                                            .large().h(px(28.)).px_2()
+                                            .label("None")
+                                            .tooltip("Uncheck all changes so you can pick individually")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_all_pending_approval_hunks(false, cx);
+                                            })),
+                                    )
+                                })
                                 .when(total > 1, |row| {
                                     row.child(
                                         Button::new("ws-approval-prev-btn")
@@ -2694,12 +2725,13 @@ impl JinraiApp {
                                     Button::new("ws-approve-btn")
                                         .primary()
                                         .large().h(px(28.)).px_2()
+                                        .disabled(approve_disabled)
                                         .icon(Icon::new(IconName::Check))
-                                        .label("Approve")
+                                        .label(approve_label)
                                         .tooltip(sc_hint(if is_prompt_rev {
-                                            "Apply suggested revision to prompt (Alt+Y)"
+                                            "Apply selected changes to prompt (Alt+Y)"
                                         } else {
-                                            "Approve & write to disk (Alt+Y)"
+                                            "Apply selected changes & save to disk (Alt+Y)"
                                         }))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(true, Some(window), cx);
@@ -2967,8 +2999,8 @@ impl JinraiApp {
                     let comment_count = word.comments.len();
                     let show_comments = self.doc.active_word_show_comments;
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
-                    if let Some(fam) = doc_font_override {
-                        body_wrap = body_wrap.font_family(fam);
+                    if let Some(ref fam) = doc_font_override {
+                        body_wrap = body_wrap.font_family(fam.clone());
                     }
                     div()
                         .id("jinrai-word-viewer")
@@ -3081,8 +3113,8 @@ impl JinraiApp {
                     let title = html.title.clone();
                     let focused_sec = self.doc.active_html_section.is_some();
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
-                    if let Some(fam) = doc_font_override {
-                        body_wrap = body_wrap.font_family(fam);
+                    if let Some(ref fam) = doc_font_override {
+                        body_wrap = body_wrap.font_family(fam.clone());
                     }
                     div()
                         .id("jinrai-html-viewer")
@@ -3155,8 +3187,8 @@ impl JinraiApp {
                         .and_then(|i| self.doc.active_md_sections.get(i))
                         .cloned();
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
-                    if let Some(fam) = doc_font_override {
-                        body_wrap = body_wrap.font_family(fam);
+                    if let Some(ref fam) = doc_font_override {
+                        body_wrap = body_wrap.font_family(fam.clone());
                     }
                     if let Some(sec) = focused_md
                         && self.workspace.pending_approvals.is_empty()
@@ -3219,6 +3251,17 @@ impl JinraiApp {
                             )
                             .child(body_wrap.child(doc_view))
                             .into_any_element()
+                    } else if let Some(pending) = self
+                        .current_pending_ws_approval()
+                        .filter(|p| p.redline.is_some())
+                        .cloned()
+                    {
+                        self.render_pending_approval_cherry_pick_view(
+                            &pending,
+                            doc_px,
+                            doc_font_override,
+                            cx,
+                        )
                     } else {
                         body_wrap.child(doc_view).into_any_element()
                     }
@@ -3710,5 +3753,312 @@ impl JinraiApp {
                             .style(compact_markdown_table_style(doc_px, None, cx)),
                     ),
             )
+    }
+
+    /// Interactive per-change cherry-pick view for Normal Mode `/proofread` and text edits.
+    /// Each change renders as its own scannable card with surrounding sentence context,
+    /// red strikethrough old text → high-contrast new text, and 1-click Include (`✓`) / Skip (`×`)
+    /// controls, plus a live materialized preview at the bottom.
+    fn render_pending_approval_cherry_pick_view(
+        &self,
+        pending: &PendingWsApproval,
+        doc_px: f32,
+        doc_font_override: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(ref rl) = pending.redline else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let danger = theme.danger;
+        let border = theme.border;
+        let secondary = theme.secondary;
+        let title_bar = theme.title_bar;
+        let accent_hover = theme.accent;
+
+        let tail_snippet = |s: &str, max_chars: usize| -> String {
+            let clean = s.replace('\n', " ↵ ");
+            let chars: Vec<char> = clean.chars().collect();
+            if chars.len() <= max_chars {
+                clean
+            } else {
+                format!("…{}", chars[chars.len() - max_chars..].iter().collect::<String>())
+            }
+        };
+        let head_snippet = |s: &str, max_chars: usize| -> String {
+            let clean = s.replace('\n', " ↵ ");
+            let chars: Vec<char> = clean.chars().collect();
+            if chars.len() <= max_chars {
+                clean
+            } else {
+                format!("{}…", chars[..max_chars].iter().collect::<String>())
+            }
+        };
+
+        let mut cards = div().w_full().flex().flex_col().gap_2();
+        for (seg_idx, seg) in rl.segments.iter().enumerate() {
+            let RedlineSegment::Change {
+                id,
+                old,
+                new,
+                decision,
+            } = seg
+            else {
+                continue;
+            };
+            let change_id = *id;
+            let is_accepted = *decision == RedlineDecision::Accepted;
+            let ctx_before = seg_idx
+                .checked_sub(1)
+                .and_then(|pi| rl.segments.get(pi))
+                .and_then(|s| match s {
+                    RedlineSegment::Equal(t) => Some(tail_snippet(t, 44)),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let ctx_after = rl
+                .segments
+                .get(seg_idx + 1)
+                .and_then(|s| match s {
+                    RedlineSegment::Equal(t) => Some(head_snippet(t, 44)),
+                    _ => None,
+                })
+                .unwrap_or_default();
+
+            let old_disp = old.replace('\n', " ↵ ");
+            let new_disp = new.replace('\n', " ↵ ");
+            let has_old = !old_disp.is_empty();
+            let has_new = !new_disp.is_empty();
+            let change_num = change_id + 1;
+
+            let card_border = if is_accepted {
+                primary.opacity(0.65)
+            } else {
+                border
+            };
+            let card_bg = if is_accepted {
+                secondary.opacity(0.75)
+            } else {
+                theme.background.opacity(0.65)
+            };
+
+            cards = cards.child(
+                div()
+                    .id(SharedString::from(format!("ws-approval-hunk-{change_id}")))
+                    .test_support()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
+                    .hover(move |s| s.border_color(primary))
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "ws-approval-hunk-body-{change_id}"
+                            )))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_pending_approval_hunk(change_id, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(if is_accepted {
+                                                primary
+                                            } else {
+                                                muted_fg
+                                            })
+                                            .child(format!(
+                                                "Change #{change_num} · {}",
+                                                if is_accepted { "Included" } else { "Skipped" }
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_base()
+                                    .when(!ctx_before.is_empty(), |el| {
+                                        el.child(
+                                            div().text_color(muted_fg).child(ctx_before),
+                                        )
+                                    })
+                                    .when(has_old, |el| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(danger.opacity(0.16))
+                                                .border_1()
+                                                .border_color(danger.opacity(0.45))
+                                                .line_through()
+                                                .text_color(if is_accepted {
+                                                    danger
+                                                } else {
+                                                    fg
+                                                })
+                                                .child(old_disp),
+                                        )
+                                    })
+                                    .when(has_old && has_new, |el| {
+                                        el.child(div().text_color(muted_fg).child("→"))
+                                    })
+                                    .when(has_new, |el| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(if is_accepted {
+                                                    accent_hover
+                                                } else {
+                                                    secondary.opacity(0.5)
+                                                })
+                                                .border_1()
+                                                .border_color(if is_accepted {
+                                                    primary.opacity(0.85)
+                                                } else {
+                                                    border
+                                                })
+                                                .font_semibold()
+                                                .text_color(if is_accepted {
+                                                    fg
+                                                } else {
+                                                    muted_fg
+                                                })
+                                                .child(new_disp),
+                                        )
+                                    })
+                                    .when(!ctx_after.is_empty(), |el| {
+                                        el.child(
+                                            div().text_color(muted_fg).child(ctx_after),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child({
+                                let btn = Button::new(SharedString::from(format!(
+                                    "ws-hunk-accept-{change_id}"
+                                )))
+                                .xsmall()
+                                .icon(Icon::new(IconName::Check))
+                                .tooltip("Include this change")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_pending_approval_hunk(change_id, true, cx);
+                                }));
+                                if is_accepted { btn.primary() } else { btn.outline() }
+                            })
+                            .child({
+                                let btn = Button::new(SharedString::from(format!(
+                                    "ws-hunk-reject-{change_id}"
+                                )))
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .tooltip("Skip this change (keep original)")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_pending_approval_hunk(change_id, false, cx);
+                                }));
+                                if !is_accepted { btn.primary() } else { btn.outline() }
+                            }),
+                    ),
+            );
+        }
+
+        let live_preview = rl.materialize();
+        let mut preview_text = div()
+            .w_full()
+            .p_3()
+            .rounded_md()
+            .bg(title_bar)
+            .border_1()
+            .border_color(border)
+            .text_size(px(doc_px))
+            .text_color(fg)
+            .child(live_preview);
+        if let Some(fam) = doc_font_override {
+            preview_text = preview_text.font_family(fam);
+        }
+
+        div()
+            .id("jinrai-ws-approval-cherry-pick")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when_some(pending.notes.clone(), |el, notes_txt| {
+                el.child(
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(border)
+                        .text_base()
+                        .text_color(fg)
+                        .child(notes_txt),
+                )
+            })
+            .child(
+                div()
+                    .text_base()
+                    .text_color(muted_fg)
+                    .child("Click any change (or ✓ / ×) to pick exactly which edits to apply:"),
+            )
+            .child(cards)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(muted_fg)
+                            .child("Live Result Preview"),
+                    )
+                    .child(preview_text),
+            )
+            .into_any_element()
     }
 }

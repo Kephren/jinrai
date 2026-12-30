@@ -328,6 +328,21 @@ impl JinraiApp {
                 )
                 .map(|w| w.stem);
             }
+            let pose_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Pose);
+            if self
+                .comfy
+                .active_pose_workflow
+                .as_deref()
+                .map(|cur| !pose_wfs.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy.active_pose_workflow = resolve_comfy_workflow_for_role(
+                    &self.comfy.workflows,
+                    WorkflowRole::Pose,
+                    self.config.comfyui.default_pose_workflow.as_deref(),
+                )
+                .map(|w| w.stem);
+            }
             let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
             if self
                 .comfy
@@ -357,6 +372,15 @@ impl JinraiApp {
         resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Edit, req)
     }
 
+    pub(crate) fn active_comfy_pose_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let req = self
+            .comfy
+            .active_pose_workflow
+            .as_deref()
+            .or(self.config.comfyui.default_pose_workflow.as_deref());
+        resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Pose, req)
+    }
+
     pub(crate) fn active_comfy_upscale_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
         let req = self
             .comfy
@@ -372,6 +396,12 @@ impl JinraiApp {
             .or_else(|| self.comfy.active_edit_workflow.clone())
     }
 
+    pub(crate) fn active_comfy_pose_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_pose_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| self.comfy.active_pose_workflow.clone())
+    }
+
     pub(crate) fn active_comfy_upscale_workflow_stem(&self) -> Option<String> {
         self.active_comfy_upscale_workflow_summary()
             .map(|w| w.stem)
@@ -379,17 +409,19 @@ impl JinraiApp {
     }
 
     /// Returns the workflow currently represented by the ComfyUI configuration controls
-    /// (respecting the active Providers modal tab when open, or the 4-way `Alt+X` bar mode).
+    /// (respecting the active Providers modal tab when open, or the 5-way `Alt+X` bar mode).
     pub(crate) fn active_bar_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
         if self.comfy.modal_open {
             return match self.llm.providers_modal_tab {
                 ProvidersModalTab::ComfyEdit => self.active_comfy_edit_workflow_summary(),
+                ProvidersModalTab::ComfyPose => self.active_comfy_pose_workflow_summary(),
                 ProvidersModalTab::ComfyUpscale => self.active_comfy_upscale_workflow_summary(),
                 _ => self.active_comfy_workflow_summary(),
             };
         }
         match self.layout.model_bar_mode {
             ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_summary(),
+            ModelBarMode::ComfyPose => self.active_comfy_pose_workflow_summary(),
             ModelBarMode::ComfyUpscale => self.active_comfy_upscale_workflow_summary(),
             ModelBarMode::Llm | ModelBarMode::Comfy => self.active_comfy_workflow_summary(),
         }
@@ -399,12 +431,14 @@ impl JinraiApp {
         if self.comfy.modal_open {
             return match self.llm.providers_modal_tab {
                 ProvidersModalTab::ComfyEdit => self.active_comfy_edit_workflow_stem(),
+                ProvidersModalTab::ComfyPose => self.active_comfy_pose_workflow_stem(),
                 ProvidersModalTab::ComfyUpscale => self.active_comfy_upscale_workflow_stem(),
                 _ => self.active_comfy_workflow_stem(),
             };
         }
         match self.layout.model_bar_mode {
             ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_stem(),
+            ModelBarMode::ComfyPose => self.active_comfy_pose_workflow_stem(),
             ModelBarMode::ComfyUpscale => self.active_comfy_upscale_workflow_stem(),
             ModelBarMode::Llm | ModelBarMode::Comfy => self.active_comfy_workflow_stem(),
         }
@@ -486,6 +520,37 @@ impl JinraiApp {
         self.persist_config();
         self.status_text = SharedString::from(format!(
             "Image Edit workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn set_pose_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let Some(found) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Pose,
+            Some(workflow_req),
+        ) else {
+            self.status_text = SharedString::from(format!(
+                "Image Pose workflow '{}' not found",
+                workflow_req
+            ));
+            cx.notify();
+            return;
+        };
+        self.comfy.active_pose_workflow = Some(found.stem.clone());
+        self.config.comfyui.default_pose_workflow = Some(found.stem.clone());
+        if self.layout.model_bar_mode == ModelBarMode::ComfyPose
+            || (self.comfy.modal_open
+                && self.llm.providers_modal_tab == ProvidersModalTab::ComfyPose)
+        {
+            self.config.comfyui.apply_workflow_profile(&found.stem);
+            self.comfy.params_dirty = true;
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Image Pose workflow: {} ({})",
             found.stem,
             found.info.summary_line()
         ));
@@ -950,8 +1015,48 @@ impl JinraiApp {
         }
     }
 
+    /// Strict, subject-agnostic LLM system guidance for ComfyUI Pose (`{SUBJECT}`) workflows.
+    /// Placed after general image skills (`qwen-image` / `moss`) so the LLM never re-describes
+    /// the photographed subject's locked identity (which the workflow extracts automatically),
+    /// while freely describing requested outfit changes, custom paint jobs/finishes, pose, and scene.
+    pub(crate) const POSE_PROMPT_SYSTEM_GUIDANCE: &'static str = "\n\nPOSE MODE ACTIVE (Subject-Preserving ComfyUI Workflow with `{SUBJECT}`):\n\
+The ComfyUI Pose workflow inspects the input reference image(s) directly and automatically substitutes the subject's structural identity (person, animal, motorcycle/vehicle, product, or object) wherever `{SUBJECT}` appears.\n\
+- ALWAYS include the exact literal placeholder `{SUBJECT}` where the subject belongs (never substitute a generic description in its place).\n\
+- DO NOT describe the inherent visual details of the subject from the reference photo — do NOT describe its original face, hair, eye color, skin tone, build, species/markings, or original factory silhouette/hardware/color. Describing those baseline details duplicates or conflicts with the reference image.\n\
+- Focus ONLY on:\n\
+  1. The subject's pose, action, orientation, placement, or expression in the new scene (e.g. `{SUBJECT}, leaning into a rain-slicked mountain hairpin turn...` or `{SUBJECT}, seated on a weathered dock looking toward the horizon...`).\n\
+  2. Any NEW outfit, wardrobe, styling, custom paint job, colorway, livery, wrap, surface finish, or accessories the user wants to apply to `{SUBJECT}`.\n\
+  3. The setting, environment, props, background, weather, lighting, atmosphere, and camera angle/framing.";
+
+    pub(crate) fn is_pose_prompt_context_active(&self, prompt: &str) -> bool {
+        if !self.comfy.posing_source_images.is_empty()
+            || self.layout.model_bar_mode == ModelBarMode::ComfyPose
+            || prompt.to_ascii_uppercase().contains("{SUBJECT}")
+        {
+            return true;
+        }
+        if self.comfy.active_image.is_some() || !self.prompt.vision_images.is_empty() {
+            let low = prompt.to_ascii_lowercase();
+            if low.contains("/pose-image") || low.contains("re-pose") || low.contains("repose") {
+                return true;
+            }
+            if low.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+                matches!(tok, "pose" | "posed" | "posing" | "repose" | "reposed")
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn build_live_draw_system_prompt(&self) -> String {
-        build_draw_system_prompt_with_context(&self.build_live_comfy_draw_context())
+        let mut sys = build_draw_system_prompt_with_context(&self.build_live_comfy_draw_context());
+        if !self.comfy.posing_source_images.is_empty()
+            || self.layout.model_bar_mode == ModelBarMode::ComfyPose
+        {
+            sys.push_str(Self::POSE_PROMPT_SYSTEM_GUIDANCE);
+        }
+        sys
     }
 
     /// Queues one or more parsed ```prompt cards sequentially in ComfyUI (auto-capped at
@@ -1188,6 +1293,24 @@ impl JinraiApp {
                     cx,
                 );
             }
+            QueuedComfyJob::PoseImage {
+                session_id,
+                session_name,
+                source_paths,
+                prompt_text,
+                overrides,
+                session_negative,
+            } => {
+                self.start_pose_image_comfy_render(
+                    session_id,
+                    session_name,
+                    source_paths,
+                    prompt_text,
+                    overrides,
+                    session_negative,
+                    cx,
+                );
+            }
             QueuedComfyJob::UpscaleImage {
                 session_id,
                 session_name,
@@ -1227,6 +1350,7 @@ impl JinraiApp {
             .active_comfy_edit_workflow_stem()
             .unwrap_or_else(|| "no edit workflow".to_string());
         self.comfy.editing_source_image = Some(path.clone());
+        self.comfy.posing_source_images.clear();
         self.set_active_comfy_image(Some(path), cx);
         self.prompt.intent_override = IntentOverride::Auto;
         if !self.comfy.diffusion_enabled {
@@ -1428,6 +1552,7 @@ impl JinraiApp {
             clean_cache: None,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None, // populated after upload_image
+            input_image_names: Vec::new(),
             edit_resolution: edit_res_override.or(prof.edit_resolution),
             denoise: prof.denoise.map(|v| v as f64),
             scale_factor: None,
@@ -1609,6 +1734,507 @@ impl JinraiApp {
         .detach();
     }
 
+    /// Enters Image Pose mode for one or more subject reference image(s), attaching the Pose
+    /// strip above Prompt without switching the top config bar, and focuses Prompt so the user
+    /// can write a pose scene prompt using `{SUBJECT}` (auto-prepended if omitted).
+    pub(crate) fn start_pose_images_from_paths(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.image_context_menu = None;
+        self.overlays.image_lightbox = None;
+        let sess_name = self.active_session_name();
+        let out_dir = self.config.comfyui.output_dir.clone();
+        let persisted = match import_images_into_session_gallery(&out_dir, &sess_name, paths) {
+            Ok(v) if !v.is_empty() => v,
+            _ => {
+                let valid: Vec<PathBuf> = paths
+                    .iter()
+                    .filter(|p| p.is_file() && is_supported_image_ext(p))
+                    .cloned()
+                    .collect();
+                if valid.is_empty() {
+                    self.status_text = SharedString::from(
+                        "No supported images found for Pose (.png, .jpg, .jpeg, .webp)",
+                    );
+                    cx.notify();
+                    return;
+                }
+                valid
+            }
+        };
+        self.comfy.editing_source_image = None;
+        self.prompt.vision_images.clear();
+        self.comfy.posing_source_images = persisted.into_iter().take(4).collect();
+        if let Some(first) = self.comfy.posing_source_images.first().cloned() {
+            self.set_active_comfy_image(Some(first), cx);
+        }
+        self.deck.selects_dirty = true;
+        self.refresh_deck_items();
+        self.hydrate_visible_deck_items(cx);
+        self.prompt.intent_override = IntentOverride::Auto;
+        if !self.comfy.diffusion_enabled {
+            self.comfy.diffusion_enabled = true;
+            self.persist_session_toggles();
+        }
+        let wf_lbl = self
+            .active_comfy_pose_workflow_stem()
+            .unwrap_or_else(|| "no pose workflow".to_string());
+        let cnt = self.comfy.posing_source_images.len();
+        let first_name = self.comfy.posing_source_images[0]
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image");
+        self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        self.status_text = SharedString::from(sc_hint(&format!(
+            "Pose mode ({wf_lbl}): {first_name}{} — include {{SUBJECT}} (auto-prepended if omitted) & press Ctrl+Enter",
+            if cnt > 1 { format!(" +{}", cnt - 1) } else { String::new() }
+        )));
+        cx.notify();
+    }
+
+    /// Appends additional subject/reference image(s) to the active Pose strip (up to 4).
+    pub(crate) fn prompt_add_pose_reference_images(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Add Pose Reference Image(s)")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                let mut combined = app.comfy.posing_source_images.clone();
+                for p in paths {
+                    if combined.len() >= 4 {
+                        break;
+                    }
+                    if !combined.contains(&p) {
+                        combined.push(p);
+                    }
+                }
+                app.start_pose_images_from_paths(&combined, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn remove_pose_source_image(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.comfy.posing_source_images.len() {
+            self.comfy.posing_source_images.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_pose_source_images(&mut self, cx: &mut Context<Self>) {
+        if !self.comfy.posing_source_images.is_empty() {
+            self.comfy.posing_source_images.clear();
+            self.status_text = SharedString::from("Cleared Image Pose subject(s)");
+            cx.notify();
+        }
+    }
+
+    /// Inserts `{SUBJECT}, ` at the start of Prompt (or focuses Prompt if already present).
+    pub(crate) fn insert_pose_subject_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.prompt.input.read(cx).value().to_string();
+        if cur.to_ascii_uppercase().contains("{SUBJECT}") {
+            self.status_text = SharedString::from("Prompt already contains {SUBJECT}");
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let next = if cur.trim().is_empty() {
+            "{SUBJECT}, ".to_string()
+        } else {
+            format!("{{SUBJECT}}, {}", cur.trim_start())
+        };
+        let end_pos = next.len();
+        self.prompt.input.update(cx, |ed, cx| {
+            ed.set_value(next, window, cx);
+            ed.set_selections(vec![(end_pos..end_pos, false)], cx);
+            ed.focus(window, cx);
+        });
+        self.on_prompt_changed(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn resolve_target_pose_images(&self) -> Vec<PathBuf> {
+        let staged: Vec<PathBuf> = self
+            .comfy
+            .posing_source_images
+            .iter()
+            .filter(|p| p.is_file())
+            .cloned()
+            .collect();
+        if !staged.is_empty() {
+            return staged;
+        }
+        if let Some(active) = self.resolve_target_active_image() {
+            return vec![active];
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn dispatch_pose_image_from_prompt(
+        &mut self,
+        source_paths: Vec<PathBuf>,
+        prompt_text: String,
+        overrides: RenderOverrides,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt_text = prompt_text.trim().to_string();
+        if prompt_text.is_empty() {
+            return;
+        }
+        self.prompt.input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        self.clear_prompt_transient_ui();
+        let session_id = self.active_session_id.clone();
+        let _ = self.store.push_prompt_history(&session_id, &prompt_text);
+        self.prompt.history.push(prompt_text.clone());
+        let fname = source_paths
+            .first()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("image");
+        let extra = if source_paths.len() > 1 {
+            format!(" +{}", source_paths.len() - 1)
+        } else {
+            String::new()
+        };
+        let (final_prompt, _) = ensure_pose_subject_placeholder(&prompt_text, "{SUBJECT}");
+        if let Ok(turn) = self.store.append_turn(
+            &session_id,
+            "user",
+            &format!("/pose-image ({fname}{extra})\n{final_prompt}"),
+            "",
+            "",
+        ) {
+            self.turns.push(turn);
+            self.sync_results_views(Some(window), cx);
+        }
+        self.pose_image_in_comfy(source_paths, final_prompt, overrides, cx);
+    }
+
+    pub(crate) fn pose_image_in_comfy(
+        &mut self,
+        source_paths: Vec<PathBuf>,
+        prompt_text: String,
+        overrides: RenderOverrides,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt_text = prompt_text.trim().to_string();
+        if prompt_text.is_empty() {
+            self.status_text = SharedString::from("Type a pose prompt for Image Pose");
+            cx.notify();
+            return;
+        }
+        let (prompt_text, _) = ensure_pose_subject_placeholder(&prompt_text, "{SUBJECT}");
+        if source_paths.is_empty() {
+            self.status_text = SharedString::from("Attach at least one subject image for Pose");
+            cx.notify();
+            return;
+        }
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let session_negative = self.comfy.active_negative.clone();
+        if self.comfy.busy || self.comfy.queue_paused {
+            let qid = self.push_comfy_queue_job(QueuedComfyJob::PoseImage {
+                session_id,
+                session_name,
+                source_paths,
+                prompt_text,
+                overrides,
+                session_negative,
+            });
+            self.status_text = SharedString::from(format!(
+                "Queued Image Pose #{qid} ({} waiting)",
+                self.comfy.queue.len()
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return;
+        }
+        self.start_pose_image_comfy_render(
+            session_id,
+            session_name,
+            source_paths,
+            prompt_text,
+            overrides,
+            session_negative,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_pose_image_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        source_paths: Vec<PathBuf>,
+        prompt_text: String,
+        overrides: RenderOverrides,
+        session_negative: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let report_pose_err = |this: &mut Self, err_msg: String, cx: &mut Context<Self>| {
+            let is_active = this.active_session_id == session_id;
+            if let Ok(turn) =
+                this.store
+                    .append_turn(&session_id, "error", &err_msg, "", "ComfyUI Pose")
+                && is_active
+            {
+                this.turns.push(turn);
+                this.sync_results_views(None, cx);
+            }
+            this.status_text = SharedString::from(err_msg);
+            cx.notify();
+            this.drain_comfy_queue(cx);
+        };
+        if let Err(msg) = self.ensure_comfy_network_allowed() {
+            report_pose_err(self, msg, cx);
+            return;
+        }
+        let wf_req = overrides
+            .workflow
+            .clone()
+            .or_else(|| self.active_comfy_pose_workflow_stem());
+        let Some(wf) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Pose,
+            wf_req.as_deref(),
+        ) else {
+            report_pose_err(
+                self,
+                "No Image Pose workflow found — add a Pose workflow (e.g. qwen-pose-turbo.json) in Alt+G → Image Pose".to_string(),
+                cx,
+            );
+            return;
+        };
+        let ph = wf
+            .info
+            .subject_placeholder
+            .as_deref()
+            .unwrap_or("{SUBJECT}");
+        let (final_prompt, was_auto_prepended) =
+            ensure_pose_subject_placeholder(&prompt_text, ph);
+        let prof = self.config.comfyui.profile_for(&wf.stem);
+        let neg = overrides
+            .negative_prompt
+            .clone()
+            .or(session_negative)
+            .or(prof.negative_prompt.clone())
+            .or_else(|| wf.info.defaults.negative_prompt.clone());
+        let batch_count = overrides
+            .batch_count
+            .or(prof.batch_count)
+            .unwrap_or(1)
+            .clamp(1, 4);
+        let patch_opts = ComfyPatchOptions {
+            prompt: final_prompt.clone(),
+            negative_prompt: neg,
+            seed: overrides.seed,
+            megapixels: overrides.megapixels.or(prof.megapixels.map(|v| v as f64)),
+            aspect_ratio: overrides.aspect_ratio.clone().or(prof.aspect_ratio.clone()),
+            max_mp: self.config.comfyui.max_mp as f64,
+            steps: overrides.steps.or(prof.steps),
+            cfg: overrides.cfg.or(prof.cfg.map(|v| v as f64)),
+            sampler_name: overrides.sampler_name.clone().or(prof.sampler_name.clone()),
+            scheduler: overrides.scheduler.clone().or(prof.scheduler.clone()),
+            clean_cache: None,
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            input_image_name: None,
+            input_image_names: Vec::new(),
+            edit_resolution: None,
+            denoise: None,
+            scale_factor: None,
+        };
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
+        let global_online = self.config.providers.global_online;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
+        let init_stage = if was_auto_prepended {
+            "uploading subject (auto-prepended {SUBJECT})".to_string()
+        } else {
+            "uploading subject image".to_string()
+        };
+        let init_prog = ComfyProgress {
+            workflow: wf.stem.clone(),
+            batch_index: 1,
+            batch_total: batch_count,
+            stage: init_stage,
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
+        let wf_path = wf.path.clone();
+        let wf_stem = wf.stem.clone();
+        let rt = self.rt.clone();
+        let cancel_check = cancel.clone();
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
+            let mut uploaded_names = Vec::with_capacity(source_paths.len());
+            for src_p in &source_paths {
+                let up = client.upload_image(src_p).await?;
+                uploaded_names.push(up);
+            }
+            let mut opts_with_imgs = patch_opts;
+            opts_with_imgs.input_image_name = uploaded_names.first().cloned();
+            opts_with_imgs.input_image_names = uploaded_names;
+            client
+                .run_batch(
+                    &wf_path,
+                    &wf_stem,
+                    &opts_with_imgs,
+                    batch_count,
+                    &out_root,
+                    &session_name,
+                    thumb_px,
+                    &cancel,
+                    |prog| {
+                        let _ = progress_tx.send(prog);
+                    },
+                )
+                .await
+        });
+
+        let wf_label = wf.stem.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(prog) = progress_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy.progress = Some(prog);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
+            let _ = this.update(cx, |app, cx| {
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
+                let model_tag = format!("ComfyUI Pose ({wf_label})");
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        let count = images.len();
+                        if let Some(first_out) = images.first() {
+                            if is_active {
+                                app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                            } else {
+                                let _ = app.store.update_session_active_comfy_image(
+                                    &session_id,
+                                    Some(&first_out.path.to_string_lossy()),
+                                );
+                            }
+                        }
+                        let md = format_rendered_images_markdown(&images, &final_prompt);
+                        if let Ok(turn) = app.store.append_turn_with_kind(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            &model_tag,
+                            TurnKind::ComfyRender,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                        }
+                        if is_active {
+                            app.refresh_predictive_sources();
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
+                        }
+                        if app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
+                        }
+                        let prep_note = if was_auto_prepended {
+                            " • auto-prepended {SUBJECT}"
+                        } else {
+                            ""
+                        };
+                        app.status_text = SharedString::from(format!(
+                            "Image Pose ({wf_label}): rendered {count} {} (subject pinned{prep_note})",
+                            if count == 1 { "image" } else { "images" }
+                        ));
+                    }
+                    Ok(Ok(_)) if was_cancelled => {
+                        app.status_text = SharedString::from("Image Pose cancelled");
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from(format!(
+                            "Image Pose ({wf_label}) returned no images"
+                        ));
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("Image Pose ({wf_label}) failed: {err}");
+                        if let Ok(turn) =
+                            app.store
+                                .append_turn(&session_id, "error", &msg, "", &model_tag)
+                            && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                    Err(err) => {
+                        app.status_text = SharedString::from(format!("Image Pose task failed: {err}"));
+                    }
+                }
+                cx.notify();
+                app.drain_comfy_queue(cx);
+            });
+        })
+        .detach();
+    }
+
     /// 1-click Image Upscale into the FIFO ComfyUI render queue (never touches Prompt draft).
     pub(crate) fn upscale_image_in_comfy(
         &mut self,
@@ -1707,6 +2333,7 @@ impl JinraiApp {
             clean_cache: None,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None,
+            input_image_names: Vec::new(),
             edit_resolution: None,
             denoise: None,
             scale_factor: scale_used,
@@ -2774,6 +3401,210 @@ impl JinraiApp {
     }
 
 
+    /// Extracts the ComfyUI [`WorkflowRole`] and workflow stem from a persisted `ComfyRender`
+    /// turn's `model` tag (e.g. `"ComfyUI Pose (qwen-pose-quality)"`, `"ComfyUI Edit (qwen-edit-turbo)"`,
+    /// `"ComfyUI Upscale (seedvr2-upscale)"`, `"ComfyUI (qwen-quality)"`).
+    pub(crate) fn parse_comfy_turn_role_and_workflow(
+        model_tag: &str,
+    ) -> (Option<WorkflowRole>, Option<String>) {
+        let trimmed = model_tag.trim();
+        let extract_paren = |prefix: &str| -> Option<Option<String>> {
+            let rest = trimmed.strip_prefix(prefix)?;
+            let wf = rest
+                .trim()
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Some(wf)
+        };
+        if let Some(wf) = extract_paren("ComfyUI Pose") {
+            return (Some(WorkflowRole::Pose), wf);
+        }
+        if let Some(wf) = extract_paren("ComfyUI Edit") {
+            return (Some(WorkflowRole::Edit), wf);
+        }
+        if let Some(wf) = extract_paren("ComfyUI Upscale") {
+            return (Some(WorkflowRole::Upscale), wf);
+        }
+        if let Some(wf) = extract_paren("ComfyUI") {
+            return (Some(WorkflowRole::Create), wf);
+        }
+        (None, None)
+    }
+
+    /// Resolves which ComfyUI [`WorkflowRole`] a re-render / render action should dispatch to:
+    /// 1. Explicit role from the source turn's `model` tag (`ComfyUI Pose / Edit / Upscale / Create`).
+    /// 2. Explicit workflow stem from PNG metadata, Timeline, or `/render <workflow>`.
+    /// 3. Active armed strip above Prompt (`posing_source_images` → Pose, `editing_source_image` → Edit).
+    /// 4. Active `Alt+X` top configuration bar mode (`ComfyPose`, `ComfyEdit`, `ComfyUpscale`, `Comfy`).
+    /// 5. `{SUBJECT}` prompt heuristic when an Active Image is set, else `Create`.
+    pub(crate) fn resolve_comfy_rerender_role(
+        &self,
+        explicit_role: Option<WorkflowRole>,
+        wf_stem: Option<&str>,
+        prompt_text: &str,
+    ) -> WorkflowRole {
+        if let Some(role) = explicit_role {
+            return role;
+        }
+        if let Some(stem) = wf_stem.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, stem)
+        {
+            return wf.info.role;
+        }
+        if !self.comfy.posing_source_images.is_empty() {
+            return WorkflowRole::Pose;
+        }
+        if self.comfy.editing_source_image.is_some() {
+            return WorkflowRole::Edit;
+        }
+        match self.layout.model_bar_mode {
+            ModelBarMode::ComfyPose => return WorkflowRole::Pose,
+            ModelBarMode::ComfyEdit => return WorkflowRole::Edit,
+            ModelBarMode::ComfyUpscale => return WorkflowRole::Upscale,
+            ModelBarMode::Comfy => return WorkflowRole::Create,
+            ModelBarMode::Llm => {}
+        }
+        if prompt_text.to_ascii_uppercase().contains("{SUBJECT}")
+            && self.resolve_target_active_image().is_some()
+        {
+            return WorkflowRole::Pose;
+        }
+        WorkflowRole::Create
+    }
+
+    /// Unified mode-aware ComfyUI re-render dispatcher across all 4 ComfyUI roles
+    /// (`Create`, `Edit`, `Pose`, `Upscale`). Never silently falls back to `Create` when
+    /// `Edit`, `Pose`, or `Upscale` is targeted without a valid source image.
+    pub(crate) fn dispatch_mode_aware_comfy_rerender(
+        &mut self,
+        prompt: String,
+        overrides: RenderOverrides,
+        explicit_role: Option<WorkflowRole>,
+        fallback_source_image: Option<PathBuf>,
+        in_place_user_turn_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let role =
+            self.resolve_comfy_rerender_role(explicit_role, overrides.workflow.as_deref(), &prompt);
+        match role {
+            WorkflowRole::Pose => {
+                let mut sources = self.resolve_target_pose_images();
+                if sources.is_empty()
+                    && let Some(fb) = fallback_source_image.filter(|p| p.is_file())
+                {
+                    sources.push(fb);
+                }
+                if sources.is_empty() {
+                    self.status_text = SharedString::from(
+                        "Pose re-render needs a subject image — stage a Pose subject or set an Active Image first",
+                    );
+                    cx.notify();
+                    return;
+                }
+                self.pose_image_in_comfy(sources, prompt, overrides, cx);
+            }
+            WorkflowRole::Edit => {
+                let src = self
+                    .comfy
+                    .editing_source_image
+                    .as_ref()
+                    .filter(|p| p.is_file())
+                    .cloned()
+                    .or_else(|| self.resolve_target_active_image())
+                    .or_else(|| fallback_source_image.filter(|p| p.is_file()));
+                let Some(src) = src else {
+                    self.status_text = SharedString::from(
+                        "Edit re-render needs a source image — arm Image Edit or set an Active Image first",
+                    );
+                    cx.notify();
+                    return;
+                };
+                self.edit_image_in_comfy(
+                    src,
+                    prompt,
+                    overrides.workflow,
+                    None,
+                    overrides.batch_count,
+                    cx,
+                );
+            }
+            WorkflowRole::Upscale => {
+                let src = fallback_source_image
+                    .filter(|p| p.is_file())
+                    .or_else(|| self.resolve_target_active_image());
+                let Some(src) = src else {
+                    self.status_text = SharedString::from(
+                        "Upscale re-render needs a source image — set an Active Image or right-click an image",
+                    );
+                    cx.notify();
+                    return;
+                };
+                self.upscale_image_in_comfy(src, overrides.workflow, None, cx);
+            }
+            WorkflowRole::Create => {
+                self.render_in_comfy(prompt, overrides, in_place_user_turn_id, cx);
+            }
+        }
+    }
+
+    /// Dispatches one or more structured prompt cards respecting the active/source ComfyUI role.
+    pub(crate) fn render_prompt_cards_mode_aware(
+        &mut self,
+        cards: Vec<ParsedPromptCard>,
+        explicit_overrides: RenderOverrides,
+        explicit_role: Option<WorkflowRole>,
+        fallback_source_image: Option<PathBuf>,
+        in_place_user_turn_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let first_prompt = cards.first().map(|c| c.prompt.as_str()).unwrap_or("");
+        let first_wf = explicit_overrides
+            .workflow
+            .as_deref()
+            .or_else(|| cards.first().and_then(|c| c.overrides.workflow.as_deref()));
+        let role = self.resolve_comfy_rerender_role(explicit_role, first_wf, first_prompt);
+        if role == WorkflowRole::Create {
+            self.render_prompt_cards_in_comfy(
+                cards,
+                explicit_overrides,
+                in_place_user_turn_id,
+                cx,
+            );
+            return;
+        }
+        if role == WorkflowRole::Upscale {
+            let wf = explicit_overrides
+                .workflow
+                .or_else(|| cards.into_iter().next().and_then(|c| c.overrides.workflow));
+            let ov = RenderOverrides {
+                workflow: wf,
+                ..Default::default()
+            };
+            self.dispatch_mode_aware_comfy_rerender(
+                String::new(),
+                ov,
+                Some(WorkflowRole::Upscale),
+                fallback_source_image,
+                None,
+                cx,
+            );
+            return;
+        }
+        for card in cards {
+            let merged = explicit_overrides.merge_over(&card.overrides);
+            self.dispatch_mode_aware_comfy_rerender(
+                card.prompt,
+                merged,
+                Some(role),
+                fallback_source_image.clone(),
+                None,
+                cx,
+            );
+        }
+    }
+
     pub(crate) fn render_latest_prompt_card(
         &mut self,
         arg_text: &str,
@@ -2796,6 +3627,19 @@ impl JinraiApp {
                 inp.set_value(format!("/draw\n{tweak}"), window, cx);
             });
             self.send_prompt(window, cx);
+            return;
+        }
+        if self.resolve_comfy_rerender_role(None, overrides.workflow.as_deref(), "")
+            == WorkflowRole::Upscale
+        {
+            self.dispatch_mode_aware_comfy_rerender(
+                String::new(),
+                overrides,
+                Some(WorkflowRole::Upscale),
+                None,
+                in_place_user_turn_id,
+                cx,
+            );
             return;
         }
         let search_slice: &[TurnRecord] = if let Some(ref uid) = in_place_user_turn_id {
@@ -2847,7 +3691,7 @@ impl JinraiApp {
             self.turns.push(turn);
             self.sync_results_views(Some(window), cx);
         }
-        self.render_prompt_cards_in_comfy(cards, overrides, in_place_user_turn_id, cx);
+        self.render_prompt_cards_mode_aware(cards, overrides, None, None, in_place_user_turn_id, cx);
     }
 
 
@@ -2861,6 +3705,16 @@ impl JinraiApp {
         }
         let raw = self.prompt.input.read(cx).value().trim().to_string();
         if raw.is_empty() {
+            if self.layout.model_bar_mode == ModelBarMode::ComfyUpscale {
+                self.dispatch_mode_aware_comfy_rerender(
+                    String::new(),
+                    RenderOverrides::default(),
+                    Some(WorkflowRole::Upscale),
+                    None,
+                    None,
+                    cx,
+                );
+            }
             return;
         }
         // When an Image Edit source is attached above Prompt, send plain text or `/comfy\n<text>`
@@ -2884,6 +3738,31 @@ impl JinraiApp {
             };
             if let Some(instruction) = edit_instruction {
                 self.dispatch_edit_image_from_prompt(edit_src, instruction, window, cx);
+                return;
+            }
+        }
+        // When Pose subject reference(s) are attached above Prompt, send plain text or `/comfy`
+        // directly to the active Image Pose workflow with `{SUBJECT}` auto-prepend safety net!
+        if !self.comfy.posing_source_images.is_empty() {
+            let pose_srcs = self.comfy.posing_source_images.clone();
+            let pose_parsed = if let Some((spec, _)) = parse_slash_command(&raw)
+                && spec.cmd == "/comfy"
+            {
+                match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                    Ok(p) => Some((p.body, p.overrides)),
+                    Err(err) => {
+                        self.status_text = SharedString::from(err.display_message());
+                        cx.notify();
+                        return;
+                    }
+                }
+            } else if !raw.starts_with('/') {
+                Some((raw.clone(), RenderOverrides::default()))
+            } else {
+                None
+            };
+            if let Some((pose_body, pose_ov)) = pose_parsed {
+                self.dispatch_pose_image_from_prompt(pose_srcs, pose_body, pose_ov, window, cx);
                 return;
             }
         }
@@ -2927,6 +3806,19 @@ impl JinraiApp {
             }
             None
         };
+        let direct_role =
+            self.resolve_comfy_rerender_role(None, direct_overrides.workflow.as_deref(), &clean_prompt);
+        if direct_role != WorkflowRole::Create {
+            self.dispatch_mode_aware_comfy_rerender(
+                clean_prompt,
+                direct_overrides,
+                Some(direct_role),
+                None,
+                in_place_uid,
+                cx,
+            );
+            return;
+        }
         self.render_in_comfy(clean_prompt, direct_overrides, in_place_uid, cx);
     }
 
@@ -3629,6 +4521,9 @@ impl JinraiApp {
         {
             return Some(p.clone());
         }
+        if let Some(p) = self.comfy.posing_source_images.iter().find(|p| p.is_file()) {
+            return Some(p.clone());
+        }
         if let Some(ref p) = self.comfy.active_image
             && p.is_file()
         {
@@ -3836,6 +4731,7 @@ impl JinraiApp {
                 ModelBarMode::Llm => "LLM Model",
                 ModelBarMode::Comfy => "Comfy Image Generator (Create)",
                 ModelBarMode::ComfyEdit => "Comfy Image Editor",
+                ModelBarMode::ComfyPose => "Comfy Image Pose",
                 ModelBarMode::ComfyUpscale => "Comfy Image Upscaler",
             }
         ));

@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn family_hints_and_gemma4_repeat_penalty_warning_work() {
-        let hint = model_family_hint("gemma4-26b-a4b-uncensored-balanced:IQ4_XS").unwrap();
+        let hint = model_family_hint("gemma4-26b-a4b-instruct:IQ4_XS").unwrap();
         assert_eq!(hint.family, "Gemma 4");
         assert_eq!(hint.recommended_rep, 1.0);
         assert!(repeat_penalty_warning("gemma4-26b-a4b:IQ4_XS", Some(1.15)).is_some());

@@ -142,6 +142,8 @@ pub enum WorkflowRole {
     Create,
     /// Image editing / img2img workflow (`LoadImage` + text prompt encoder, e.g. Qwen-Image-Edit).
     Edit,
+    /// Subject-posing workflow (`LoadImage` + `{SUBJECT}` prompt interpolation onto a canvas, e.g. Qwen-Pose).
+    Pose,
     /// Image upscaling workflow (`LoadImage` + upscaler / SeedVR2, no text prompt encoder).
     Upscale,
 }
@@ -151,6 +153,7 @@ impl WorkflowRole {
         match self {
             Self::Create => "Image Create",
             Self::Edit => "Image Edit",
+            Self::Pose => "Image Pose",
             Self::Upscale => "Image Upscale",
         }
     }
@@ -159,6 +162,7 @@ impl WorkflowRole {
         match self {
             Self::Create => "Create",
             Self::Edit => "Edit",
+            Self::Pose => "Pose",
             Self::Upscale => "Upscale",
         }
     }
@@ -200,6 +204,12 @@ pub struct WorkflowInfo {
     pub latent_id: Option<String>,
     #[serde(default)]
     pub load_image_id: Option<String>,
+    /// All non-linked `LoadImage` node IDs in deterministic sorted order (supports multi-image Pose/Edit).
+    #[serde(default)]
+    pub load_image_ids: Vec<String>,
+    /// Required subject interpolation placeholder detected in Pose workflows (e.g. `"{SUBJECT}"`).
+    #[serde(default)]
+    pub subject_placeholder: Option<String>,
     #[serde(default)]
     pub edit_res_id: Option<String>,
     #[serde(default)]
@@ -276,6 +286,13 @@ impl WorkflowInfo {
                     "edit: incomplete"
                 }
             }
+            WorkflowRole::Pose => {
+                if self.load_image_id.is_some() && self.positive_id.is_some() {
+                    "pose: ok"
+                } else {
+                    "pose: incomplete"
+                }
+            }
             WorkflowRole::Upscale => {
                 if self.load_image_id.is_some() {
                     "upscale: ok"
@@ -315,8 +332,10 @@ pub struct ComfyPatchOptions {
     pub scheduler: Option<String>,
     pub clean_cache: Option<bool>,
     pub valid_aspect_ratios: Vec<String>,
-    /// Uploaded ComfyUI server filename for `LoadImage` nodes (Edit / Upscale workflows).
+    /// Uploaded ComfyUI server filename for primary `LoadImage` node (Edit / Pose / Upscale).
     pub input_image_name: Option<String>,
+    /// Optional list of uploaded ComfyUI server filenames for multi-image Pose / Edit workflows.
+    pub input_image_names: Vec<String>,
     /// Optional resolution override (e.g. `1024` for `TextEncodeQwenImage21` Edit workflows).
     pub edit_resolution: Option<u32>,
     /// Optional denoise override (`0.05..=1.0`) for traditional img2img workflows.
@@ -471,6 +490,22 @@ pub const SAMPLE_COMFY_WORKFLOWS: &[(&str, &str)] = &[
         "qwen-turbo.json",
         include_str!("../../../comfy-workflows/qwen-turbo.json"),
     ),
+    (
+        "qwen-edit-quality.json",
+        include_str!("../../../comfy-workflows/qwen-edit-quality.json"),
+    ),
+    (
+        "qwen-edit-turbo.json",
+        include_str!("../../../comfy-workflows/qwen-edit-turbo.json"),
+    ),
+    (
+        "qwen-pose-quality.json",
+        include_str!("../../../comfy-workflows/qwen-pose-quality.json"),
+    ),
+    (
+        "qwen-pose-turbo.json",
+        include_str!("../../../comfy-workflows/qwen-pose-turbo.json"),
+    ),
 ];
 
 /// Installs any missing bundled sample ComfyUI workflow templates into `dir`.
@@ -584,7 +619,16 @@ pub fn list_comfy_workflows(dir: &Path) -> Vec<ComfyWorkflowSummary> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-        let info = inspect_comfy_workflow(&val);
+        let mut info = inspect_comfy_workflow(&val);
+        if stem.to_ascii_lowercase().contains("pose")
+            && info.load_image_id.is_some()
+            && info.positive_id.is_some()
+        {
+            info.role = WorkflowRole::Pose;
+            if info.subject_placeholder.is_none() {
+                info.subject_placeholder = Some("{SUBJECT}".to_string());
+            }
+        }
         out.push(ComfyWorkflowSummary {
             stem,
             file_name,
@@ -715,6 +759,131 @@ fn is_link(val: &Value) -> bool {
     val.is_array()
 }
 
+/// Recursively traces an upstream linked prompt string (e.g. `TextEncodeQwenImage21Multi.prompt`
+/// → `StringReplace.string` → `StringConcatenate.string_b` → `PrimitiveStringMultiline.value`)
+/// to locate the editable literal prompt node and detect any `{SUBJECT}` placeholder.
+fn trace_upstream_prompt_node(
+    nodes: &Map<String, Value>,
+    node_id: &str,
+    visited: &mut std::collections::HashSet<String>,
+    depth: usize,
+) -> (Option<(String, String)>, Option<String>) {
+    if depth > 12 || !visited.insert(node_id.to_string()) {
+        return (None, None);
+    }
+    let Some(node) = nodes.get(node_id) else {
+        return (None, None);
+    };
+    let ct = node.get("class_type").and_then(Value::as_str).unwrap_or("");
+    let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
+        return (None, None);
+    };
+
+    let mut placeholder: Option<String> = None;
+    if ct == "StringReplace" {
+        if let Some(find_s) = inp.get("find").and_then(Value::as_str) {
+            let trimmed = find_s.trim();
+            if trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.len() >= 3 {
+                placeholder = Some(trimmed.to_string());
+            }
+        }
+        if let Some(up_id) = link_target_id(inp.get("string")) {
+            let (found, up_ph) = trace_upstream_prompt_node(nodes, &up_id, visited, depth + 1);
+            return (found, placeholder.or(up_ph));
+        }
+        if inp.get("string").is_some_and(|v| !is_link(v)) {
+            return (Some((node_id.to_string(), "string".to_string())), placeholder);
+        }
+        return (None, placeholder);
+    }
+
+    if ct == "StringConcatenate" || ct.to_ascii_lowercase().contains("concat") {
+        let mut fallback: Option<((String, String), Option<String>)> = None;
+        for fld in ["string_b", "string_a", "text_b", "text_a", "b", "a"] {
+            if let Some(up_id) = link_target_id(inp.get(fld)) {
+                let (found, up_ph) = trace_upstream_prompt_node(nodes, &up_id, visited, depth + 1);
+                if let Some((ref fid, ref ffld)) = found {
+                    let has_subj = nodes
+                        .get(fid)
+                        .and_then(|n| n.get("inputs"))
+                        .and_then(|i| i.get(ffld))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.to_ascii_uppercase().contains("{SUBJECT}"));
+                    if has_subj || up_ph.is_some() {
+                        return (found, placeholder.or(up_ph));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(((fid.clone(), ffld.clone()), up_ph));
+                    }
+                }
+            }
+        }
+        if let Some((found, up_ph)) = fallback {
+            return (Some(found), placeholder.or(up_ph));
+        }
+        return (None, placeholder);
+    }
+
+    for cand in ["value", "prompt", "text", "string", "text_g"] {
+        if let Some(v) = inp.get(cand) {
+            if let Some(s) = v.as_str() {
+                if placeholder.is_none() && s.to_ascii_uppercase().contains("{SUBJECT}") {
+                    placeholder = Some("{SUBJECT}".to_string());
+                }
+                return (Some((node_id.to_string(), cand.to_string())), placeholder);
+            } else if let Some(up_id) = link_target_id(Some(v)) {
+                let (found, up_ph) = trace_upstream_prompt_node(nodes, &up_id, visited, depth + 1);
+                if found.is_some() {
+                    return (found, placeholder.or(up_ph));
+                }
+            }
+        }
+    }
+    (None, placeholder)
+}
+
+/// Ensures a Pose workflow prompt contains the required subject interpolation placeholder
+/// (default `"{SUBJECT}"`), normalizing case-insensitive `{subject}` to exact `{SUBJECT}` and
+/// auto-prepending `"{placeholder}, "` if omitted so subject likeness never silently breaks.
+/// Returns `(final_prompt, was_auto_prepended)`.
+pub fn ensure_pose_subject_placeholder(prompt: &str, placeholder: &str) -> (String, bool) {
+    let trimmed = prompt.trim();
+    let ph = if placeholder.trim().is_empty() {
+        "{SUBJECT}"
+    } else {
+        placeholder.trim()
+    };
+    if trimmed.is_empty() {
+        return (ph.to_string(), true);
+    }
+    if trimmed.contains(ph) {
+        return (trimmed.to_string(), false);
+    }
+    let ph_low = ph.to_ascii_lowercase();
+    let trimmed_low = trimmed.to_ascii_lowercase();
+    if trimmed_low.contains(&ph_low) {
+        let mut out = String::with_capacity(trimmed.len());
+        let mut i = 0usize;
+        while i < trimmed.len() {
+            if i + ph_low.len() <= trimmed.len()
+                && trimmed.is_char_boundary(i)
+                && trimmed.is_char_boundary(i + ph_low.len())
+                && trimmed[i..i + ph_low.len()].eq_ignore_ascii_case(ph)
+            {
+                out.push_str(ph);
+                i += ph_low.len();
+            } else if let Some(ch) = trimmed[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        return (out, false);
+    }
+    (format!("{ph}, {trimmed}"), true)
+}
+
 pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
     let mut info = WorkflowInfo {
         positive_field: "text".to_string(),
@@ -782,33 +951,57 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
                     &["negative_prompt", "text", "prompt", "string", "text_g"]
                 };
                 for &cand in candidates {
-                    if let Some(v) = tinp.get(cand)
-                        && !is_link(v)
-                    {
-                        if role == "positive" {
-                            info.positive_id = Some(tid.clone());
-                            info.positive_field = cand.to_string();
-                            if let Some(res_val) = tinp.get("resolution").and_then(Value::as_u64) {
-                                info.edit_res_id = Some(tid.clone());
-                                info.edit_res_field = "resolution".to_string();
-                                info.defaults.edit_resolution = Some(res_val as u32);
+                    if let Some(v) = tinp.get(cand) {
+                        if !is_link(v) {
+                            if role == "positive" {
+                                info.positive_id = Some(tid.clone());
+                                info.positive_field = cand.to_string();
+                                if let Some(s) = v.as_str()
+                                    && s.to_ascii_uppercase().contains("{SUBJECT}")
+                                {
+                                    info.subject_placeholder = Some("{SUBJECT}".to_string());
+                                }
+                                if let Some(res_val) = tinp.get("resolution").and_then(Value::as_u64) {
+                                    info.edit_res_id = Some(tid.clone());
+                                    info.edit_res_field = "resolution".to_string();
+                                    info.defaults.edit_resolution = Some(res_val as u32);
+                                }
+                            } else {
+                                // Never alias negative onto the exact same node+field as positive!
+                                if info.positive_id.as_deref() == Some(tid.as_str())
+                                    && info.positive_field == cand
+                                {
+                                    continue;
+                                }
+                                info.negative_id = Some(tid.clone());
+                                info.negative_field = cand.to_string();
+                                info.defaults.negative_prompt = v
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
                             }
-                        } else {
-                            // Never alias negative onto the exact same node+field as positive!
-                            if info.positive_id.as_deref() == Some(tid.as_str())
-                                && info.positive_field == cand
-                            {
-                                continue;
+                            break;
+                        } else if role == "positive"
+                            && let Some(up_id) = link_target_id(Some(v))
+                        {
+                            let mut visited = std::collections::HashSet::new();
+                            let (found, ph) =
+                                trace_upstream_prompt_node(nodes, &up_id, &mut visited, 0);
+                            if let Some((pid, pfld)) = found {
+                                info.positive_id = Some(pid);
+                                info.positive_field = pfld;
+                                if ph.is_some() {
+                                    info.subject_placeholder = ph;
+                                }
+                                if let Some(res_val) = tinp.get("resolution").and_then(Value::as_u64) {
+                                    info.edit_res_id = Some(tid.clone());
+                                    info.edit_res_field = "resolution".to_string();
+                                    info.defaults.edit_resolution = Some(res_val as u32);
+                                }
+                                break;
                             }
-                            info.negative_id = Some(tid.clone());
-                            info.negative_field = cand.to_string();
-                            info.defaults.negative_prompt = v
-                                .as_str()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string);
                         }
-                        break;
                     }
                 }
             }
@@ -956,26 +1149,47 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
         }
     }
 
-    // Detect LoadImage, SaveImage, Upscale/Resize scale-factor, and CacheCleaner nodes
+    // Detect LoadImage, SaveImage, Pose cues, Upscale/Resize scale-factor, and CacheCleaner nodes
     let mut scale_candidates: Vec<(u8, String, String, f64)> = Vec::new();
     let mut has_upscale_class = false;
+    let mut has_pose_class = false;
     for (nid, node) in nodes {
         let ct = node.get("class_type").and_then(Value::as_str).unwrap_or("");
         let ct_low = ct.to_ascii_lowercase();
         let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
             continue;
         };
-        if (ct == "LoadImage" || ct_low.contains("loadimage"))
-            && inp.get("image").is_some_and(|v| !is_link(v))
-            && info.load_image_id.is_none()
-        {
-            info.load_image_id = Some(nid.clone());
+        let is_load_img = (ct == "LoadImage" || ct_low.contains("loadimage"))
+            && inp.get("image").is_some_and(|v| !is_link(v));
+        let is_multi_select_img = (ct == "MultiSelectSubjectImages"
+            || ct_low.contains("multiselectsubjectimages")
+            || ct_low.contains("multiselectimage"))
+            && inp.get("selected_images").is_some_and(|v| !is_link(v));
+        if is_load_img || is_multi_select_img {
+            info.load_image_ids.push(nid.clone());
         }
         if ct == "SaveImage" || ct_low.contains("saveimage") {
             info.save_image_ids.push(nid.clone());
         }
         if ct_low.contains("upscale") || ct_low.contains("seedvr2") {
             has_upscale_class = true;
+        }
+        if matches!(
+            ct,
+            "SmartPromptCrop"
+                | "TextEncodeQwenImage21Multi"
+                | "MultiSelectSubjectImages"
+                | "MultiViewSubjectAnchor"
+                | "SubjectRefAutoCropper"
+        ) {
+            has_pose_class = true;
+        }
+        if ct == "StringReplace"
+            && info.subject_placeholder.is_none()
+            && let Some(find_s) = inp.get("find").and_then(Value::as_str)
+            && find_s.trim().eq_ignore_ascii_case("{SUBJECT}")
+        {
+            info.subject_placeholder = Some(find_s.trim().to_string());
         }
         // Detect scale factor on ResizeImageMaskNode (`resize_type.multiplier`) or `ImageScaleBy` (`scale_by`)
         if let Some(mult) = inp.get("resize_type.multiplier").and_then(Value::as_f64) {
@@ -1008,6 +1222,8 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
             info.cache_cleaner_ids.push(nid.clone());
         }
     }
+    info.load_image_ids.sort();
+    info.load_image_id = info.load_image_ids.first().cloned();
     info.save_image_ids.sort();
     info.cache_cleaner_ids.sort();
     scale_candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -1018,12 +1234,23 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
     }
 
     // Classify workflow role:
+    // - LoadImage + positive text encoder + ({SUBJECT} placeholder / Pose nodes / fresh canvas without Edit resolution) => Pose
     // - LoadImage + positive text encoder => Edit (e.g. qwen-edit-quality, qwen-edit-turbo, img2img)
     // - LoadImage + no text encoder (or explicit SeedVR2/Upscale pipeline without prompt) => Upscale
     // - No LoadImage => Create (text-to-image)
     info.role = if info.load_image_id.is_some() {
         if info.positive_id.is_some() {
-            WorkflowRole::Edit
+            if info.subject_placeholder.is_some()
+                || has_pose_class
+                || (info.resolution_id.is_some() && info.edit_res_id.is_none())
+            {
+                if info.subject_placeholder.is_none() {
+                    info.subject_placeholder = Some("{SUBJECT}".to_string());
+                }
+                WorkflowRole::Pose
+            } else {
+                WorkflowRole::Edit
+            }
         } else {
             WorkflowRole::Upscale
         }
@@ -1169,22 +1396,58 @@ pub fn patch_workflow_json(
             .and_then(|n| n.get_mut("inputs"))
             .and_then(Value::as_object_mut)
             .ok_or_else(|| anyhow!("Positive prompt node '{pos_id}' is missing inputs"))?;
-        pos_inputs.insert(
-            info.positive_field.clone(),
-            Value::String(opts.prompt.clone()),
-        );
+        let final_prompt = if info.role == WorkflowRole::Pose {
+            let ph = info.subject_placeholder.as_deref().unwrap_or("{SUBJECT}");
+            ensure_pose_subject_placeholder(&opts.prompt, ph).0
+        } else {
+            opts.prompt.clone()
+        };
+        pos_inputs.insert(info.positive_field.clone(), Value::String(final_prompt));
     }
 
-    if let Some(ref input_img) = opts.input_image_name {
+    if !opts.input_image_names.is_empty() {
+        if info.load_image_ids.is_empty() {
+            return Err(anyhow!(
+                "Could not locate a LoadImage or MultiSelectSubjectImages node in this ComfyUI workflow."
+            ));
+        }
+        for (idx, load_id) in info.load_image_ids.iter().enumerate() {
+            if let Some(load_inputs) = nodes
+                .get_mut(load_id)
+                .and_then(|n| n.get_mut("inputs"))
+                .and_then(Value::as_object_mut)
+            {
+                if load_inputs.contains_key("selected_images") {
+                    let serialized = serde_json::to_string(&opts.input_image_names)
+                        .unwrap_or_else(|_| "[]".to_string());
+                    load_inputs.insert("selected_images".to_string(), Value::String(serialized));
+                } else {
+                    let img_name = opts
+                        .input_image_names
+                        .get(idx)
+                        .or_else(|| opts.input_image_names.last());
+                    if let Some(name) = img_name {
+                        load_inputs.insert("image".to_string(), Value::String(name.clone()));
+                    }
+                }
+            }
+        }
+    } else if let Some(ref input_img) = opts.input_image_name {
         let load_id = info.load_image_id.as_deref().ok_or_else(|| {
-            anyhow!("Could not locate a LoadImage node in this ComfyUI workflow.")
+            anyhow!("Could not locate a LoadImage or MultiSelectSubjectImages node in this ComfyUI workflow.")
         })?;
         let load_inputs = nodes
             .get_mut(load_id)
             .and_then(|n| n.get_mut("inputs"))
             .and_then(Value::as_object_mut)
-            .ok_or_else(|| anyhow!("LoadImage node '{load_id}' is missing inputs"))?;
-        load_inputs.insert("image".to_string(), Value::String(input_img.clone()));
+            .ok_or_else(|| anyhow!("Input image node '{load_id}' is missing inputs"))?;
+        if load_inputs.contains_key("selected_images") {
+            let serialized = serde_json::to_string(&[input_img])
+                .unwrap_or_else(|_| "[]".to_string());
+            load_inputs.insert("selected_images".to_string(), Value::String(serialized));
+        } else {
+            load_inputs.insert("image".to_string(), Value::String(input_img.clone()));
+        }
     }
 
     if let (Some(edit_res), Some(res_id)) = (opts.edit_resolution, info.edit_res_id.as_deref())
@@ -1416,6 +1679,7 @@ pub fn parse_comfy_multiline_command(
     let cmd_low = cmd.trim().to_ascii_lowercase();
     let body_name = match cmd_low.as_str() {
         "/edit-image" => "edit instruction",
+        "/pose-image" => "pose prompt",
         "/draw" | "/draft" => "image description",
         _ => "image prompt",
     };
@@ -1466,6 +1730,25 @@ pub fn parse_comfy_multiline_command(
                 token: clean_tok.to_string(),
                 body_name,
             });
+        }
+    } else if cmd_low == "/pose-image" {
+        let pose_wfs = workflows_for_role(workflows, WorkflowRole::Pose);
+        if !header_args.is_empty() {
+            let parsed = parse_render_overrides(header_args, &pose_wfs);
+            if !parsed.leftover_text.trim().is_empty() {
+                let first_bad = parsed
+                    .leftover_text
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or(header_args)
+                    .to_string();
+                return Err(ComfyMultilineError::UnknownHeaderToken {
+                    cmd: cmd_low,
+                    token: first_bad,
+                    body_name,
+                });
+            }
+            overrides = parsed;
         }
     } else {
         let create_wfs = {
@@ -4103,16 +4386,16 @@ mod tests {
     #[test]
     fn comfy_ws_url_maps_lan_modal_comfy_cloud_and_subpaths() {
         assert_eq!(
-            comfy_ws_url("http://192.168.80.170:8188", "cid1").as_deref(),
-            Some("ws://192.168.80.170:8188/ws?clientId=cid1")
+            comfy_ws_url("http://192.168.1.50:8188", "cid1").as_deref(),
+            Some("ws://192.168.1.50:8188/ws?clientId=cid1")
         );
         assert_eq!(
             comfy_ws_url(
-                "https://kephren-newton--jinrai-comfy-comfyserver-server.us-east.modal.run",
+                "https://example--jinrai-comfy-server.us-east.modal.run",
                 "cid2"
             )
             .as_deref(),
-            Some("wss://kephren-newton--jinrai-comfy-comfyserver-server.us-east.modal.run/ws?clientId=cid2")
+            Some("wss://example--jinrai-comfy-server.us-east.modal.run/ws?clientId=cid2")
         );
         assert_eq!(
             comfy_ws_url("https://cloud.comfy.org/api", "cid3").as_deref(),
@@ -4162,13 +4445,13 @@ mod tests {
 
     #[test]
     fn comfy_client_uses_cold_start_timeouts_for_remote_urls() {
-        let local = ComfyClient::new("http://192.168.80.170:8188").unwrap();
+        let local = ComfyClient::new("http://192.168.1.50:8188").unwrap();
         assert!(!local.is_remote());
         assert_eq!(local.request_timeout(6, 180), Duration::from_secs(6));
         assert_eq!(local.request_timeout(15, 180), Duration::from_secs(15));
 
         let remote = ComfyClient::new(
-            "https://kephren-newton--jinrai-comfy-comfyserver-server.us-east.modal.run",
+            "https://example--jinrai-comfy-server.us-east.modal.run",
         )
         .unwrap();
         assert!(remote.is_remote());
@@ -4407,17 +4690,122 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
     #[test]
     fn embedded_sample_workflows_inspect_cleanly_and_install_non_destructively() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(SAMPLE_COMFY_WORKFLOWS.len(), 4);
+        assert_eq!(SAMPLE_COMFY_WORKFLOWS.len(), 8);
 
         let installed = install_sample_comfy_workflows(dir.path()).unwrap();
-        assert_eq!(installed, 4);
+        assert_eq!(installed, 8);
 
         let listed = list_comfy_workflows(dir.path());
-        assert_eq!(listed.len(), 4);
+        assert_eq!(listed.len(), 8);
         let stems: Vec<&str> = listed.iter().map(|w| w.stem.as_str()).collect();
         assert_eq!(
             stems,
-            vec!["moss-quality", "moss-turbo", "qwen-quality", "qwen-turbo"]
+            vec![
+                "moss-quality",
+                "moss-turbo",
+                "qwen-edit-quality",
+                "qwen-edit-turbo",
+                "qwen-pose-quality",
+                "qwen-pose-turbo",
+                "qwen-quality",
+                "qwen-turbo",
+            ]
+        );
+
+        let pose_quality = listed
+            .iter()
+            .find(|w| w.stem == "qwen-pose-quality")
+            .expect("bundled qwen-pose-quality");
+        assert_eq!(pose_quality.info.role, WorkflowRole::Pose);
+        assert_eq!(pose_quality.info.positive_id.as_deref(), Some("104"));
+        assert_eq!(pose_quality.info.positive_field, "value");
+        assert_eq!(pose_quality.info.load_image_id.as_deref(), Some("101"));
+        assert_eq!(pose_quality.info.seed_id.as_deref(), Some("102"));
+        assert_eq!(pose_quality.info.defaults.steps, Some(28));
+        assert_eq!(pose_quality.info.defaults.cfg, Some(2.5));
+        assert_eq!(pose_quality.info.resolution_id.as_deref(), Some("301:19"));
+        assert_eq!(pose_quality.info.latent_id.as_deref(), Some("301:20"));
+        assert_eq!(pose_quality.info.subject_placeholder.as_deref(), Some("{SUBJECT}"));
+        assert_eq!(pose_quality.info.save_image_ids, vec!["401".to_string()]);
+        assert_eq!(pose_quality.info.cache_cleaner_ids, vec!["301:520".to_string()]);
+
+        // MultiSelectSubjectImages patches ALL uploaded reference filenames as a JSON array string
+        let raw_pq: Value =
+            serde_json::from_str(&std::fs::read_to_string(&pose_quality.path).unwrap()).unwrap();
+        let (patched_pq, _) = patch_workflow_json(
+            &raw_pq,
+            &ComfyPatchOptions {
+                prompt: "walking along an autumn riverbank".into(),
+                input_image_names: vec!["front.png".into(), "profile.png".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            patched_pq["101"]["inputs"]["selected_images"].as_str(),
+            Some("[\"front.png\",\"profile.png\"]")
+        );
+        assert_eq!(
+            patched_pq["104"]["inputs"]["value"].as_str(),
+            Some("{SUBJECT}, walking along an autumn riverbank")
+        );
+        assert_eq!(
+            patched_pq["401"]["inputs"]["filename_prefix"].as_str(),
+            Some("qwen-pose-quality")
+        );
+
+        let pose_wf = listed
+            .iter()
+            .find(|w| w.stem == "qwen-pose-turbo")
+            .expect("bundled qwen-pose-turbo");
+        assert_eq!(pose_wf.info.role, WorkflowRole::Pose);
+        assert_eq!(pose_wf.info.positive_id.as_deref(), Some("104"));
+        assert_eq!(pose_wf.info.positive_field, "value");
+        assert_eq!(pose_wf.info.load_image_id.as_deref(), Some("101"));
+        assert_eq!(pose_wf.info.load_image_ids, vec!["101".to_string()]);
+        assert_eq!(pose_wf.info.seed_id.as_deref(), Some("102"));
+        assert_eq!(pose_wf.info.resolution_id.as_deref(), Some("301:19"));
+        assert_eq!(pose_wf.info.latent_id.as_deref(), Some("301:20"));
+        assert_eq!(pose_wf.info.subject_placeholder.as_deref(), Some("{SUBJECT}"));
+        assert_eq!(pose_wf.info.save_image_ids, vec!["401".to_string()]);
+        assert_eq!(pose_wf.info.cache_cleaner_ids, vec!["301:520".to_string()]);
+
+        // Patching Pose auto-prepends `{SUBJECT}, ` if omitted and preserves it when present
+        let raw_pose: Value =
+            serde_json::from_str(&std::fs::read_to_string(&pose_wf.path).unwrap()).unwrap();
+        let (patched_auto, _) = patch_workflow_json(
+            &raw_pose,
+            &ComfyPatchOptions {
+                prompt: "seated at a sunny Paris cafe holding espresso".into(),
+                input_image_names: vec!["portrait_ref.png".into()],
+                aspect_ratio: Some("16:9".into()),
+                megapixels: Some(1.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            patched_auto["104"]["inputs"]["value"].as_str(),
+            Some("{SUBJECT}, seated at a sunny Paris cafe holding espresso")
+        );
+        assert_eq!(
+            patched_auto["101"]["inputs"]["image"].as_str(),
+            Some("portrait_ref.png")
+        );
+        assert_eq!(patched_auto["301:19"]["inputs"]["megapixels"].as_f64(), Some(1.5));
+
+        let (patched_explicit, _) = patch_workflow_json(
+            &raw_pose,
+            &ComfyPatchOptions {
+                prompt: "Wide shot of {subject} leaning on a bridge at dusk".into(),
+                input_image_names: vec!["portrait_ref.png".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            patched_explicit["104"]["inputs"]["value"].as_str(),
+            Some("Wide shot of {SUBJECT} leaning on a bridge at dusk")
         );
 
         for wf in &listed {
@@ -4441,16 +4829,29 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
                 "{} must detect KSampler node",
                 wf.stem
             );
-            assert!(
-                wf.info.resolution_id.is_some(),
-                "{} must detect ResolutionSelector node",
-                wf.stem
-            );
-            assert!(
-                wf.info.latent_id.is_some(),
-                "{} must detect latent image node",
-                wf.stem
-            );
+            if wf.info.role == WorkflowRole::Edit {
+                assert!(
+                    wf.info.load_image_id.is_some(),
+                    "{} must detect LoadImage node",
+                    wf.stem
+                );
+                assert!(
+                    wf.info.edit_res_id.is_some(),
+                    "{} must detect edit resolution node",
+                    wf.stem
+                );
+            } else {
+                assert!(
+                    wf.info.resolution_id.is_some(),
+                    "{} must detect ResolutionSelector node",
+                    wf.stem
+                );
+                assert!(
+                    wf.info.latent_id.is_some(),
+                    "{} must detect latent image node",
+                    wf.stem
+                );
+            }
             assert!(
                 !wf.info.cache_cleaner_ids.is_empty(),
                 "{} must detect CacheCleaner node",

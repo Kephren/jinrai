@@ -2781,9 +2781,10 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             window.render_frame(cx);
             assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
 
-            // Cycle Comfy Create -> Comfy Edit -> Comfy Upscale -> back to LLM bar (4-way Alt+X)
+            // Cycle Comfy Create -> Comfy Edit -> Comfy Pose -> Comfy Upscale -> back to LLM bar (5-way Alt+X)
             for expected in [
                 ModelBarMode::ComfyEdit,
+                ModelBarMode::ComfyPose,
                 ModelBarMode::ComfyUpscale,
                 ModelBarMode::Llm,
             ] {
@@ -2871,7 +2872,7 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             assert!(window.find("slash-hit-0").visible());
             {
                 let app = app_entity.read(cx);
-                assert_eq!(app.prompt.slash_matches.len(), 41);
+                assert_eq!(app.prompt.slash_matches.len(), 42);
                 assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/unpin"));
                 assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/undo-edit"));
             }
@@ -4302,7 +4303,7 @@ fn phase_1_3b_multimodal_vision_strip_flip_paste_active_eye_and_256k_ctx(
                     supports_vision: Some(false),
                 },
                 OllamaModelInfo {
-                    name: "qwen3.5-9B-rana:Q8_0".into(),
+                    name: "qwen3.5-9b-custom:Q8_0".into(),
                     size_bytes: 0,
                     parameter_size: Some("9B".into()),
                     quantization_level: Some("Q8_0".into()),
@@ -4355,7 +4356,7 @@ fn phase_1_3b_multimodal_vision_strip_flip_paste_active_eye_and_256k_ctx(
 
         // 3. Switching to vision-capable model flips capabilities to vision-ready
         app_entity.update(cx, |app, cx| {
-            app.llm.selected_model = "qwen3.5-9B-rana:Q8_0".to_string();
+            app.llm.selected_model = "qwen3.5-9b-custom:Q8_0".to_string();
             cx.notify();
         });
         window.render_frame(cx);

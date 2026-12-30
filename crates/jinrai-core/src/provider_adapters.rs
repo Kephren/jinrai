@@ -1089,7 +1089,7 @@ mod tests {
 
         // 2. ProviderCapabilities supports_vision respects probe override over heuristic
         let ollama = LlmProviderConfig::preset_ollama("http://localhost:11434");
-        assert!(provider_capabilities(&ollama, "qwen3.5-9B-rana:Q8_0", true).supports_vision);
+        assert!(provider_capabilities(&ollama, "qwen3.5-9b-custom:Q8_0", true).supports_vision);
         assert!(!provider_capabilities(&ollama, "llama3.2:latest", false).supports_vision);
         assert!(
             !provider_capabilities_with_probes(
@@ -1194,7 +1194,7 @@ mod tests {
         // 6. SQLite turn image persistence + duplication preservation
         let db = crate::JinraiStore::open(&tmp.path().join("vision.db")).unwrap();
         let sess = db
-            .create_session("Vision Test", "http://localhost:11434", "qwen3.5-9B-rana:Q8_0")
+            .create_session("Vision Test", "http://localhost:11434", "qwen3.5-9b-custom:Q8_0")
             .unwrap();
         let saved = db
             .append_turn_with_kind_and_images(

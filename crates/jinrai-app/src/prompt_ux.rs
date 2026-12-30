@@ -1043,6 +1043,11 @@ impl JinraiApp {
                 .into_iter()
                 .map(|w| w.stem)
                 .collect();
+        let comfy_pose_workflows: Vec<String> =
+            workflows_for_role(&self.comfy.workflows, WorkflowRole::Pose)
+                .into_iter()
+                .map(|w| w.stem)
+                .collect();
         let comfy_upscale_workflows: Vec<String> =
             workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale)
                 .into_iter()
@@ -1055,6 +1060,7 @@ impl JinraiApp {
             table_sheets: &table_sheets,
             comfy_workflows: &comfy_workflows,
             comfy_edit_workflows: &comfy_edit_workflows,
+            comfy_pose_workflows: &comfy_pose_workflows,
             comfy_upscale_workflows: &comfy_upscale_workflows,
         };
         f(&ctx)
@@ -2246,13 +2252,20 @@ impl JinraiApp {
 
     fn merge_comfy_lint_issues(&self, text: &str, issues: &mut Vec<GrammarIssue>) {
         let (profile, has_neg) = self.active_comfy_lint_profile();
-        let comfy_issues = lint_comfy_prompt_draft(
+        let mut comfy_issues = lint_comfy_prompt_draft(
             text,
             self.comfy.diffusion_enabled,
             profile,
             has_neg,
             &self.prompt.grammar_ignored_rules,
         );
+        if let Some(pose_issue) = lint_comfy_pose_subject(
+            text,
+            !self.comfy.posing_source_images.is_empty(),
+            &self.prompt.grammar_ignored_rules,
+        ) {
+            comfy_issues.push(pose_issue);
+        }
         if comfy_issues.is_empty() {
             return;
         }
@@ -4133,6 +4146,12 @@ impl JinraiApp {
                     .clone()
                     .unwrap_or_default(),
             ),
+            PickerKind::ComfyPoseWorkflow => SharedString::from(
+                self.comfy
+                    .active_pose_workflow
+                    .clone()
+                    .unwrap_or_default(),
+            ),
             PickerKind::ComfyUpscaleWorkflow => SharedString::from(
                 self.comfy
                     .active_upscale_workflow
@@ -4793,6 +4812,16 @@ impl JinraiApp {
                     .map(|w| SharedString::from(w.stem.clone()))
                     .collect();
                 let cur = self.comfy.active_edit_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyPoseWorkflow => {
+                let pose_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Pose);
+                let items: Vec<SharedString> = pose_wfs
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy.active_pose_workflow.as_deref().unwrap_or("");
                 let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
                 (items, idx)
             }
@@ -5680,6 +5709,19 @@ impl JinraiApp {
 
 
     pub(crate) fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlays.active_picker_anchor_bounds = None;
+        self.overlays.active_picker_trigger_id = None;
+        self.open_picker_anchored(kind, None, None, window, cx);
+    }
+
+    pub(crate) fn open_picker_anchored(
+        &mut self,
+        kind: PickerKind,
+        trigger_id: Option<&'static str>,
+        anchor_bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Close competing transient popups so focus & arrows belong exclusively to this picker.
         self.prompt.history_popup_open = false;
         self.prompt.predictive_popup_open = false;
@@ -5693,6 +5735,8 @@ impl JinraiApp {
         }
         let (items, cur_idx) = self.picker_items_and_current(kind);
         self.overlays.active_picker = Some(kind);
+        self.overlays.active_picker_trigger_id = trigger_id;
+        self.overlays.active_picker_anchor_bounds = anchor_bounds;
         self.overlays.picker_all_items = items.clone();
         self.overlays.picker_filtered = items;
         self.overlays.picker_selected_idx = cur_idx.min(self.overlays.picker_filtered.len().saturating_sub(1));
@@ -5713,9 +5757,28 @@ impl JinraiApp {
         }
     }
 
+    pub(crate) fn toggle_picker_anchored(
+        &mut self,
+        kind: PickerKind,
+        trigger_id: &'static str,
+        anchor_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.active_picker == Some(kind)
+            && self.overlays.active_picker_trigger_id == Some(trigger_id)
+        {
+            self.close_picker(window, cx);
+        } else {
+            self.open_picker_anchored(kind, Some(trigger_id), Some(anchor_bounds), window, cx);
+        }
+    }
+
 
     pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prev = self.overlays.active_picker.take();
+        self.overlays.active_picker_anchor_bounds = None;
+        self.overlays.active_picker_trigger_id = None;
         self.overlays.picker_all_items.clear();
         self.overlays.picker_filtered.clear();
         self.overlays.picker_selected_idx = 0;
@@ -6056,6 +6119,9 @@ impl JinraiApp {
             }
             PickerKind::ComfyEditWorkflow => {
                 self.set_edit_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyPoseWorkflow => {
+                self.set_pose_comfy_workflow(chosen.as_ref(), cx);
             }
             PickerKind::ComfyUpscaleWorkflow => {
                 self.set_upscale_comfy_workflow(chosen.as_ref(), cx);

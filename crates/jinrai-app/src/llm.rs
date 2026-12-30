@@ -117,8 +117,9 @@ impl JinraiApp {
             }
         };
 
-        // Leaving chained ComfyUI Image Edit mode cleanly if user explicitly attaches for Vision
+        // Leaving chained ComfyUI Image Edit / Pose mode cleanly if user explicitly attaches for Vision
         self.comfy.editing_source_image = None;
+        self.comfy.posing_source_images.clear();
         let mut added = 0usize;
         for p in persisted {
             if self.prompt.vision_images.len() >= VISION_MAX_ATTACHMENTS_PER_TURN {
@@ -278,6 +279,45 @@ impl JinraiApp {
         };
         self.prompt.vision_images.clear();
         self.start_edit_image_from_path(path, window, cx);
+    }
+
+    /// 1-click flip: switch staged Vision image(s) straight into ComfyUI Image Pose mode.
+    pub(crate) fn flip_vision_images_to_comfy_pose(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt.vision_images.is_empty() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.prompt.vision_images);
+        self.start_pose_images_from_paths(&paths, window, cx);
+    }
+
+    /// 1-click flip: switch staged Pose reference image(s) straight into Vision LLM chat.
+    pub(crate) fn flip_comfy_pose_to_vision(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.comfy.posing_source_images.is_empty() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.comfy.posing_source_images);
+        self.attach_vision_images(&paths, Some(window), cx);
+    }
+
+    /// 1-click flip: switch the primary Pose reference image into ComfyUI Image Edit mode.
+    pub(crate) fn flip_comfy_pose_to_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = self.comfy.posing_source_images.first().cloned() else {
+            return;
+        };
+        self.comfy.posing_source_images.clear();
+        self.start_edit_image_from_path(first, window, cx);
     }
 
     /// 1-click flip: switch the active ComfyUI Image Edit source straight into Vision LLM chat.
@@ -766,6 +806,12 @@ impl JinraiApp {
                     self.comfy.params_dirty = true;
                 }
             }
+            ProvidersModalTab::ComfyPose => {
+                if let Some(stem) = self.active_comfy_pose_workflow_stem() {
+                    self.config.comfyui.apply_workflow_profile(&stem);
+                    self.comfy.params_dirty = true;
+                }
+            }
             ProvidersModalTab::ComfyUpscale => {
                 if let Some(stem) = self.active_comfy_upscale_workflow_stem() {
                     self.config.comfyui.apply_workflow_profile(&stem);
@@ -952,6 +998,7 @@ impl JinraiApp {
                 self.delete_edited_comfy_profile(window, cx);
             }
             ProvidersModalTab::ComfyEdit
+            | ProvidersModalTab::ComfyPose
             | ProvidersModalTab::ComfyUpscale
             | ProvidersModalTab::Semantic => {}
         }
@@ -2776,6 +2823,49 @@ impl JinraiApp {
                 return;
             }
         }
+        // In Image Pose mode (subject reference image(s) attached above Prompt), Ctrl+Enter
+        // dispatches plain text (or `/comfy`) directly to ComfyUI Pose with `{SUBJECT}` safety net,
+        // while other slash commands (`/draft`, `/pose-image`, `/describe`, etc.) fall through.
+        if !self.comfy.posing_source_images.is_empty() {
+            let pose_srcs = self.comfy.posing_source_images.clone();
+            let raw = self.prompt.input.read(cx).value().trim().to_string();
+            if raw.is_empty() {
+                self.status_text = SharedString::from(
+                    "Type a pose scene prompt (use {SUBJECT}, or it will be auto-prepended)",
+                );
+                cx.notify();
+                return;
+            }
+            if let Some((spec, _)) = parse_slash_command(&raw) {
+                if spec.cmd == "/comfy" {
+                    match parse_comfy_multiline_command(&raw, "/comfy", &self.comfy.workflows) {
+                        Ok(p) => {
+                            self.dispatch_pose_image_from_prompt(
+                                pose_srcs,
+                                p.body,
+                                p.overrides,
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+            } else {
+                self.dispatch_pose_image_from_prompt(
+                    pose_srcs,
+                    raw,
+                    RenderOverrides::default(),
+                    window,
+                    cx,
+                );
+                return;
+            }
+        }
         if self.llm.busy {
             return;
         }
@@ -2987,12 +3077,14 @@ impl JinraiApp {
                 if in_place_turn_id.is_none() && self.results.autoscroll {
                     self.results.scroll.scroll_to_bottom();
                 }
-                self.render_prompt_cards_in_comfy(
+                self.render_prompt_cards_mode_aware(
                     vec![ParsedPromptCard {
                         prompt: active_prompt,
                         overrides: draw_render_overrides,
                     }],
                     RenderOverrides::default(),
+                    None,
+                    None,
                     in_place_turn_id,
                     cx,
                 );
@@ -3303,8 +3395,19 @@ impl JinraiApp {
         if let Some((tgt, line)) = pre_focus_structured {
             self.focus_structured_post_save(tgt.as_deref(), line, cx);
         }
+        let pose_ctx_active = self.is_pose_prompt_context_active(&prompt);
+        let mut injected_pose_guidance = false;
         if let Some(extra_sys) = extra_system_prompt {
+            if extra_sys.contains("POSE MODE ACTIVE") {
+                injected_pose_guidance = true;
+            }
             messages.push(ChatMessage::text("system", extra_sys));
+        }
+        if pose_ctx_active && !injected_pose_guidance {
+            messages.push(ChatMessage::text(
+                "system",
+                Self::POSE_PROMPT_SYSTEM_GUIDANCE.trim_start(),
+            ));
         }
         // Phase 27 + FSM intent scoping: inject the canonical Living Active Image Prompt (and
         // effective Negative Prompt) ONLY when this turn is image/render-related so it empowers
@@ -3806,9 +3909,11 @@ impl JinraiApp {
                                         let llm_reply = app.turns.get(u_idx + 1)?;
                                         (llm_reply.role == "assistant").then(|| llm_reply.id.clone())
                                     });
-                                    app.render_prompt_cards_in_comfy(
+                                    app.render_prompt_cards_mode_aware(
                                         render_cards,
                                         draw_render_overrides.clone(),
+                                        None,
+                                        None,
                                         comfy_splice_anchor,
                                         cx,
                                     );

@@ -4250,6 +4250,14 @@ fn persistent_interactive_spelling_and_grammar_hover_popover(cx: &mut TestAppCon
             "Hovering misspelled word must show persistent interactive hover card"
         );
         assert!(window.find("hover-spell-fix-0").visible());
+        if let Some(fix1) = window.try_find("hover-spell-fix-1") {
+            let b0 = window.find("hover-spell-fix-0").bounds();
+            let b1 = fix1.bounds();
+            assert!(
+                b0.bottom() <= b1.top() + px(1.0),
+                "Hover suggestions must each have their own vertical row (fix0={b0:?}, fix1={b1:?})"
+            );
+        }
         assert!(window.find("hover-spell-global-dict").visible());
         assert!(window.find("hover-spell-ignore-session").visible());
 

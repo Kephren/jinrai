@@ -46,7 +46,7 @@ pub use comfy::{
     WorkflowDefaults, WorkflowInfo, WorkflowRole, build_draw_system_prompt,
     build_draw_system_prompt_with_context, build_prompt_draft_system_prompt,
     compute_dims_from_mp_and_ar, default_comfy_workflows_dir, detect_natural_render_intent,
-    expand_tilde_path, extract_direct_render_fallback_prompt, extract_latest_prompt_card,
+    ensure_pose_subject_placeholder, expand_tilde_path, extract_direct_render_fallback_prompt, extract_latest_prompt_card,
     extract_prompt_cards, extract_structured_prompt_cards, format_comfy_error_payload,
     format_edit_res_label, format_rendered_images_markdown, inspect_comfy_workflow,
     install_sample_comfy_workflows, is_pure_rerender_active_prompt, list_comfy_workflows,
@@ -59,9 +59,10 @@ pub use comfy::{
 pub use comfy_lint::{
     ComfyPromptProfile, RULE_COMFY_BUZZWORD_SPAM, RULE_COMFY_CONTRADICTION,
     RULE_COMFY_FILLER_WASTE, RULE_COMFY_MOSS_LENGTH, RULE_COMFY_MOSS_WEAK_ADJECTIVE,
-    RULE_COMFY_NEGATIVE_LEAKAGE, RULE_COMFY_QWEN_UNQUOTED_TEXT, RULE_COMFY_STRUCTURE_BLEED,
-    RULE_COMFY_TOKEN_TYPO, RULE_COMFY_WEIGHT_SYNTAX, extract_comfy_lint_segments,
-    is_comfy_lint_rule, lint_comfy_prompt_card, lint_comfy_prompt_draft,
+    RULE_COMFY_NEGATIVE_LEAKAGE, RULE_COMFY_POSE_MISSING_SUBJECT, RULE_COMFY_QWEN_UNQUOTED_TEXT,
+    RULE_COMFY_STRUCTURE_BLEED, RULE_COMFY_TOKEN_TYPO, RULE_COMFY_WEIGHT_SYNTAX,
+    extract_comfy_lint_segments, is_comfy_lint_rule, lint_comfy_pose_subject,
+    lint_comfy_prompt_card, lint_comfy_prompt_draft,
 };
 pub use command_schema::{
     ActiveSignatureHelp, COMMAND_SCHEMAS, CommandExample, CommandRuntimeContext, CommandSchema,

@@ -899,14 +899,36 @@ impl JinraiApp {
             return;
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://render-card/") {
-            let cards = self
-                .turns
-                .iter()
-                .find(|t| t.id == turn_id)
-                .map(|t| extract_structured_prompt_cards(&t.content, &self.comfy.workflows))
-                .unwrap_or_default();
-            if !cards.is_empty() {
-                self.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
+            if let Some(turn) = self.turns.iter().find(|t| t.id == turn_id).cloned() {
+                let (explicit_role, turn_wf) =
+                    Self::parse_comfy_turn_role_and_workflow(&turn.model);
+                let fallback_img = jinrai_core::extract_local_file_paths(&turn.content)
+                    .into_iter()
+                    .find(|p| p.is_file());
+                let cards = extract_structured_prompt_cards(&turn.content, &self.comfy.workflows);
+                let mut explicit_ov = RenderOverrides::default();
+                if let Some(wf) = turn_wf {
+                    explicit_ov.workflow = Some(wf);
+                }
+                if explicit_role == Some(WorkflowRole::Upscale) {
+                    self.dispatch_mode_aware_comfy_rerender(
+                        String::new(),
+                        explicit_ov,
+                        Some(WorkflowRole::Upscale),
+                        fallback_img,
+                        None,
+                        cx,
+                    );
+                } else if !cards.is_empty() {
+                    self.render_prompt_cards_mode_aware(
+                        cards,
+                        explicit_ov,
+                        explicit_role,
+                        fallback_img,
+                        None,
+                        cx,
+                    );
+                }
             }
             return;
         }
@@ -2714,7 +2736,7 @@ impl JinraiApp {
                 if !self.layout.zen_mode {
                     let scope = if matches!(
                         self.layout.model_bar_mode,
-                        ModelBarMode::Comfy | ModelBarMode::ComfyEdit
+                        ModelBarMode::Comfy | ModelBarMode::ComfyEdit | ModelBarMode::ComfyPose
                     ) {
                         NegativePromptScope::Workflow
                     } else {
@@ -3037,8 +3059,13 @@ impl JinraiApp {
             return;
         } else if self.comfy.editing_source_image.is_some() {
             self.comfy.editing_source_image = None;
-        self.prompt.vision_images.clear();
+            self.prompt.vision_images.clear();
             self.status_text = SharedString::from("Cleared Image Edit source");
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if !self.comfy.posing_source_images.is_empty() {
+            self.comfy.posing_source_images.clear();
+            self.status_text = SharedString::from("Cleared Image Pose subject(s)");
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.prompt.editing_turn.is_some() {
@@ -3557,6 +3584,7 @@ impl JinraiApp {
             .map(PathBuf::from)
             .filter(|p| p.is_file());
         self.comfy.editing_source_image = None;
+        self.comfy.posing_source_images.clear();
         self.prompt.vision_images.clear();
         self.comfy.negative_popover_open = None;
         self.apply_active_comfy_workflow_profile();

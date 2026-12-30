@@ -453,6 +453,18 @@ impl JinraiApp {
     }
 
 
+    /// Computes a font-size-aware pixel width for a `PickerKind` trigger so the full active label
+    /// (e.g. `"qwen-pose-quality"`, `"16:9 ✦"`, `"1.0 MP ✦"`) has breathing room and never
+    /// clips to `...` even with wider monospace UI fonts or larger font sizes.
+    pub(crate) fn picker_trigger_width(&self, kind: PickerKind, min_px: f32, max_px: f32) -> f32 {
+        let font_px = self.config.ui.font_size.clamp(10.0, 28.0);
+        let scale = (font_px / 14.0).max(1.0);
+        let label = self.picker_display_label(kind);
+        let chars = label.chars().count().max(4) as f32;
+        let content_w = (chars * font_px * 0.68) + (48.0 * scale);
+        content_w.clamp(min_px * scale, max_px * scale)
+    }
+
     /// Renders a compact searchable dropdown trigger button whose live window bounds are recorded
     /// during prepaint so the unified floating picker anchors cleanly above or below it.
     pub(crate) fn render_picker_trigger(
@@ -466,7 +478,11 @@ impl JinraiApp {
         let theme = cx.theme();
         let label = self.picker_display_label(kind);
         let is_empty = label.trim().is_empty();
-        let is_open = self.overlays.active_picker == Some(kind);
+        let is_open = self.overlays.active_picker == Some(kind)
+            && self
+                .overlays
+                .active_picker_trigger_id
+                .is_none_or(|tid| tid == trigger_id);
         let is_kbd = self.is_kbd_focused(KbdFocusTarget::BarPicker(kind))
             || (kind == PickerKind::ExportDoc
                 && self.is_kbd_focused(KbdFocusTarget::DocExportBtn))
@@ -497,6 +513,10 @@ impl JinraiApp {
             .get(&kind)
             .cloned()
             .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
+        let local_bounds = Rc::new(Cell::new(Bounds::default()));
+        let local_bounds_prepaint = local_bounds.clone();
+        let is_secondary_strip_trigger =
+            trigger_id.starts_with("edit-image-") || trigger_id.starts_with("pose-image-");
 
         let is_online_trigger = !is_empty
             && match kind {
@@ -549,10 +569,13 @@ impl JinraiApp {
                 build_tooltip(tip.as_ref(), window, cx)
             })
             .on_prepaint(move |bounds, _window, _cx| {
-                bounds_cell.set(bounds);
+                local_bounds_prepaint.set(bounds);
+                if !is_secondary_strip_trigger {
+                    bounds_cell.set(bounds);
+                }
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_picker(kind, window, cx);
+                this.toggle_picker_anchored(kind, trigger_id, local_bounds.get(), window, cx);
             }))
             .when(is_online_trigger, |el| {
                 el.child(
@@ -691,12 +714,13 @@ impl JinraiApp {
             ModelBarMode::Llm => (IconName::PlugZap, "LLM", "llm-bar-mode-badge"),
             ModelBarMode::Comfy => (IconName::Paintbrush, "Create", "comfy-bar-mode-badge"),
             ModelBarMode::ComfyEdit => (IconName::Pencil, "Edit", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyPose => (IconName::Focus, "Pose", "comfy-bar-mode-badge"),
             ModelBarMode::ComfyUpscale => (IconName::Scaling, "Upscale", "comfy-bar-mode-badge"),
         };
         let unified_mode_btn = {
             let next_mode = bar_mode.next();
             let tip = sc_hint(&format!(
-                "Bar mode: {} — click or Alt+X → {}\nLLM → Create → Edit → Upscale",
+                "Bar mode: {} — click or Alt+X → {}\nLLM → Create → Edit → Pose → Upscale",
                 bar_mode.short_label(),
                 next_mode.short_label()
             ));
@@ -757,6 +781,7 @@ impl JinraiApp {
             ));
             let (wf_picker_kind, wf_placeholder) = match bar_mode {
                 ModelBarMode::ComfyEdit => (PickerKind::ComfyEditWorkflow, "Edit Workflow…"),
+                ModelBarMode::ComfyPose => (PickerKind::ComfyPoseWorkflow, "Pose Workflow…"),
                 ModelBarMode::ComfyUpscale => {
                     (PickerKind::ComfyUpscaleWorkflow, "Upscale Workflow…")
                 }
@@ -772,7 +797,7 @@ impl JinraiApp {
                     )
                 })
                 .unwrap_or_else(|| format!("Select ComfyUI {mode_badge_label} workflow JSON template"));
-            let is_create_bar = bar_mode == ModelBarMode::Comfy;
+            let is_create_bar = matches!(bar_mode, ModelBarMode::Comfy | ModelBarMode::ComfyPose);
             let is_edit_bar = bar_mode == ModelBarMode::ComfyEdit;
             let is_upscale_bar = bar_mode == ModelBarMode::ComfyUpscale;
             return div()
@@ -831,12 +856,12 @@ impl JinraiApp {
                                     this.reload_comfy_workflows(cx);
                                 })),
                         )
-                        .child(
+                        .child({
+                            let wf_w = self.picker_trigger_width(wf_picker_kind, 180.0, 320.0);
                             div()
                                 .id("comfy-bar-wf-wrap")
-                                .flex_1()
-                                .min_w(px(160.))
-                                .max_w(px(260.))
+                                .w(px(wf_w))
+                                .flex_shrink_0()
                                 .tooltip(move |window, cx| {
                                     build_tooltip(&wf_tip, window, cx)
                                 })
@@ -846,8 +871,8 @@ impl JinraiApp {
                                     wf_placeholder,
                                     false,
                                     cx,
-                                )),
-                        )
+                                ))
+                        })
                         .when(is_create_bar, |bar| {
                             bar.child(
                                 div()
@@ -865,8 +890,13 @@ impl JinraiApp {
                                                 this.reset_comfy_aspect(cx);
                                             })),
                                     )
-                                    .child(
-                                        div().w(px(78.)).flex_shrink_0().child(
+                                    .child({
+                                        let ar_w = self.picker_trigger_width(
+                                            PickerKind::ComfyAspect,
+                                            88.0,
+                                            160.0,
+                                        );
+                                        div().w(px(ar_w)).flex_shrink_0().child(
                                             self.render_picker_trigger(
                                                 PickerKind::ComfyAspect,
                                                 "comfy-ar-select",
@@ -874,8 +904,8 @@ impl JinraiApp {
                                                 false,
                                                 cx,
                                             ),
-                                        ),
-                                    ),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -934,15 +964,22 @@ impl JinraiApp {
                                             })),
                                     )
                                     .child(
-                                        div().w(px(96.)).flex_shrink_0().child(
-                                            self.render_picker_trigger(
+                                        {
+                                            let res_w = self.picker_trigger_width(
                                                 PickerKind::ComfyEditRes,
-                                                "comfy-edit-res-select",
-                                                AUTO_SYMBOL,
-                                                false,
-                                                cx,
-                                            ),
-                                        ),
+                                                104.0,
+                                                168.0,
+                                            );
+                                            div().w(px(res_w)).flex_shrink_0().child(
+                                                self.render_picker_trigger(
+                                                    PickerKind::ComfyEditRes,
+                                                    "comfy-edit-res-select",
+                                                    AUTO_SYMBOL,
+                                                    false,
+                                                    cx,
+                                                ),
+                                            )
+                                        },
                                     ),
                             )
                         })
@@ -964,15 +1001,22 @@ impl JinraiApp {
                                             })),
                                     )
                                     .child(
-                                        div().w(px(84.)).flex_shrink_0().child(
-                                            self.render_picker_trigger(
+                                        {
+                                            let sc_w = self.picker_trigger_width(
                                                 PickerKind::ComfyUpscaleScale,
-                                                "comfy-upscale-scale-select",
-                                                AUTO_SYMBOL,
-                                                false,
-                                                cx,
-                                            ),
-                                        ),
+                                                88.0,
+                                                140.0,
+                                            );
+                                            div().w(px(sc_w)).flex_shrink_0().child(
+                                                self.render_picker_trigger(
+                                                    PickerKind::ComfyUpscaleScale,
+                                                    "comfy-upscale-scale-select",
+                                                    AUTO_SYMBOL,
+                                                    false,
+                                                    cx,
+                                                ),
+                                            )
+                                        },
                                     ),
                             )
                         })

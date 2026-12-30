@@ -222,10 +222,16 @@ impl JinraiApp {
         let theme = cx.theme();
         let current_label = self.picker_display_label(kind);
         let bounds = self
-            .overlays.picker_trigger_bounds
-            .get(&kind)
-            .map(|c| c.get())
-            .unwrap_or_default();
+            .overlays
+            .active_picker_anchor_bounds
+            .filter(|b| f32::from(b.size.width) > 1.0 && f32::from(b.size.height) > 1.0)
+            .unwrap_or_else(|| {
+                self.overlays
+                    .picker_trigger_bounds
+                    .get(&kind)
+                    .map(|c| c.get())
+                    .unwrap_or_default()
+            });
 
         let total = self.overlays.picker_filtered.len();
         let count_hint = if total == self.overlays.picker_all_items.len() {
@@ -1998,6 +2004,7 @@ impl JinraiApp {
         let is_llm_tab = self.llm.providers_modal_tab == ProvidersModalTab::Llm;
         let is_comfy_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUi;
         let is_comfy_edit_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyEdit;
+        let is_comfy_pose_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyPose;
         let is_comfy_upscale_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUpscale;
         let is_semantic_tab = self.llm.providers_modal_tab == ProvidersModalTab::Semantic;
 
@@ -2159,6 +2166,7 @@ impl JinraiApp {
                                         if matches!(
                                             this.llm.providers_modal_tab,
                                             ProvidersModalTab::ComfyEdit
+                                                | ProvidersModalTab::ComfyPose
                                                 | ProvidersModalTab::ComfyUpscale
                                         ) {
                                             this.persist_active_comfy_workflow_profile();
@@ -2182,6 +2190,7 @@ impl JinraiApp {
                                         if matches!(
                                             this.llm.providers_modal_tab,
                                             ProvidersModalTab::ComfyUi
+                                                | ProvidersModalTab::ComfyPose
                                                 | ProvidersModalTab::ComfyUpscale
                                         ) {
                                             this.persist_active_comfy_workflow_profile();
@@ -2192,6 +2201,29 @@ impl JinraiApp {
                                         this.apply_active_comfy_workflow_profile();
                                     }));
                                 if is_comfy_edit_tab { b.primary() } else { b.outline() }
+                            })
+                            .child({
+                                let b = Button::new("providers-tab-comfy-pose")
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(IconName::Focus))
+                                    .label("Image Pose")
+                                    .tooltip("ComfyUI Image Pose workflows\ne.g. Qwen-Pose ({SUBJECT}), aspect, MP & defaults")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_current_provider_edit(cx);
+                                        if matches!(
+                                            this.llm.providers_modal_tab,
+                                            ProvidersModalTab::ComfyUi
+                                                | ProvidersModalTab::ComfyEdit
+                                                | ProvidersModalTab::ComfyUpscale
+                                        ) {
+                                            this.persist_active_comfy_workflow_profile();
+                                        }
+                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyPose;
+                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                        this.reload_comfy_workflows(cx);
+                                        this.apply_active_comfy_workflow_profile();
+                                    }));
+                                if is_comfy_pose_tab { b.primary() } else { b.outline() }
                             })
                             .child({
                                 let b = Button::new("providers-tab-comfy-upscale")
@@ -2205,6 +2237,7 @@ impl JinraiApp {
                                             this.llm.providers_modal_tab,
                                             ProvidersModalTab::ComfyUi
                                                 | ProvidersModalTab::ComfyEdit
+                                                | ProvidersModalTab::ComfyPose
                                         ) {
                                             this.persist_active_comfy_workflow_profile();
                                         }
@@ -3899,6 +3932,319 @@ impl JinraiApp {
                                                         IconName::Check
                                                     } else {
                                                         IconName::Pencil
+                                                    })
+                                                    .small()
+                                                    .text_color(if is_active {
+                                                        theme.primary
+                                                    } else {
+                                                        theme.muted_foreground
+                                                    }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(theme.foreground)
+                                                        .child(wf.stem),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child(summary),
+                                        )
+                                })),
+                        )
+                    })
+                    .when(is_comfy_pose_tab, |el| {
+                        let pose_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Pose);
+                        let active_pose = self.active_comfy_pose_workflow_summary();
+                        let active_pose_stem = active_pose.as_ref().map(|w| w.stem.clone());
+                        let summary_txt = active_pose
+                            .as_ref()
+                            .map(|w| w.info.summary_line())
+                            .unwrap_or_else(|| "No Image Pose workflow detected yet".to_string());
+                        let pose_wf_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyPoseWorkflow,
+                            "comfy-pose-modal-wf-select",
+                            "Select Pose Workflow…",
+                            true,
+                            cx,
+                        );
+                        let ar_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyAspect,
+                            "comfy-pose-modal-ar-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let sampler_trigger = self.render_picker_trigger(
+                            PickerKind::ComfySampler,
+                            "comfy-pose-modal-sampler-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let scheduler_trigger = self.render_picker_trigger(
+                            PickerKind::ComfyScheduler,
+                            "comfy-pose-modal-scheduler-select",
+                            AUTO_SYMBOL,
+                            true,
+                            cx,
+                        );
+                        let (eff_neg, neg_src) = self.effective_negative_prompt_display();
+                        let neg_supported =
+                            active_pose.is_none() || self.active_workflow_supports_negative();
+                        let neg_preview = eff_neg
+                            .as_deref()
+                            .map(|s| {
+                                format!(
+                                    "{neg_src}:\n{}",
+                                    wrap_tooltip_text(s, TOOLTIP_MAX_COLS, 2)
+                                )
+                            })
+                            .unwrap_or_else(|| format!("Negative: {neg_src}"));
+
+                        el.child(
+                            div()
+                                .id("providers-comfy-pose-panel")
+                                .test_support()
+                                .flex()
+                                .flex_col()
+                                .gap_2p5()
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(theme.secondary.opacity(0.65))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_base()
+                                                .text_color(theme.foreground.opacity(0.9))
+                                                .child("Pose subject image(s) using `{SUBJECT}` in your prompt (auto-prepended if omitted). Subject stays pinned across renders; cycle Alt+X → Pose to adjust live."),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new("comfy-pose-wf-import-btn")
+                                                        .outline()
+                                                        .large().h(px(28.)).px_2()
+                                                        .icon(Icon::new(IconName::FilePlus))
+                                                        .label("Import…")
+                                                        .tooltip("Import ComfyUI Image Pose workflow .json files")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.import_comfy_workflow_json(window, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("comfy-pose-wf-reload-btn")
+                                                        .outline()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::RefreshCw))
+                                                        .tooltip("Reload workflows from comfy-workflows folder")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.reload_comfy_workflows(cx);
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Active Workflow"),
+                                        )
+                                        .child(div().flex_1().min_w_0().child(pose_wf_trigger)),
+                                )
+                                .child(
+                                    div()
+                                        .pl(px(128.))
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child(summary_txt),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Canvas & Batch"),
+                                        )
+                                        .child(div().w(px(124.)).child(ar_trigger))
+                                        .child(
+                                            div().w(px(96.)).child(
+                                                Select::new(&self.comfy.mp_select)
+                                                    .id("comfy-pose-modal-mp-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Pose Megapixels")
+                                                    .menu_width(self.select_menu_width(116.)),
+                                            ),
+                                        )
+                                        .child(
+                                            div().w(px(86.)).child(
+                                                Select::new(&self.comfy.batch_select)
+                                                    .id("comfy-pose-modal-batch-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Pose Batch Count")
+                                                    .menu_width(self.select_menu_width(92.)),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Sampling"),
+                                        )
+                                        .child(
+                                            div().w(px(96.)).child(
+                                                Select::new(&self.comfy.steps_select)
+                                                    .id("comfy-pose-modal-steps-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Pose Steps")
+                                                    .menu_width(self.select_menu_width(116.)),
+                                            ),
+                                        )
+                                        .child(
+                                            div().w(px(92.)).child(
+                                                Select::new(&self.comfy.cfg_select)
+                                                    .id("comfy-pose-modal-cfg-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Pose CFG")
+                                                    .menu_width(self.select_menu_width(110.)),
+                                            ),
+                                        )
+                                        .child(div().w(px(132.)).child(sampler_trigger))
+                                        .child(div().w(px(124.)).child(scheduler_trigger)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_base()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Negative Prompt"),
+                                        )
+                                        .child(
+                                            Button::new("comfy-pose-modal-neg-btn")
+                                                .outline()
+                                                .large().h(px(28.)).px_2()
+                                                .disabled(!neg_supported)
+                                                .icon(Icon::new(IconName::CircleMinus))
+                                                .label(if neg_supported {
+                                                    "Edit Workflow Negative…"
+                                                } else {
+                                                    "Workflow has no negative input"
+                                                })
+                                                .tooltip(neg_preview)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_negative_prompt_popover(
+                                                        NegativePromptScope::Workflow,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .pt_1()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!(
+                                            "Detected Image Pose Workflows ({})",
+                                            pose_wfs.len()
+                                        )),
+                                )
+                                .children(pose_wfs.into_iter().map(|wf| {
+                                    let is_active =
+                                        active_pose_stem.as_deref() == Some(wf.stem.as_str());
+                                    let stem = wf.stem.clone();
+                                    let summary = wf.info.summary_line();
+                                    div()
+                                        .id(SharedString::from(format!("pose-wf-row-{}", wf.stem)))
+                                        .cursor_pointer()
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            theme.primary
+                                        } else {
+                                            theme.border
+                                        })
+                                        .bg(if is_active {
+                                            theme.primary.opacity(0.1)
+                                        } else {
+                                            theme.secondary.opacity(0.35)
+                                        })
+                                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_pose_comfy_workflow(&stem, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    Icon::new(if is_active {
+                                                        IconName::Check
+                                                    } else {
+                                                        IconName::Focus
                                                     })
                                                     .small()
                                                     .text_color(if is_active {
@@ -8047,6 +8393,7 @@ impl JinraiApp {
             ),
             ProvidersModalTab::ComfyUi
             | ProvidersModalTab::ComfyEdit
+            | ProvidersModalTab::ComfyPose
             | ProvidersModalTab::ComfyUpscale
             | ProvidersModalTab::Semantic => (
                 format!("Delete ComfyUI Server \"{name}\"?"),
@@ -8994,7 +9341,7 @@ impl JinraiApp {
         let natural_size = lb.natural_size;
         let raw_pan = lb.pan;
 
-        let stage_content = if stage_w > 20.0 && stage_h > 20.0 {
+        let stage_content = if zoom > 1.001 && stage_w > 20.0 && stage_h > 20.0 {
             let fit = Self::lightbox_fit_size(stage_w, stage_h, natural_size);
             let disp_w = fit.0 * zoom;
             let disp_h = fit.1 * zoom;
@@ -9197,6 +9544,25 @@ impl JinraiApp {
                                             }))
                                     })
                                     .child({
+                                        let path_for_pose = path_for_ext.clone();
+                                        let pose_tip = self
+                                            .active_comfy_pose_workflow_stem()
+                                            .map(|w| format!("Pose Subject with ComfyUI ({w})"))
+                                            .unwrap_or_else(|| "Pose Subject with ComfyUI ({SUBJECT})".to_string());
+                                        Button::new("lightbox-pose-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Focus))
+                                            .tooltip(pose_tip)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.start_pose_images_from_paths(
+                                                    std::slice::from_ref(&path_for_pose),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                    })
+                                    .child({
                                         let path_for_up = path_for_ext.clone();
                                         let up_tip = self
                                             .active_comfy_upscale_workflow_stem()
@@ -9286,10 +9652,12 @@ impl JinraiApp {
                             .on_prepaint(move |b, window, _cx| {
                                 let prev = stage_bounds_cell.get();
                                 stage_bounds_cell.set(b);
-                                let dw: f32 = (b.size.width - prev.size.width).abs().into();
-                                let dh: f32 = (b.size.height - prev.size.height).abs().into();
-                                if dw > 1.0 || dh > 1.0 {
-                                    window.refresh();
+                                if zoom > 1.001 {
+                                    let dw: f32 = (b.size.width - prev.size.width).abs().into();
+                                    let dh: f32 = (b.size.height - prev.size.height).abs().into();
+                                    if dw > 1.0 || dh > 1.0 {
+                                        window.refresh();
+                                    }
                                 }
                             })
                             .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
@@ -9482,12 +9850,20 @@ impl JinraiApp {
                 .bg(border.opacity(0.75))
         };
 
+        let body_h: f32 = self.layout.workspace_body_bounds.get().size.height.into();
+        let menu_max_h = if body_h > 200.0 {
+            (body_h - 24.0).max(260.0)
+        } else {
+            640.0
+        };
         let mut card = div()
             .id("jinrai-image-context-menu")
             .test_support()
             .occlude()
             .min_w(self.select_menu_width(236.))
             .max_w(self.select_menu_width(460.))
+            .max_h(px(menu_max_h))
+            .overflow_y_scroll()
             .p_1()
             .flex()
             .flex_col()
@@ -9605,7 +9981,7 @@ impl JinraiApp {
                             .and_then(|n| n.to_str())
                             .unwrap_or("image");
                         this.status_text = SharedString::from(format!(
-                            "Set Active Image: {fname} — targeted by /edit-image & /upscale-image"
+                            "Set Active Image: {fname} — targeted by /edit-image, /pose-image & /upscale-image"
                         ));
                         this.focus_after_overlay(window, cx);
                         cx.stop_propagation();
@@ -9673,7 +10049,10 @@ impl JinraiApp {
                     ),
                 );
         }
-        if has_prompt && !in_trash {
+        let item_wf_opt = (!item.meta.workflow.trim().is_empty()).then_some(item.meta.workflow.as_str());
+        let can_rerender_item = has_prompt
+            || self.resolve_comfy_rerender_role(None, item_wf_opt, "") == WorkflowRole::Upscale;
+        if can_rerender_item && !in_trash {
             card = card.child(
                 make_row(
                     "img-ctx-rerender",
@@ -9803,6 +10182,32 @@ impl JinraiApp {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         this.start_edit_image_from_path(path_edit_img.clone(), window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+            let path_pose_img = menu.path.clone();
+            let active_pose_wf = self.active_comfy_pose_workflow_stem();
+            let pose_lbl = match active_pose_wf {
+                Some(ref w) => format!("Pose Subject ({w})"),
+                None => "Pose Subject…".to_string(),
+            };
+            card = card.child(
+                make_row(
+                    "img-ctx-pose-image",
+                    Icon::new(IconName::Focus).small().text_color(theme.primary),
+                    pose_lbl,
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.start_pose_images_from_paths(
+                            std::slice::from_ref(&path_pose_img),
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 ),
@@ -10822,7 +11227,14 @@ impl JinraiApp {
                                         workflow: wf_rerender.clone(),
                                         ..Default::default()
                                     };
-                                    this.render_in_comfy(p_rerender.clone(), ov, None, cx);
+                                    this.dispatch_mode_aware_comfy_rerender(
+                                        p_rerender.clone(),
+                                        ov,
+                                        None,
+                                        None,
+                                        None,
+                                        cx,
+                                    );
                                     this.focus_after_overlay(window, cx);
                                     cx.stop_propagation();
                                 }),

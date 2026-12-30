@@ -209,7 +209,7 @@
   "117": {
     "inputs": {
       "lora_name": "qwen-image-2.1-lightning-4step.safetensors",
-      "strength_model": 1,
+      "strength_model": 0.85,
       "model": [
         "72",
         0

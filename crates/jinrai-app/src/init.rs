@@ -126,6 +126,7 @@ impl JinraiApp {
             PickerKind::ZenReferenceDoc,
             PickerKind::ComfyWorkflow,
             PickerKind::ComfyEditWorkflow,
+            PickerKind::ComfyPoseWorkflow,
             PickerKind::ComfyUpscaleWorkflow,
             PickerKind::ComfyEditRes,
             PickerKind::ComfyUpscaleScale,
@@ -1291,6 +1292,7 @@ impl JinraiApp {
         let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
 
         let comfy_default_edit_wf = config.comfyui.default_edit_workflow.clone();
+        let comfy_default_pose_wf = config.comfyui.default_pose_workflow.clone();
         let comfy_default_upscale_wf = config.comfyui.default_upscale_workflow.clone();
         let local_models_dir = default_local_models_dir()
             .unwrap_or_else(|_| std::env::temp_dir().join("jinrai-models"));
@@ -1615,6 +1617,12 @@ impl JinraiApp {
                     comfy_default_edit_wf.as_deref(),
                 )
                 .map(|w| w.stem),
+                active_pose_workflow: resolve_comfy_workflow_for_role(
+                    &comfy_workflows,
+                    WorkflowRole::Pose,
+                    comfy_default_pose_wf.as_deref(),
+                )
+                .map(|w| w.stem),
                 active_upscale_workflow: resolve_comfy_workflow_for_role(
                     &comfy_workflows,
                     WorkflowRole::Upscale,
@@ -1622,6 +1630,7 @@ impl JinraiApp {
                 )
                 .map(|w| w.stem),
                 editing_source_image: None,
+                posing_source_images: Vec::new(),
                 server_info: ComfyServerInfo::default(),
                 conn_status: SharedString::default(),
                 progress: None,
@@ -1836,6 +1845,8 @@ impl JinraiApp {
                 picker_selected_idx: 0,
                 picker_scroll: ScrollHandle::new(),
                 picker_trigger_bounds,
+                active_picker_anchor_bounds: None,
+                active_picker_trigger_id: None,
                 picker_custom_sizes: HashMap::new(),
                 popover_resize_drag: None,
                 swallow_pointer_until_up: false,

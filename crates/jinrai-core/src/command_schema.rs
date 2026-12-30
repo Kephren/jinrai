@@ -1,6 +1,6 @@
 //! Phase 1.2: App-Wide Meta-Aware Typed Command & Parameter Schema.
 //!
-//! Single source of truth for all 35 slash commands powering:
+//! Single source of truth for all 42 slash commands powering:
 //! 1. **IDE-Style Prompt Signature Help & Typed Autocomplete** (active-parameter highlight,
 //!    live valid-value completion from Workspace/Table/ComfyUI state, hiding already-set params).
 //! 2. **Rust-Validated LLM Action Blocks** (```` ```jinrai-action ````) for safe app commands.
@@ -27,6 +27,8 @@ pub enum ParamKind {
     ComfyWorkflow,
     /// Installed ComfyUI Image Edit workflow stem (resolved live).
     ComfyEditWorkflow,
+    /// Installed ComfyUI Image Pose workflow stem (resolved live).
+    ComfyPoseWorkflow,
     /// Installed ComfyUI Image Upscale workflow stem (resolved live).
     ComfyUpscaleWorkflow,
     /// ComfyUI aspect ratio (`16:9`, `1:1`, etc.).
@@ -70,7 +72,10 @@ impl CommandSchema {
     /// True for Comfy prompt commands whose Line 1 holds optional typed settings only and
     /// whose prompt/instruction body strictly begins on Line 2+ (`\n`).
     pub fn body_on_newline(&self) -> bool {
-        matches!(self.cmd, "/comfy" | "/edit-image" | "/draw" | "/draft")
+        matches!(
+            self.cmd,
+            "/comfy" | "/edit-image" | "/pose-image" | "/draw" | "/draft"
+        )
     }
 
     /// Formats a canonical usage signature (e.g. `"/export <format> [preset] [out]"` or
@@ -138,6 +143,18 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
             ParamSpec { name: "mp", kind: ParamKind::ComfyEditRes, required: false, unordered_token: true, hint: "Optional resolution (native, 1mp, 2mp, 3mp, 4mp)" },
             ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
             ParamSpec { name: "instruction", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the visual edit on Line 2+ for the Active Image" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/pose-image",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyPoseWorkflow, required: false, unordered_token: true, hint: "Optional Pose workflow (e.g. qwen-pose-turbo)" },
+            ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio (3:2, 16:9, 1:1, 3:4…)" },
+            ParamSpec { name: "mp", kind: ParamKind::ComfyMp, required: false, unordered_token: true, hint: "Optional resolution (1mp, 1.5mp, 2mp, 3mp)" },
+            ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
+            ParamSpec { name: "prompt", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Pose scene prompt on Line 2+ using {SUBJECT} (auto-prepended if omitted)" },
         ],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -441,6 +458,7 @@ pub struct CommandRuntimeContext<'a> {
     pub table_sheets: &'a [String],
     pub comfy_workflows: &'a [String],
     pub comfy_edit_workflows: &'a [String],
+    pub comfy_pose_workflows: &'a [String],
     pub comfy_upscale_workflows: &'a [String],
 }
 
@@ -453,6 +471,12 @@ pub struct ActiveSignatureHelp {
     pub param_chips: Vec<(String, bool, bool)>,
     pub active_hint: String,
     pub completions: Vec<CompletionItem>,
+    /// True when the user typed non-option prose on Line 1 of a multiline command (`/draw`,
+    /// `/draft`, `/comfy`, `/edit-image`, `/pose-image`) instead of starting Line 2 with Enter.
+    pub is_warning: bool,
+    /// 1-click `(fixed_prompt_text, cursor_after)` that inserts `\n` right before the first
+    /// non-option word on Line 1 so prose moves cleanly onto Line 2.
+    pub newline_fix: Option<(String, usize)>,
 }
 
 fn token_matches_param_kind(tok: &str, kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> bool {
@@ -480,6 +504,10 @@ fn token_matches_param_kind(tok: &str, kind: ParamKind, rt: &CommandRuntimeConte
             .any(|w| w.eq_ignore_ascii_case(&low)),
         ParamKind::ComfyEditWorkflow => rt
             .comfy_edit_workflows
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(&low)),
+        ParamKind::ComfyPoseWorkflow => rt
+            .comfy_pose_workflows
             .iter()
             .any(|w| w.eq_ignore_ascii_case(&low)),
         ParamKind::ComfyUpscaleWorkflow => rt
@@ -526,6 +554,7 @@ fn candidates_for_param(kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> Vec<
         ParamKind::ComfyBatch => COMFY_BATCH_CHOICES.iter().map(|v| (*v).to_string()).collect(),
         ParamKind::ComfyWorkflow => rt.comfy_workflows.to_vec(),
         ParamKind::ComfyEditWorkflow => rt.comfy_edit_workflows.to_vec(),
+        ParamKind::ComfyPoseWorkflow => rt.comfy_pose_workflows.to_vec(),
         ParamKind::ComfyUpscaleWorkflow => rt.comfy_upscale_workflows.to_vec(),
         ParamKind::WorkspaceFile => rt.workspace_files.to_vec(),
         ParamKind::DataspaceAddress => {
@@ -614,24 +643,24 @@ pub fn inspect_command_at_cursor(
                 spans.push((s, i));
             }
         }
-        let mut completed_tokens: Vec<&str> = Vec::new();
+        let mut completed_tokens: Vec<(&str, usize)> = Vec::new();
         let mut tok_start_in_prompt = cur;
         let mut cur_prefix = "";
         if cursor_on_body || trailing_ws {
             for &(s, e) in &spans {
-                completed_tokens.push(&prompt[s..e]);
+                completed_tokens.push((&prompt[s..e], s));
             }
         } else if let Some(&(last_s, last_e)) = spans.last() {
             for &(s, e) in &spans[..spans.len() - 1] {
-                completed_tokens.push(&prompt[s..e]);
+                completed_tokens.push((&prompt[s..e], s));
             }
             tok_start_in_prompt = last_s;
             cur_prefix = &prompt[last_s..last_e];
         }
 
         let mut provided = vec![false; schema.params.len()];
-        let mut unknown_header_tok: Option<&str> = None;
-        for tok in &completed_tokens {
+        let mut unknown_header_tok: Option<(&str, usize)> = None;
+        for &(tok, tok_start) in &completed_tokens {
             let mut matched = false;
             for (pi, p) in schema.params.iter().enumerate() {
                 if p.unordered_token && !provided[pi] && token_matches_param_kind(tok, p.kind, rt) {
@@ -641,7 +670,7 @@ pub fn inspect_command_at_cursor(
                 }
             }
             if !matched && unknown_header_tok.is_none() {
-                unknown_header_tok = Some(*tok);
+                unknown_header_tok = Some((tok, tok_start));
             }
         }
         let body_has_text = first_nl
@@ -651,38 +680,8 @@ pub fn inspect_command_at_cursor(
         let body_name = body_param.map(|p| p.name).unwrap_or("prompt");
         let body_idx = schema.params.len().saturating_sub(1);
 
-        let param_chips: Vec<(String, bool, bool)> = schema
-            .params
-            .iter()
-            .enumerate()
-            .map(|(pi, p)| {
-                let is_body = pi == body_idx && matches!(p.kind, ParamKind::FreeText);
-                let label = if is_body {
-                    format!("↵ <{}>", p.name)
-                } else {
-                    format!("[{}]", p.name)
-                };
-                let is_active = if cursor_on_body {
-                    is_body
-                } else {
-                    !is_body && !provided[pi]
-                };
-                let is_done = if is_body { body_has_text } else { provided[pi] };
-                (label, is_active, is_done)
-            })
-            .collect();
-
-        let active_hint = if let Some(bad) = unknown_header_tok {
-            format!("⚠ Unknown option '{bad}' on Line 1 — press Enter to put <{body_name}> on the next line")
-        } else if cursor_on_body {
-            let h = body_param.map(|p| p.hint).unwrap_or(desc);
-            format!("{h} • Ctrl+Enter to submit")
-        } else {
-            format!("Line 1: optional settings (leave blank for defaults) • Press Enter for <{body_name}>")
-        };
-
         let mut completions: Vec<CompletionItem> = Vec::new();
-        if !cursor_on_body {
+        if !cursor_on_body && unknown_header_tok.is_none() {
             let mut raw_cands: Vec<(String, SuggestionSource)> = Vec::new();
             let mut seen_cands = HashSet::new();
             for (pi, p) in schema.params.iter().enumerate() {
@@ -732,12 +731,70 @@ pub fn inspect_command_at_cursor(
             completions.truncate(12);
         }
 
+        // Detect prose typed on Line 1 either after a space (`unknown_header_tok`) OR mid-word
+        // when `cur_prefix` doesn't match any remaining setting candidate.
+        let split_start_opt: Option<(&str, usize)> = if cursor_on_body {
+            None
+        } else if let Some(u) = unknown_header_tok {
+            Some(u)
+        } else if !cur_prefix.is_empty() && completions.is_empty() {
+            Some((cur_prefix, tok_start_in_prompt))
+        } else {
+            None
+        };
+        let is_warning = split_start_opt.is_some();
+        let newline_fix = split_start_opt.map(|(_, split_at)| {
+            let left = prompt[..split_at].trim_end_matches([' ', '\t']);
+            let right = &prompt[split_at..];
+            let fixed = format!("{left}\n{right}");
+            let removed_spaces = split_at.saturating_sub(left.len());
+            let new_cur = cur.saturating_sub(removed_spaces) + 1;
+            let fixed_len = fixed.len();
+            (fixed, new_cur.min(fixed_len))
+        });
+
+        let param_chips: Vec<(String, bool, bool)> = schema
+            .params
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| {
+                let is_body = pi == body_idx && matches!(p.kind, ParamKind::FreeText);
+                let label = if is_body {
+                    format!("↵ <{}>", p.name)
+                } else {
+                    format!("[{}]", p.name)
+                };
+                let is_active = if cursor_on_body || is_warning {
+                    is_body
+                } else {
+                    !is_body && !provided[pi]
+                };
+                let is_done = if is_body { body_has_text } else { provided[pi] };
+                (label, is_active, is_done)
+            })
+            .collect();
+
+        let active_hint = if let Some((bad, _)) = split_start_opt {
+            format!(
+                "⚠ '{bad}' isn't a Line 1 setting — press Enter to put <{body_name}> on Line 2"
+            )
+        } else if cursor_on_body {
+            let h = body_param.map(|p| p.hint).unwrap_or(desc);
+            format!("{h} • Ctrl+Enter to submit")
+        } else {
+            format!(
+                "Line 1: optional settings (or press Enter for <{body_name}> on Line 2)"
+            )
+        };
+
         return Some(ActiveSignatureHelp {
             cmd: schema.cmd,
             description: desc,
             param_chips,
             active_hint,
             completions,
+            is_warning,
+            newline_fix,
         });
     }
 
@@ -889,6 +946,7 @@ pub fn inspect_command_at_cursor(
                     ParamKind::Enum(_)
                     | ParamKind::ComfyWorkflow
                     | ParamKind::ComfyEditWorkflow
+                    | ParamKind::ComfyPoseWorkflow
                     | ParamKind::ComfyUpscaleWorkflow
                     | ParamKind::ComfyAspect
                     | ParamKind::ComfyMp
@@ -972,6 +1030,8 @@ pub fn inspect_command_at_cursor(
         param_chips,
         active_hint,
         completions,
+        is_warning: false,
+        newline_fix: None,
     })
 }
 
@@ -1117,6 +1177,16 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
             CommandExample {
                 snippet: "/edit-image\nRemove the power lines in the sky and deepen the twilight clouds",
                 note: "Edit the Active Image using your configured Image Edit workflow & resolution",
+            },
+        ],
+        "/pose-image" => &[
+            CommandExample {
+                snippet: "/pose-image qwen-pose-turbo 3:2 2mp\n{SUBJECT}, seated at a rain-streaked jazz club counter holding an espresso cup, warm tungsten rim light",
+                note: "Pose the Subject / Active Image in a new scene using `{SUBJECT}` interpolation",
+            },
+            CommandExample {
+                snippet: "/pose-image\n{SUBJECT}, leaning over a wooden harbor railing at sunrise, sea breeze, candid 35mm photograph",
+                note: "Use configured Pose workflow defaults (`{SUBJECT}` is auto-prepended if omitted)",
             },
         ],
         "/upscale-image" => &[
@@ -1482,6 +1552,7 @@ mod tests {
             table_sheets: &["Projections".into()],
             comfy_workflows: &["moss-t2i".into(), "qwen-image".into()],
             comfy_edit_workflows: &["qwen-edit-quality".into(), "qwen-edit-turbo".into()],
+            comfy_pose_workflows: &["qwen-pose-turbo".into()],
             comfy_upscale_workflows: &["seedvr2-upscale".into(), "hybrid-upscale".into()],
         };
 

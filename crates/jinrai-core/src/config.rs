@@ -243,6 +243,8 @@ pub struct ComfyUiConfig {
     pub negative_prompt: Option<String>,
     /// Persisted default Image Edit workflow stem (e.g. `"qwen-edit-quality"`).
     pub default_edit_workflow: Option<String>,
+    /// Persisted default Image Pose workflow stem (e.g. `"qwen-pose-turbo"`).
+    pub default_pose_workflow: Option<String>,
     /// Persisted default Image Upscale workflow stem (e.g. `"seedvr2-upscale"`).
     pub default_upscale_workflow: Option<String>,
     pub edit_resolution: Option<u32>,
@@ -284,6 +286,7 @@ impl Default for ComfyUiConfig {
             scheduler: None,
             negative_prompt: None,
             default_edit_workflow: None,
+            default_pose_workflow: None,
             default_upscale_workflow: None,
             edit_resolution: None,
             denoise: None,

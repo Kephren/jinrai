@@ -32,6 +32,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
+        cmd: "/pose-image",
+        category: "Comfy",
+        description: "Pose Active/Subject Image(s) in ComfyUI — Line 1: [workflow] [ar] [mp] [batch], Line 2+: prompt with {SUBJECT}",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
         cmd: "/upscale-image",
         category: "Comfy",
         description: "Upscale Active Image in ComfyUI (optional: workflow, 1.5x..4x)",
@@ -1607,8 +1613,9 @@ mod tests {
     fn slash_command_filter_and_parse() {
         let all = filter_slash_commands("/");
         assert_eq!(all.len(), SLASH_COMMANDS.len());
-        assert_eq!(SLASH_COMMANDS.len(), 41);
+        assert_eq!(SLASH_COMMANDS.len(), 42);
         assert!(all.iter().any(|s| s.cmd == "/edit-image"));
+        assert!(all.iter().any(|s| s.cmd == "/pose-image"));
         assert!(all.iter().any(|s| s.cmd == "/upscale-image"));
         assert!(all.iter().any(|s| s.cmd == "/describe"));
         assert!(all.iter().any(|s| s.cmd == "/critique"));

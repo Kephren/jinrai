@@ -2346,6 +2346,8 @@ impl JinraiApp {
             .filter(|n| !n.is_empty());
         let added = diff.added;
         let removed = diff.removed;
+        let redline =
+            PendingWsApproval::build_initial_redline(Some(label.to_string()), old_slice, &revised_text);
         let item = PendingWsApproval {
             target: ApprovalTarget::PromptDraft {
                 selection,
@@ -2358,6 +2360,7 @@ impl JinraiApp {
             workbook_write: None,
             focus_target: None,
             focus_line: None,
+            redline,
         };
 
         if let Some(existing) = self
@@ -2576,6 +2579,7 @@ impl JinraiApp {
                         workbook_write: Some(updated_wb),
                         focus_target: None,
                         focus_line: None,
+                        redline: None,
                     });
                 }
                 Err(err) => {
@@ -2967,6 +2971,15 @@ impl JinraiApp {
                         }
                         continue;
                     }
+                    let redline = if !old_content.is_empty() {
+                        PendingWsApproval::build_initial_redline(
+                            Some(norm_rel.clone()),
+                            &old_content,
+                            &proposal.new_content,
+                        )
+                    } else {
+                        None
+                    };
                     prepared.push(PendingWsApproval {
                         target: ApprovalTarget::WorkspaceFile,
                         rel_path: norm_rel,
@@ -2976,6 +2989,7 @@ impl JinraiApp {
                         workbook_write: None,
                         focus_target,
                         focus_line,
+                        redline,
                     });
                 }
                 Err(err) => {
@@ -3175,6 +3189,74 @@ impl JinraiApp {
     }
 
 
+    /// Toggles a single cherry-pickable change (`Accepted` ↔ `Rejected`) on the active
+    /// pending approval diff (for `/proofread` and text edits in Normal Mode).
+    pub(crate) fn toggle_pending_approval_hunk(
+        &mut self,
+        change_id: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.workspace.pending_approvals.get_mut(self.workspace.pending_idx) else {
+            return;
+        };
+        if let Some(ref mut rl) = pending.redline {
+            for seg in &mut rl.segments {
+                if let RedlineSegment::Change { id, decision, .. } = seg
+                    && *id == change_id
+                {
+                    *decision = if *decision == RedlineDecision::Accepted {
+                        RedlineDecision::Rejected
+                    } else {
+                        RedlineDecision::Accepted
+                    };
+                    break;
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_pending_approval_hunk(
+        &mut self,
+        change_id: usize,
+        accept: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.workspace.pending_approvals.get_mut(self.workspace.pending_idx) else {
+            return;
+        };
+        if let Some(ref mut rl) = pending.redline {
+            rl.set_decision(
+                change_id,
+                if accept {
+                    RedlineDecision::Accepted
+                } else {
+                    RedlineDecision::Rejected
+                },
+            );
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_all_pending_approval_hunks(&mut self, accept: bool, cx: &mut Context<Self>) {
+        let Some(pending) = self.workspace.pending_approvals.get_mut(self.workspace.pending_idx) else {
+            return;
+        };
+        if let Some(ref mut rl) = pending.redline {
+            let dec = if accept {
+                RedlineDecision::Accepted
+            } else {
+                RedlineDecision::Rejected
+            };
+            for seg in &mut rl.segments {
+                if let RedlineSegment::Change { decision, .. } = seg {
+                    *decision = dec;
+                }
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn resolve_pending_ws_approval(
         &mut self,
         approve: bool,
@@ -3232,6 +3314,24 @@ impl JinraiApp {
             return;
         }
 
+        let redline_summary = req.redline_counts();
+        if let Some((0, total_changes)) = redline_summary
+            && total_changes > 0
+        {
+            if !self.workspace.pending_approvals.is_empty() {
+                self.sync_pending_approval_diff_view(window, cx);
+            } else if req.is_prompt_draft() {
+                self.restore_doc_after_prompt_approval(window, cx);
+            }
+            self.status_text = SharedString::from(format!(
+                "No changes selected for {} — kept original text",
+                req.rel_path
+            ));
+            cx.notify();
+            return;
+        }
+        let final_content = req.effective_new_content();
+
         if let ApprovalTarget::PromptDraft {
             selection,
             original_full: _,
@@ -3247,14 +3347,14 @@ impl JinraiApp {
                 while end > start && !cur_val.is_char_boundary(end) {
                     end -= 1;
                 }
-                let mut next = String::with_capacity(cur_val.len() + req.new_content.len());
+                let mut next = String::with_capacity(cur_val.len() + final_content.len());
                 next.push_str(&cur_val[..start]);
-                next.push_str(&req.new_content);
+                next.push_str(&final_content);
                 let pos = next.len();
                 next.push_str(&cur_val[end..]);
                 (next, pos)
             } else {
-                let next = req.new_content.clone();
+                let next = final_content.clone();
                 let pos = next.len();
                 (next, pos)
             };
@@ -3267,20 +3367,22 @@ impl JinraiApp {
                 });
             }
             self.on_prompt_changed(cx);
+            let change_detail = match redline_summary {
+                Some((sel, tot)) if sel < tot => format!("{sel} of {tot} changes"),
+                _ => format!("+{} / -{}", req.diff.added, req.diff.removed),
+            };
             if !self.workspace.pending_approvals.is_empty() {
                 self.sync_pending_approval_diff_view(window, cx);
                 self.status_text = SharedString::from(format!(
-                    "Applied revision to {} (+{} / -{}) — {} remaining",
+                    "Applied revision to {} ({change_detail}) — {} remaining",
                     req.rel_path,
-                    req.diff.added,
-                    req.diff.removed,
                     self.workspace.pending_approvals.len()
                 ));
             } else {
                 self.restore_doc_after_prompt_approval(window, cx);
                 self.status_text = SharedString::from(format!(
-                    "Applied revision to {} (+{} / -{})",
-                    req.rel_path, req.diff.added, req.diff.removed
+                    "Applied revision to {} ({change_detail})",
+                    req.rel_path
                 ));
             }
             cx.notify();
@@ -3298,7 +3400,7 @@ impl JinraiApp {
                 write_workspace_file_with_source(
                     &root,
                     &req.rel_path,
-                    &req.new_content,
+                    &final_content,
                     true,
                     BackupSource::AiEdit,
                 )
@@ -3313,9 +3415,9 @@ impl JinraiApp {
                 if self.workspace.editing_file.as_deref() == Some(norm_rel.as_str())
                     && let Some(win) = window.as_deref_mut()
                 {
-                    self.workspace.edit_original_content = req.new_content.clone();
+                    self.workspace.edit_original_content = final_content.clone();
                     self.prompt.input.update(cx, |ed, cx| {
-                        ed.set_value(req.new_content.clone(), win, cx);
+                        ed.set_value(final_content.clone(), win, cx);
                     });
                     self.on_prompt_changed(cx);
                 }
@@ -3417,6 +3519,12 @@ impl JinraiApp {
         let mut applied_prompts: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         for req in queued {
+            if let Some((0, tot)) = req.redline_counts()
+                && tot > 0
+            {
+                continue;
+            }
+            let final_content = req.effective_new_content();
             if let ApprovalTarget::PromptDraft { selection, .. } = &req.target {
                 let cur_val = self.prompt.input.read(cx).value().to_string();
                 let (next_prompt, cursor_pos) = if let Some(range) = selection {
@@ -3428,14 +3536,14 @@ impl JinraiApp {
                     while end > start && !cur_val.is_char_boundary(end) {
                         end -= 1;
                     }
-                    let mut next = String::with_capacity(cur_val.len() + req.new_content.len());
+                    let mut next = String::with_capacity(cur_val.len() + final_content.len());
                     next.push_str(&cur_val[..start]);
-                    next.push_str(&req.new_content);
+                    next.push_str(&final_content);
                     let pos = next.len();
                     next.push_str(&cur_val[end..]);
                     (next, pos)
                 } else {
-                    let next = req.new_content.clone();
+                    let next = final_content.clone();
                     let pos = next.len();
                     (next, pos)
                 };
@@ -3467,7 +3575,7 @@ impl JinraiApp {
                 write_workspace_file_with_source(
                     root,
                     &req.rel_path,
-                    &req.new_content,
+                    &final_content,
                     true,
                     BackupSource::AiEdit,
                 )
@@ -3478,12 +3586,12 @@ impl JinraiApp {
                     if self.workspace.editing_file.as_deref() == Some(norm_rel.as_str())
                         && let Some(win) = window.as_deref_mut()
                     {
-                        self.workspace.edit_original_content = req.new_content.clone();
+                        self.workspace.edit_original_content = final_content.clone();
                         self.prompt.input.update(cx, |ed, cx| {
-                            ed.set_value(req.new_content.clone(), win, cx);
+                            ed.set_value(final_content.clone(), win, cx);
                         });
                     }
-                    saved.push((norm_rel, req.new_content, req.focus_target, req.focus_line));
+                    saved.push((norm_rel, final_content, req.focus_target, req.focus_line));
                 }
                 Err(err) => {
                     errors.push(format!("{}: {err}", req.rel_path));
