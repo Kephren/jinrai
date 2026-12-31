@@ -387,7 +387,7 @@ pub fn lint_comfy_pose_subject(
     let segments = extract_comfy_lint_segments(text, pose_armed);
     let (base_offset, seg) = segments.first().copied()?;
     let seg_trimmed = seg.trim();
-    if seg_trimmed.is_empty() || seg_trimmed.to_ascii_uppercase().contains("{SUBJECT}") {
+    if seg_trimmed.is_empty() || crate::comfy::prompt_has_pose_subject(seg_trimmed) {
         return None;
     }
     let first_word_len = seg_trimmed
@@ -406,11 +406,11 @@ pub fn lint_comfy_pose_subject(
         rule_name: RULE_COMFY_POSE_MISSING_SUBJECT.to_string(),
         kind_label: "ComfyUI Pose".to_string(),
         severity: GrammarSeverity::Style,
-        message: "Pose prompt is missing `{SUBJECT}` — Jinr.ai will auto-prepend `{SUBJECT}, ` on send, or insert it where the photographed subject belongs.".to_string(),
+        message: "Pose prompt has no `SUBJECT` — write `SUBJECT` in ALL CAPS where the reference belongs, or Jinr.ai will auto-prepend it on send.".to_string(),
         snippet: first_tok.to_string(),
         suggestions: vec![GrammarSuggestion {
-            label: format!("Insert `{{SUBJECT}}, {first_tok}`"),
-            replacement: format!("{{SUBJECT}}, {first_tok}"),
+            label: format!("Insert `SUBJECT, {first_tok}`"),
+            replacement: format!("SUBJECT, {first_tok}"),
         }],
     })
 }

@@ -34,7 +34,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/pose-image",
         category: "Studio",
-        description: "Pose Active/Subject Image(s) in ComfyUI — Line 1: [workflow] [ar] [mp] [batch], Line 2+: prompt with {SUBJECT}",
+        description: "Pose Active/Subject Image(s) in ComfyUI — write SUBJECT in ALL CAPS (auto-prepended if omitted)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -80,25 +80,25 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/web",
+        cmd: "/search-web",
         category: "Web",
         description: "Search the live web and summarize pages (never renders images)",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/find-picture",
+        cmd: "/search-picture",
         category: "Web",
         description: "Look up real free-license photos on Wikipedia and Wikimedia Commons",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/write",
+        cmd: "/write-file",
         category: "Workspace",
         description: "Propose an assisted edit/update to the active Workspace document (opens approval diff)",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/new",
+        cmd: "/new-file",
         category: "Workspace",
         description: "Create one or more empty Workspace files (auto-creates session folder if needed)",
         needs_arg: true,
@@ -110,7 +110,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/edit",
+        cmd: "/edit-file",
         category: "Workspace",
         description: "Open a Workspace file, table grid, or node directly in the local Prompt editor (0 tokens)",
         needs_arg: true,
@@ -122,13 +122,13 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/save",
+        cmd: "/save-file",
         category: "Workspace",
         description: "Save the latest assistant reply straight to a Workspace file",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/open",
+        cmd: "/open-file",
         category: "Workspace",
         description: "Open a Workspace document in your external default OS application",
         needs_arg: true,
@@ -270,6 +270,36 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
 /// Backwards-compatible silent slash command aliases trimmed from the `/` autocomplete popup
 /// in Phase 29. Typing any of these commands directly (or via Vim `:cmd`) continues to work.
 pub const SLASH_COMMAND_ALIASES: &[SlashCommandSpec] = &[
+    SlashCommandSpec {
+        cmd: "/edit",
+        category: "Workspace",
+        description: "Alias for /edit-file",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/new",
+        category: "Workspace",
+        description: "Alias for /new-file",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/open",
+        category: "Workspace",
+        description: "Alias for /open-file",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/save",
+        category: "Workspace",
+        description: "Alias for /save-file",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/write",
+        category: "Workspace",
+        description: "Alias for /write-file",
+        needs_arg: true,
+    },
     SlashCommandSpec {
         cmd: "/unpin",
         category: "Workspace",
@@ -733,7 +763,18 @@ pub fn token_at_cursor(prompt: &str, cursor: usize) -> (usize, usize, &str) {
 
 fn expects_workspace_doc_arg(before_tok: &str) -> bool {
     let trimmed = before_tok.trim();
-    if matches!(trimmed, "/go" | "/yank" | "/edit" | "/read" | "/open" | "/save") {
+    if matches!(
+        trimmed,
+        "/go"
+            | "/yank"
+            | "/edit-file"
+            | "/edit"
+            | "/read"
+            | "/open-file"
+            | "/open"
+            | "/save-file"
+            | "/save"
+    ) {
         return true;
     }
     let words: Vec<String> = trimmed
@@ -835,7 +876,7 @@ fn expects_doc_structure_arg(before_tok: &str) -> bool {
     let trimmed = before_tok.trim();
     if matches!(
         trimmed,
-        "/go" | "/yank" | "/edit" | "/path" | "/page" | "/table sheet"
+        "/go" | "/yank" | "/edit-file" | "/edit" | "/path" | "/page" | "/table sheet"
     ) {
         return true;
     }
@@ -1057,7 +1098,7 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                 }
                 if !ctx.doc_structures.is_empty()
                     && let Some((spec, arg)) = parse_slash_command(trimmed)
-                    && matches!(spec.cmd, "/go" | "/yank" | "/edit")
+                    && matches!(spec.cmd, "/go" | "/yank" | "/edit-file" | "/edit")
                 {
                     let arg_trim = arg.trim();
                     if !arg_trim.is_empty() && !arg_trim.contains("::") {

@@ -297,6 +297,30 @@ pub fn build_effective_skill_system_message_scoped(
     workspace_enabled: bool,
     include_diffusion_skills: bool,
 ) -> Option<(String, usize)> {
+    build_effective_skill_system_message_for_turn(
+        manual_paths,
+        online_enabled,
+        comfy_enabled,
+        workspace_enabled,
+        include_diffusion_skills,
+        None,
+    )
+}
+
+/// Phase 1.4C turn-aware skill builder:
+/// - Scopes `workspace_skill_enabled` strictly so `skills/workspace/SKILL.md` (`jinrai-file`
+///   full-file rewrite instructions) never conflicts with `TablePatch`, `StructuredSplice`,
+///   `ComfyDraw`, or `WebSearch` turns.
+/// - When `preferred_diffusion_skill` is `Some("moss")` or `Some("qwen-image")`, withholds the
+///   opposing prompt-enhancer skill so both conflicting style guides are never injected together.
+pub fn build_effective_skill_system_message_for_turn(
+    manual_paths: &[String],
+    online_enabled: bool,
+    comfy_enabled: bool,
+    workspace_skill_enabled: bool,
+    include_diffusion_skills: bool,
+    preferred_diffusion_skill: Option<&str>,
+) -> Option<(String, usize)> {
     let mut sections = Vec::new();
     let mut total_tokens = 0usize;
     let mut seen_names: HashSet<String> = HashSet::new();
@@ -309,6 +333,23 @@ pub fn build_effective_skill_system_message_scoped(
             if !include_diffusion_skills && is_diffusion_prompt_skill(&entry) {
                 continue;
             }
+            if include_diffusion_skills
+                && let Some(pref) = preferred_diffusion_skill
+            {
+                let name_low = entry.name.trim().to_ascii_lowercase();
+                let folder_low = entry
+                    .path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let is_moss = name_low.contains("moss") || folder_low == "moss";
+                let is_qwen = name_low.contains("qwen") || folder_low == "qwen-image";
+                if (pref == "moss" && is_qwen) || (pref == "qwen-image" && is_moss) {
+                    continue;
+                }
+            }
             seen_names.insert(entry.name.trim().to_lowercase());
             total_tokens += entry.est_tokens;
             sections.push(format!("## Skill: {}\n\n{}", entry.name, entry.body));
@@ -318,7 +359,7 @@ pub fn build_effective_skill_system_message_scoped(
     for entry in auto_feature_skills(
         online_enabled,
         comfy_enabled && include_diffusion_skills,
-        workspace_enabled,
+        workspace_skill_enabled,
     ) {
         let key = entry.name.trim().to_lowercase();
         if seen_names.contains(&key) || entry.body.is_empty() {

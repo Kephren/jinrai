@@ -47,6 +47,15 @@ impl JinraiApp {
             .as_ref()
             .and_then(|root| list_workspace_files(root, 500).ok())
             .unwrap_or_default();
+        self.workspace.trash_items = self
+            .workspace.dir
+            .as_ref()
+            .map(|root| list_workspace_trash(root))
+            .unwrap_or_default();
+        self.workspace.trash_count = self.workspace.trash_items.len();
+        if self.workspace.trash_count == 0 {
+            self.workspace.empty_trash_confirm = false;
+        }
         if let Some(root) = self.workspace.dir.clone() {
             let stats = analyze_manuscript(&root);
             let same_root = self
@@ -85,10 +94,179 @@ impl JinraiApp {
             self.workspace.manuscript_baseline_words = None;
             self.workspace.manuscript_style_register = None;
             self.workspace.target_words = None;
+            self.workspace.trash_view = false;
+            self.workspace.trash_items.clear();
+            self.workspace.trash_count = 0;
+            self.workspace.empty_trash_confirm = false;
             self.prompt.workspace_style_baseline = None;
             self.prompt.style_guide_rules = None;
             if let Ok(mut sc) = self.prompt.spell_checker.lock() {
                 sc.set_workspace_root(None);
+            }
+        }
+    }
+
+    pub(crate) fn open_workspace_context_menu(
+        &mut self,
+        rel_path: String,
+        trash_path: Option<PathBuf>,
+        position: Point<Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.active_picker = None;
+        self.overlays.image_context_menu = None;
+        self.overlays.word_web_context_menu = None;
+        self.overlays.spark_context_menu = None;
+        self.overlays.timeline_context_menu = None;
+        self.overlays.workspace_context_menu = Some(WorkspaceContextMenuState {
+            rel_path,
+            trash_path,
+            position,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_workspace_context_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.workspace_context_menu.take().is_some() {
+            if !self.workspace.panel_open {
+                self.focus_after_overlay(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Moves a workspace file into `<workspace>/.jinrai-trash/` (recoverable), updating active
+    /// document, pins, FTS index, and predictive completions cleanly.
+    pub(crate) fn trash_workspace_file_by_rel(
+        &mut self,
+        rel_path: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        match trash_workspace_file(&root, rel_path) {
+            Ok(trashed) => {
+                let norm = trashed.orig_rel.clone();
+                // Remove any pins referencing the trashed file
+                let before_pins = self.workspace.pinned_context.len();
+                self.workspace
+                    .pinned_context
+                    .retain(|p| p.rel_path != norm);
+                if self.workspace.pinned_context.len() != before_pins {
+                    self.persist_pinned_context();
+                    self.refresh_pinned_context_cache();
+                }
+                if self.workspace.editing_file.as_deref() == Some(norm.as_str()) {
+                    self.workspace.editing_file = None;
+                    self.workspace.editing_snippet = None;
+                    self.workspace.edit_original_content.clear();
+                    self.workspace.edit_commit_error = None;
+                }
+                self.refresh_workspace_files();
+                if self.workspace.active_doc.as_deref() == Some(norm.as_str()) {
+                    if let Some(next_rel) = self.workspace.files.first().map(|f| f.rel.clone()) {
+                        self.open_workspace_doc(&next_rel, window, cx);
+                    } else {
+                        self.clear_doc_panel(true, window, cx);
+                        self.persist_active_workspace();
+                    }
+                }
+                self.trigger_workspace_index_sync(cx);
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!(
+                    "Moved {norm} to Trash (recoverable in Workspace → Trash)"
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Move to Trash failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn restore_workspace_trash_item(
+        &mut self,
+        trash_path: &std::path::Path,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        match restore_trashed_workspace_file(&root, trash_path) {
+            Ok(restored_rel) => {
+                self.refresh_workspace_files();
+                if self.workspace.trash_count == 0 {
+                    self.workspace.trash_view = false;
+                }
+                if self.workspace.active_doc.is_none() {
+                    self.open_workspace_doc(&restored_rel, window, cx);
+                }
+                self.trigger_workspace_index_sync(cx);
+                self.refresh_predictive_sources();
+                self.status_text =
+                    SharedString::from(format!("Restored {restored_rel} from Trash"));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Restore failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn delete_workspace_trash_item(
+        &mut self,
+        trash_path: &std::path::Path,
+        orig_rel: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        match delete_trashed_workspace_file(&root, trash_path) {
+            Ok(()) => {
+                self.refresh_workspace_files();
+                if self.workspace.trash_count == 0 {
+                    self.workspace.trash_view = false;
+                }
+                self.status_text =
+                    SharedString::from(format!("Permanently deleted {orig_rel}"));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Delete failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn empty_workspace_trash_confirmed(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        self.workspace.empty_trash_confirm = false;
+        match empty_workspace_trash(&root) {
+            Ok(n) => {
+                self.refresh_workspace_files();
+                self.workspace.trash_view = false;
+                self.status_text = SharedString::from(format!(
+                    "Emptied Workspace Trash ({n} {})",
+                    if n == 1 { "file" } else { "files" }
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Empty Trash failed: {err}"));
+                cx.notify();
             }
         }
     }
@@ -152,6 +330,7 @@ impl JinraiApp {
                 num_ctx: ctx_override,
                 temperature: Some(0.3),
                 repeat_penalty: Some(1.05),
+                ..Default::default()
             };
             stream_provider_chat(
                 &prov,
@@ -231,10 +410,19 @@ impl JinraiApp {
     }
 
 
-    pub(crate) fn toggle_workspace_panel(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_workspace_panel(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.workspace.panel_open = !self.workspace.panel_open;
         if self.workspace.panel_open {
             self.refresh_workspace_files();
+            if let Some(w) = window {
+                self.workspace.dir_input.update(cx, |inp, cx| inp.focus(w, cx));
+            }
+        } else if let Some(w) = window {
+            self.focus_after_overlay(w, cx);
         }
         cx.notify();
     }
@@ -300,9 +488,37 @@ impl JinraiApp {
         cx.notify();
     }
 
-    /// Ensures the active session has an attached workspace directory, lazily creating and
-    /// attaching `<OS Documents>/jinrai/<session-slug>/` on first file/save/scaffold/board action
-    /// so sessions never hit `"Attach a Workspace folder first"` while unused chats leave zero clutter.
+    /// Returns the parent folder for per-session workspaces (`<OS Documents>/jinrai` in production,
+    /// or `<config_dir>/workspaces` inside `cfg(test)` when `config.workspace.root_dir` is unmodified
+    /// so tests exercise real auto-creation without touching the user's real `~/Documents/jinrai/`).
+    pub(crate) fn resolved_workspaces_root(&self) -> PathBuf {
+        Self::resolve_workspaces_root_for(&self.config, self.config_path.as_deref())
+    }
+
+    pub(crate) fn resolve_workspaces_root_for(
+        config: &JinraiConfig,
+        config_path: Option<&std::path::Path>,
+    ) -> PathBuf {
+        let os_default = default_workspaces_root();
+        let cfg_raw = config.workspace.root_dir.trim();
+        let cfg_path = if cfg_raw.is_empty() {
+            os_default.clone()
+        } else {
+            expand_tilde_path(cfg_raw)
+        };
+        #[cfg(test)]
+        if cfg_path == os_default
+            && let Some(cp) = config_path
+            && let Some(parent) = cp.parent()
+        {
+            return parent.join("workspaces");
+        }
+        let _ = config_path;
+        cfg_path
+    }
+
+    /// Ensures the active session has an attached workspace directory, automatically creating and
+    /// attaching `<OS Documents>/jinrai/<session-slug>/` (mirroring `~/Pictures/jinrai/<session>/`).
     pub(crate) fn ensure_session_workspace_dir(
         &mut self,
         window: Option<&mut Window>,
@@ -311,7 +527,8 @@ impl JinraiApp {
         if let Some(existing) = self.workspace.dir.clone() {
             return Some(existing);
         }
-        let target = default_session_workspace_dir(&self.active_session_name());
+        let root = self.resolved_workspaces_root();
+        let target = default_session_workspace_dir_in(&root, &self.active_session_name());
         if let Err(err) = std::fs::create_dir_all(&target) {
             self.status_text = SharedString::from(format!(
                 "Could not create default session workspace: {err}"
@@ -322,6 +539,13 @@ impl JinraiApp {
         let canon = std::fs::canonicalize(&target).unwrap_or(target);
         let canon_str = canon.to_string_lossy().to_string();
         self.workspace.dir = Some(canon.clone());
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.workspace_dir = Some(canon_str.clone());
+        }
         if let Some(win) = window {
             self.workspace.dir_input.update(cx, |inp, cx| {
                 inp.set_value(canon_str.clone(), win, cx);
@@ -345,7 +569,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = default_workspaces_root();
+        let root = self.resolved_workspaces_root();
         self.create_session_workspace_in_dir(&root, window, cx);
     }
 
@@ -899,9 +1123,79 @@ impl JinraiApp {
     }
 
 
+    /// Maximum line count opened directly as a full raw file on broken-document fallback;
+    /// larger files open a ±15 line raw window spliced back cleanly by line numbers.
+    pub(crate) const RAW_FULL_FILE_LINE_THRESHOLD: usize = 250;
+
+    /// Returns the byte offset of the start of 1-based line `target_line` in `text`.
+    pub(crate) fn byte_offset_of_line(text: &str, target_line: usize) -> usize {
+        if target_line <= 1 {
+            return 0;
+        }
+        let mut cur = 1usize;
+        for (idx, b) in text.bytes().enumerate() {
+            if b == b'\n' {
+                cur += 1;
+                if cur == target_line {
+                    return (idx + 1).min(text.len());
+                }
+            }
+        }
+        text.len()
+    }
+
+    /// Replaces 1-based inclusive `[start_line..=end_line]` in `original` with `replacement`,
+    /// preserving surrounding lines and trailing newline behavior.
+    pub(crate) fn splice_raw_line_range(
+        original: &str,
+        start_line: usize,
+        end_line: usize,
+        replacement: &str,
+    ) -> String {
+        let had_crlf = original.contains("\r\n");
+        let eol = if had_crlf { "\r\n" } else { "\n" };
+        let had_trailing_nl = original.ends_with('\n');
+        let orig_lines: Vec<&str> = original.lines().collect();
+        if orig_lines.is_empty() {
+            return replacement.to_string();
+        }
+        let s_idx = start_line.saturating_sub(1).min(orig_lines.len());
+        let e_idx = end_line.min(orig_lines.len()).max(s_idx);
+        let repl_clean = replacement.replace("\r\n", "\n");
+        let repl_trimmed = repl_clean.strip_suffix('\n').unwrap_or(&repl_clean);
+        let mut out_lines: Vec<&str> = Vec::with_capacity(orig_lines.len() + 8);
+        out_lines.extend_from_slice(&orig_lines[..s_idx]);
+        if !repl_trimmed.is_empty() || replacement.is_empty() {
+            if !replacement.is_empty() {
+                out_lines.extend(repl_trimmed.split('\n'));
+            }
+        }
+        if e_idx < orig_lines.len() {
+            out_lines.extend_from_slice(&orig_lines[e_idx..]);
+        }
+        let mut joined = out_lines.join(eol);
+        if had_trailing_nl && !joined.ends_with('\n') {
+            joined.push_str(eol);
+        }
+        joined
+    }
+
     pub(crate) fn start_edit_ws_file_in_prompt(
         &mut self,
         rel_opt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_edit_ws_file_at_line_in_prompt(rel_opt, None, window, cx);
+    }
+
+    /// Opens the full active workspace file in the Prompt editor, optionally placing the caret
+    /// directly on 1-based `focus_line`. Broken text tables (`.csv`/`.tsv`) automatically fall
+    /// through to raw text editing so formatting errors can be repaired in place.
+    pub(crate) fn start_edit_ws_file_at_line_in_prompt(
+        &mut self,
+        rel_opt: Option<String>,
+        focus_line: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -928,6 +1222,7 @@ impl JinraiApp {
         }
         if let Some(active_edit) = self.workspace.editing_file.clone()
             && self.workspace.editing_snippet.is_none()
+            && focus_line.is_none()
             && (rel_opt.is_none() || rel_opt.as_deref() == Some(active_edit.as_str()))
         {
             let cur_text = self.prompt.input.read(cx).value().to_string();
@@ -987,20 +1282,23 @@ impl JinraiApp {
                     ));
                     cx.notify();
                 }
+                return;
             } else if self.doc.active_table_loading {
                 self.doc.pending_table_action = Some(PendingTableAction::OpenEditor);
                 self.status_text = SharedString::from(
                     "Loading table off-thread — Prompt Table Editor will open automatically…",
                 );
                 cx.notify();
-            } else {
+                return;
+            } else if is_binary_workspace_path(std::path::Path::new(&rel)) {
                 let msg = self.doc.active_table_error.clone().unwrap_or_else(|| {
                     format!("Could not load table '{rel}' for editing")
                 });
                 self.status_text = SharedString::from(msg);
                 cx.notify();
+                return;
             }
-            return;
+            // Broken text table (`.csv` / `.tsv`) with a parse error falls through to raw text editing below!
         }
         if is_readonly_doc_path(std::path::Path::new(&rel)) {
             self.status_text = SharedString::from(
@@ -1026,15 +1324,25 @@ impl JinraiApp {
                 self.refresh_active_structured_from_doc(&norm_rel, &content);
                 self.refresh_active_md_sections(&norm_rel, &content);
                 self.doc.content = SharedString::from(content.clone());
+                let caret_off = focus_line.map(|ln| Self::byte_offset_of_line(&content, ln));
                 self.prompt.input.update(cx, |ed, cx| {
                     ed.set_value(content, window, cx);
+                    if let Some(off) = caret_off {
+                        ed.set_selections(vec![(off..off, false)], cx);
+                    }
                     ed.focus(window, cx);
                 });
                 self.persist_active_workspace();
                 self.sync_doc_views(Some(window), cx);
-                self.status_text = SharedString::from(format!(
-                    "Editing {norm_rel} — Ctrl+Enter commits • Alt+E / Ctrl+L closes • Vim :w / :wq"
-                ));
+                self.status_text = SharedString::from(if let Some(ln) = focus_line {
+                    format!(
+                        "Editing {norm_rel} (line {ln}) — Ctrl+Enter commits • Alt+E / Ctrl+L closes • Vim :w / :wq"
+                    )
+                } else {
+                    format!(
+                        "Editing {norm_rel} — Ctrl+Enter commits • Alt+E / Ctrl+L closes • Vim :w / :wq"
+                    )
+                });
                 cx.notify();
             }
             Err(err) => {
@@ -1042,6 +1350,77 @@ impl JinraiApp {
                 cx.notify();
             }
         }
+    }
+
+    /// Raw text edit fallback for broken/malformed documents (syntax errors or unindexed lines):
+    /// - Files with `<= 250` lines open the full file in Prompt with caret placed at `center_line`.
+    /// - Larger files open a `±radius` line window spliced back cleanly by exact line numbers.
+    pub(crate) fn start_edit_ws_line_range_in_prompt(
+        &mut self,
+        rel: &str,
+        center_line: usize,
+        radius: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm.busy {
+            return;
+        }
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first (Alt+W)");
+            cx.notify();
+            return;
+        };
+        if is_readonly_doc_path(std::path::Path::new(rel))
+            || is_binary_workspace_path(std::path::Path::new(rel))
+        {
+            self.status_text = SharedString::from(format!("Cannot raw-edit binary/read-only file '{rel}'"));
+            cx.notify();
+            return;
+        }
+        let Ok((norm_rel, content)) = read_workspace_file(&root, rel) else {
+            self.status_text = SharedString::from(format!("Could not read '{rel}' for raw edit"));
+            cx.notify();
+            return;
+        };
+        let all_lines: Vec<&str> = content.lines().collect();
+        let total_lines = all_lines.len().max(1);
+        let clamped_center = center_line.clamp(1, total_lines);
+        if total_lines <= Self::RAW_FULL_FILE_LINE_THRESHOLD {
+            self.start_edit_ws_file_at_line_in_prompt(
+                Some(norm_rel),
+                Some(clamped_center),
+                window,
+                cx,
+            );
+            return;
+        }
+        let start_line = clamped_center.saturating_sub(radius).max(1);
+        let end_line = (clamped_center + radius).min(total_lines);
+        let snippet = all_lines[(start_line - 1)..end_line].join("\n");
+        let caret_in_snip = Self::byte_offset_of_line(&snippet, clamped_center - start_line + 1);
+        if self.workspace.editing_file.is_none() {
+            self.workspace.edit_saved_draft = self.prompt.input.read(cx).value().to_string();
+        }
+        self.prompt.editing_turn = None;
+        self.clear_pending_ws_approvals();
+        self.workspace.panel_open = false;
+        self.layout.doc_col_open = true;
+        self.workspace.editing_file = Some(norm_rel.clone());
+        self.workspace.editing_snippet = Some(ActiveSnippetEdit::LineRange {
+            start_line,
+            end_line,
+        });
+        self.workspace.edit_original_content = snippet.clone();
+        self.prompt.input.update(cx, |ed, cx| {
+            ed.set_value(snippet, window, cx);
+            ed.set_selections(vec![(caret_in_snip..caret_in_snip, false)], cx);
+            ed.focus(window, cx);
+        });
+        self.status_text = SharedString::from(format!(
+            "Raw-editing {norm_rel} :: lines {start_line}-{end_line} (line {clamped_center}) — Ctrl+Enter splices back • Ctrl+L cancels"
+        ));
+        cx.notify();
     }
 
 
@@ -1088,6 +1467,24 @@ impl JinraiApp {
 
         // 1. Structured Data (JSON / YAML / TOML / XML)
         if let Some(doc) = self.doc.active_structured.as_ref().cloned() {
+            let err_line = match doc.validation {
+                StructuredValidation::Invalid { line, .. } => Some(line),
+                StructuredValidation::Valid { .. } => None,
+            };
+            let fallback_line = self
+                .doc
+                .active_structured_node
+                .and_then(|i| doc.nodes.get(i))
+                .map(|n| n.line_start)
+                .or(err_line)
+                .unwrap_or(1);
+            // If the file currently has a syntax/formatting error, AST node splicing cannot fix
+            // broken delimiters/indentation — fall back seamlessly to raw full-file (<=250 lines)
+            // or a ±15 raw line-range window centered on the clicked/error line!
+            if !doc.validation.is_valid() && target_opt.is_none() {
+                self.start_edit_ws_line_range_in_prompt(&doc.rel_path, fallback_line, 15, window, cx);
+                return;
+            }
             let node = if let Some(tgt) = target_opt {
                 doc.find_node_by_target(tgt).cloned()
             } else {
@@ -1097,6 +1494,16 @@ impl JinraiApp {
                     .cloned()
             };
             let Some(node) = node else {
+                if target_opt.is_none() {
+                    self.start_edit_ws_line_range_in_prompt(
+                        &doc.rel_path,
+                        fallback_line,
+                        15,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 self.status_text = SharedString::from(if let Some(tgt) = target_opt {
                     format!("No structural node matching '{tgt}' in {}", doc.rel_path)
                 } else {
@@ -1106,8 +1513,7 @@ impl JinraiApp {
                 return;
             };
             if node.entry_start >= node.byte_end || node.byte_end > doc.raw.len() {
-                self.status_text = SharedString::from("Could not resolve node byte range");
-                cx.notify();
+                self.start_edit_ws_line_range_in_prompt(&doc.rel_path, fallback_line, 15, window, cx);
                 return;
             }
             let raw_snippet = doc.raw[node.entry_start..node.byte_end]
@@ -1552,6 +1958,80 @@ impl JinraiApp {
                         }
                     }
                 }
+                ActiveSnippetEdit::LineRange {
+                    start_line,
+                    end_line,
+                } => {
+                    let (norm_rel, disk_raw) = match read_workspace_file(&root, &rel) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Read failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let spliced_full =
+                        Self::splice_raw_line_range(&disk_raw, start_line, end_line, &new_content);
+                    match write_workspace_file_with_source(
+                        &root,
+                        &norm_rel,
+                        &spliced_full,
+                        true,
+                        BackupSource::ManualEdit,
+                    ) {
+                        Ok((written_rel, diff)) => {
+                            self.mark_workspace_self_write(&written_rel);
+                            self.workspace.disk_conflict_file = None;
+                            self.doc.title = SharedString::from(written_rel.clone());
+                            self.refresh_active_structured_from_doc(&written_rel, &spliced_full);
+                            self.refresh_active_md_sections(&written_rel, &spliced_full);
+                            self.doc.content = SharedString::from(spliced_full);
+                            if is_table_path(std::path::Path::new(&written_rel))
+                                && !is_binary_workspace_path(std::path::Path::new(&written_rel))
+                            {
+                                self.open_workspace_doc(&written_rel, Some(window), cx);
+                            } else {
+                                self.sync_doc_views(Some(window), cx);
+                            }
+                            self.focus_structured_post_save(None, Some(start_line), cx);
+                            self.refresh_workspace_files();
+                            self.refresh_pinned_context_cache();
+                            self.trigger_workspace_index_sync(cx);
+                            self.refresh_predictive_sources();
+                            let new_line_count = new_content.lines().count().max(1);
+                            let next_end = start_line + new_line_count - 1;
+                            if close_after {
+                                self.workspace.editing_file = None;
+                                self.workspace.editing_snippet = None;
+                                self.workspace.edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("{written_rel} ")
+                                } else {
+                                    std::mem::take(&mut self.workspace.edit_saved_draft)
+                                };
+                                self.workspace.edit_saved_draft.clear();
+                                self.set_prompt_text_at_end(next_prompt, true, window, cx);
+                                self.status_text = SharedString::from(format!(
+                                    "Spliced {written_rel} :: lines {start_line}-{next_end} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.workspace.editing_snippet = Some(ActiveSnippetEdit::LineRange {
+                                    start_line,
+                                    end_line: next_end,
+                                });
+                                self.workspace.edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved {written_rel} :: lines {start_line}-{next_end} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Save failed: {err}"));
+                        }
+                    }
+                }
                 ActiveSnippetEdit::MarkdownSection(slug) => {
                     let (norm_rel, disk_raw) = match read_workspace_file(&root, &rel) {
                         Ok(pair) => pair,
@@ -1842,7 +2322,13 @@ impl JinraiApp {
                 self.refresh_active_structured_from_doc(&norm_rel, &new_content);
                 self.refresh_active_md_sections(&norm_rel, &new_content);
                 self.doc.content = SharedString::from(new_content);
-                self.sync_doc_views(Some(window), cx);
+                if is_table_path(std::path::Path::new(&norm_rel))
+                    && !is_binary_workspace_path(std::path::Path::new(&norm_rel))
+                {
+                    self.open_workspace_doc(&norm_rel, Some(window), cx);
+                } else {
+                    self.sync_doc_views(Some(window), cx);
+                }
                 self.refresh_workspace_files();
                 self.refresh_pinned_context_cache();
                 self.trigger_workspace_index_sync(cx);
@@ -1989,6 +2475,9 @@ impl JinraiApp {
                 ActiveSnippetEdit::Structured(path) => {
                     self.focus_structured_post_save(Some(path), None, cx);
                 }
+                ActiveSnippetEdit::LineRange { start_line, .. } => {
+                    self.focus_structured_post_save(None, Some(*start_line), cx);
+                }
                 ActiveSnippetEdit::Table(_) => {
                     if let Some((sh, row, col, cell)) = saved_table_focus {
                         self.doc.active_table_sheet = sh;
@@ -2025,6 +2514,7 @@ impl JinraiApp {
     pub(crate) fn current_overlay_state(&self) -> OverlayState {
         if self.overlays.pending_delete_session.is_some()
             || self.overlays.pending_delete_turn.is_some()
+            || self.overlays.pending_fork_turn.is_some()
             || self.overlays.pending_delete_provider.is_some()
             || self.overlays.pending_clear_history.is_some()
         {
@@ -3472,6 +3962,19 @@ impl JinraiApp {
                         d.added, d.removed
                     ));
                 } else {
+                    self.doc.active_table = None;
+                    self.doc.active_table_error = None;
+                    self.doc.pending_table_action = None;
+                    self.doc.active_table_loading = false;
+                    self.doc.active_pdf = None;
+                    self.doc.active_pdf_loading = false;
+                    self.doc.active_pdf_page_image = None;
+                    self.doc.active_html = None;
+                    self.doc.active_html_section = None;
+                    self.doc.active_word = None;
+                    self.doc.active_word_section = None;
+                    self.doc.active_deck = None;
+                    self.doc.active_deck_loading = false;
                     self.doc.title = SharedString::from(norm_rel.clone());
                     self.refresh_active_structured_from_doc(&norm_rel, &req.new_content);
                     self.refresh_active_md_sections(&norm_rel, &req.new_content);
@@ -3628,6 +4131,19 @@ impl JinraiApp {
             if is_table_path(std::path::Path::new(last_rel)) {
                 self.load_table_workspace_doc(last_rel, true, window, cx);
             } else {
+                self.doc.active_table = None;
+                self.doc.active_table_error = None;
+                self.doc.pending_table_action = None;
+                self.doc.active_table_loading = false;
+                self.doc.active_pdf = None;
+                self.doc.active_pdf_loading = false;
+                self.doc.active_pdf_page_image = None;
+                self.doc.active_html = None;
+                self.doc.active_html_section = None;
+                self.doc.active_word = None;
+                self.doc.active_word_section = None;
+                self.doc.active_deck = None;
+                self.doc.active_deck_loading = false;
                 self.workspace.active_doc = Some(last_rel.clone());
                 self.doc.title = SharedString::from(last_rel.clone());
                 self.refresh_active_structured_from_doc(last_rel, last_content);
@@ -3640,6 +4156,8 @@ impl JinraiApp {
             }
         }
         self.refresh_workspace_files();
+        self.refresh_pinned_context_cache();
+        self.trigger_workspace_index_sync(cx);
         self.persist_active_workspace();
         self.refresh_predictive_sources();
 
@@ -4004,13 +4522,17 @@ impl JinraiApp {
             self.clear_workspace_pins(cx);
             return;
         }
-        if let Some(rest) = trimmed
-            .strip_prefix("off")
-            .or_else(|| trimmed.strip_prefix("remove"))
-            .or_else(|| trimmed.strip_prefix("rm"))
-            .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+        let low = trimmed.to_ascii_lowercase();
+        if let Some(prefix_len) = ["off", "remove", "rm"]
+            .iter()
+            .find(|p| {
+                low.starts_with(**p)
+                    && (trimmed.len() == p.len()
+                        || trimmed[p.len()..].starts_with(char::is_whitespace))
+            })
+            .map(|p| p.len())
         {
-            self.handle_unpin_slash_command(rest.trim(), cx);
+            self.handle_unpin_slash_command(trimmed[prefix_len..].trim(), cx);
             return;
         }
         let target = if trimmed.is_empty() {

@@ -309,8 +309,8 @@ impl JinraiApp {
                             .icon(Icon::new(IconName::Folder))
                             .label("Workspace")
                             .tooltip(sc_hint(control_tooltip("workspace-btn")))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_workspace_panel(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_workspace_panel(Some(window), cx);
                             }));
                         if self.workspace.panel_open {
                             btn.primary()
@@ -331,8 +331,8 @@ impl JinraiApp {
                             .icon(Icon::new(IconName::ALargeSmall))
                             .label("Font")
                             .tooltip(sc_hint(control_tooltip("font-modal-btn")))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_font_modal(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_font_modal(Some(window), cx);
                             }));
                         if self.overlays.font_modal_open {
                             btn.primary()
@@ -553,21 +553,39 @@ impl JinraiApp {
             .id(trigger_id)
             .test_support()
             .w_full()
-            .h(if small { px(28.) } else { px(28.) })
-            .px_2()
-            .rounded_md()
-            .bg(if is_kbd || is_active_override {
-                theme.primary.opacity(0.10)
-            } else {
-                theme.background
+            .when(is_secondary_strip_trigger, |d| {
+                d.py_0p5()
+                    .px_1p5()
+                    .rounded_sm()
+                    .bg(if is_kbd || is_active_override {
+                        theme.primary.opacity(0.08)
+                    } else {
+                        gpui_kit::gpui::transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if is_open || is_active_override || is_kbd {
+                        theme.primary.opacity(0.65)
+                    } else {
+                        theme.border.opacity(0.55)
+                    })
             })
-            .when(is_kbd, |d| d.border_2().border_color(theme.primary))
-            .when(!is_kbd, |d| {
-                d.border_1().border_color(if is_open || is_active_override {
-                    theme.primary
-                } else {
-                    theme.input
-                })
+            .when(!is_secondary_strip_trigger, |d| {
+                d.h(if small { px(28.) } else { px(28.) })
+                    .px_2()
+                    .rounded_md()
+                    .bg(if is_kbd || is_active_override {
+                        theme.primary.opacity(0.10)
+                    } else {
+                        theme.background
+                    })
+                    .when(is_kbd, |d2| d2.border_2().border_color(theme.primary))
+                    .when(!is_kbd, |d2| {
+                        d2.border_1().border_color(if is_open || is_active_override {
+                            theme.primary
+                        } else {
+                            theme.input
+                        })
+                    })
             })
             .hover(|s| s.border_color(theme.primary))
             .cursor_pointer()
@@ -623,15 +641,17 @@ impl JinraiApp {
                         label
                     }),
             )
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .xsmall()
-                    .text_color(if is_open {
-                        theme.primary
-                    } else {
-                        theme.muted_foreground
-                    }),
-            )
+            .when(!is_secondary_strip_trigger, |el| {
+                el.child(
+                    Icon::new(IconName::ChevronDown)
+                        .xsmall()
+                        .text_color(if is_open {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        }),
+                )
+            })
     }
 
 
@@ -721,7 +741,7 @@ impl JinraiApp {
         let bar_mode = self.layout.model_bar_mode;
         let is_comfy_bar = bar_mode.is_comfy();
         let (mode_badge_icon, mode_badge_label, mode_badge_inner_id) = match bar_mode {
-            ModelBarMode::Llm => (IconName::PlugZap, "LLM", "llm-bar-mode-badge"),
+            ModelBarMode::Llm => (IconName::MessageSquareText, "Chat", "llm-bar-mode-badge"),
             ModelBarMode::Comfy => (IconName::Paintbrush, "Create", "comfy-bar-mode-badge"),
             ModelBarMode::ComfyEdit => (IconName::Pencil, "Edit", "comfy-bar-mode-badge"),
             ModelBarMode::ComfyPose => (IconName::Focus, "Pose", "comfy-bar-mode-badge"),
@@ -730,7 +750,7 @@ impl JinraiApp {
         let unified_mode_btn = {
             let next_mode = bar_mode.next();
             let tip = sc_hint(&format!(
-                "Bar mode: {} — click or Alt+X → {}\nLLM → Create → Edit → Pose → Upscale",
+                "Bar mode: {} — click or Alt+X → {}\nChat → Studio (ComfyUI): Create → Edit → Pose → Upscale",
                 bar_mode.short_label(),
                 next_mode.short_label()
             ));
@@ -1430,8 +1450,8 @@ impl JinraiApp {
             .xsmall()
             .icon(Icon::new(IconName::Search))
             .tooltip(sc_hint(control_tooltip("toggle-find")))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_find_bar(cx);
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_find_bar(Some(window), cx);
             }));
         let find_btn = if self.results.find_bar_open {
             find_btn.primary()
@@ -2557,7 +2577,7 @@ impl JinraiApp {
                         if this.workspace.active_doc.is_none()
                             && this.doc.title.as_ref() == "No document open"
                         {
-                            this.toggle_workspace_panel(cx);
+                            this.toggle_workspace_panel(Some(window), cx);
                         } else {
                             this.insert_focused_dataspace_path(true, window, cx);
                         }
@@ -3171,7 +3191,7 @@ impl JinraiApp {
                         if this.workspace.active_doc.is_none()
                             && this.doc.title.as_ref() == "No document open"
                         {
-                            this.toggle_workspace_panel(cx);
+                            this.toggle_workspace_panel(Some(window), cx);
                         } else {
                             this.insert_focused_dataspace_path(true, window, cx);
                         }
@@ -3180,6 +3200,32 @@ impl JinraiApp {
             ))
             .child(file_crumb)
             .children(trail)
+            .child(
+                div()
+                    .id("jinrai-doc-breadcrumb-spacer")
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(12.))
+                    .h(px(22.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            if this.has_open_dropdown(cx)
+                                || this.overlays.swallow_pointer_until_up
+                            {
+                                return;
+                            }
+                            if ev.click_count >= 2
+                                && this.workspace.dir.is_some()
+                                && this.workspace.active_doc.is_some()
+                                && this.workspace.pending_approvals.is_empty()
+                            {
+                                this.start_edit_ws_file_in_prompt(None, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    ),
+            )
     }
 
 
@@ -3317,6 +3363,19 @@ impl JinraiApp {
         }
 
         div()
+            .id("jinrai-sidebar-pane")
+            .track_focus(&self.layout.sidebar_focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.layout.active_pane = ActivePane::Sidebar;
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.layout.sidebar_focus.contains_focused(window, cx) {
+                        this.layout.sidebar_focus.focus(window, cx);
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()

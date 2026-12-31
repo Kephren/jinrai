@@ -796,14 +796,14 @@ impl JinraiApp {
                 }
             }
             KbdFocusTarget::WorkspaceBtn => {
-                self.toggle_workspace_panel(cx);
+                self.toggle_workspace_panel(Some(window), cx);
                 if self.workspace.panel_open {
                     self.overlays.kbd_focus = Some(KbdFocusTarget::WsDirInput);
                     self.kbd_focus_apply_gpui_focus(window, cx);
                 }
             }
             KbdFocusTarget::FontsBtn => {
-                self.toggle_font_modal(cx);
+                self.toggle_font_modal(Some(window), cx);
                 if self.overlays.font_modal_open {
                     self.overlays.kbd_focus = Some(KbdFocusTarget::FontsUiPicker);
                     self.kbd_focus_apply_gpui_focus(window, cx);
@@ -847,12 +847,7 @@ impl JinraiApp {
                 self.open_picker(pk, window, cx);
             }
             KbdFocusTarget::DocExpandBtn => {
-                self.layout.maximized_pane = if self.layout.maximized_pane == Some(MaximizedPane::Document) {
-                    None
-                } else {
-                    Some(MaximizedPane::Document)
-                };
-                cx.notify();
+                self.toggle_maximize_pane(MaximizedPane::Document, window, cx);
             }
             KbdFocusTarget::DocCloseBtn => {
                 self.toggle_doc_column(cx);

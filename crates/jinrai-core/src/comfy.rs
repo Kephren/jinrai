@@ -842,9 +842,42 @@ fn trace_upstream_prompt_node(
     (None, placeholder)
 }
 
+/// Returns `true` if `prompt` contains either an explicit `{SUBJECT}` placeholder
+/// (case-insensitive) or the standalone ALL-CAPS word `SUBJECT`.
+pub fn prompt_has_pose_subject(prompt: &str) -> bool {
+    if prompt.to_ascii_uppercase().contains("{SUBJECT}") {
+        return true;
+    }
+    contains_standalone_allcaps_subject(prompt)
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn contains_standalone_allcaps_subject(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let needle = b"SUBJECT";
+    let mut i = 0usize;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let left_ok = i == 0 || !is_word_byte(bytes[i - 1]);
+            let right_ok =
+                i + needle.len() == bytes.len() || !is_word_byte(bytes[i + needle.len()]);
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Ensures a Pose workflow prompt contains the required subject interpolation placeholder
-/// (default `"{SUBJECT}"`), normalizing case-insensitive `{subject}` to exact `{SUBJECT}` and
-/// auto-prepending `"{placeholder}, "` if omitted so subject likeness never silently breaks.
+/// (default `"{SUBJECT}"`):
+/// 1. Normalizes explicit `{subject}` (any case) to exact `placeholder` (`"{SUBJECT}"`).
+/// 2. Replaces any standalone ALL-CAPS word `SUBJECT` with `placeholder` (`"{SUBJECT}"`).
+/// 3. Otherwise auto-prepends `"{placeholder}, "` so subject likeness never silently breaks.
 /// Returns `(final_prompt, was_auto_prepended)`.
 pub fn ensure_pose_subject_placeholder(prompt: &str, placeholder: &str) -> (String, bool) {
     let trimmed = prompt.trim();
@@ -856,32 +889,47 @@ pub fn ensure_pose_subject_placeholder(prompt: &str, placeholder: &str) -> (Stri
     if trimmed.is_empty() {
         return (ph.to_string(), true);
     }
-    if trimmed.contains(ph) {
-        return (trimmed.to_string(), false);
-    }
+    // Pass 1: Normalize any explicit `{subject}` (case-insensitive) to exact `ph`, AND replace
+    // any standalone ALL-CAPS `SUBJECT` not already inside braces with `ph`.
     let ph_low = ph.to_ascii_lowercase();
-    let trimmed_low = trimmed.to_ascii_lowercase();
-    if trimmed_low.contains(&ph_low) {
-        let mut out = String::with_capacity(trimmed.len());
-        let mut i = 0usize;
-        while i < trimmed.len() {
-            if i + ph_low.len() <= trimmed.len()
-                && trimmed.is_char_boundary(i)
-                && trimmed.is_char_boundary(i + ph_low.len())
-                && trimmed[i..i + ph_low.len()].eq_ignore_ascii_case(ph)
-            {
+    let has_braced = trimmed.to_ascii_lowercase().contains(&ph_low);
+    let has_allcaps = contains_standalone_allcaps_subject(trimmed);
+    if !has_braced && !has_allcaps {
+        return (format!("{ph}, {trimmed}"), true);
+    }
+
+    let bytes = trimmed.as_bytes();
+    let needle = b"SUBJECT";
+    let mut out = String::with_capacity(trimmed.len() + 8);
+    let mut i = 0usize;
+    while i < trimmed.len() {
+        if i + ph_low.len() <= trimmed.len()
+            && trimmed.is_char_boundary(i)
+            && trimmed.is_char_boundary(i + ph_low.len())
+            && trimmed[i..i + ph_low.len()].eq_ignore_ascii_case(ph)
+        {
+            out.push_str(ph);
+            i += ph_low.len();
+            continue;
+        }
+        if i + needle.len() <= bytes.len() && &bytes[i..i + needle.len()] == needle {
+            let left_ok = i == 0 || !is_word_byte(bytes[i - 1]);
+            let right_ok =
+                i + needle.len() == bytes.len() || !is_word_byte(bytes[i + needle.len()]);
+            if left_ok && right_ok {
                 out.push_str(ph);
-                i += ph_low.len();
-            } else if let Some(ch) = trimmed[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
+                i += needle.len();
+                continue;
             }
         }
-        return (out, false);
+        if let Some(ch) = trimmed[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
     }
-    (format!("{ph}, {trimmed}"), true)
+    (out, false)
 }
 
 pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
@@ -1633,6 +1681,7 @@ pub fn patch_workflow_json(
 pub struct ParsedComfyMultilineCommand {
     pub overrides: RenderOverrides,
     pub edit_resolution: Option<u32>,
+    pub source_image_hint: Option<String>,
     pub body: String,
 }
 
@@ -1696,10 +1745,25 @@ pub fn parse_comfy_multiline_command(
         Some((l1, rest)) => (l1, rest),
         None => (trimmed_start, ""),
     };
-    let header_args = first_line
+    let header_args_raw = first_line
         .split_once(char::is_whitespace)
         .map(|(_, r)| r.trim())
         .unwrap_or("");
+    // Allow lossless round-trip AND explicit targeting of `/edit-image (file.png)` &
+    // `/pose-image (file.png)` turns by capturing an optional parenthesized source-image tag on Line 1.
+    let (source_image_hint, header_args) = if (cmd_low == "/edit-image" || cmd_low == "/pose-image")
+        && header_args_raw.starts_with('(')
+        && let Some(close_idx) = header_args_raw.find(')')
+    {
+        let hint = header_args_raw[1..close_idx].trim();
+        let rest = header_args_raw[close_idx + 1..].trim();
+        (
+            (!hint.is_empty()).then(|| hint.to_string()),
+            rest,
+        )
+    } else {
+        (None, header_args_raw)
+    };
 
     let mut overrides = RenderOverrides::default();
     let mut edit_resolution: Option<u32> = None;
@@ -1802,6 +1866,7 @@ pub fn parse_comfy_multiline_command(
     Ok(ParsedComfyMultilineCommand {
         overrides,
         edit_resolution,
+        source_image_hint,
         body,
     })
 }
@@ -2780,19 +2845,19 @@ pub fn detect_natural_render_intent(prompt: &str) -> bool {
     }
     let leading_re = LEADING_CMD_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^(?:please\s+)?(?:draw|render|re-?render|reroll|re-?roll|upscale|sketch|paint|(?:generate|create|make)\s+(?:me\s+)?(?:(?:an?|\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several|a\s+few|some)\s+)?(?:(?:different|distinct|separate|random|unique|new|more|fresh|creative|various|assorted)\s+){0,2}(?:image|images|picture|pictures|photo|photos|art|artwork|illustration|illustrations|shot|shots|portrait|portraits|render|renders|variation|variations|it\s+bigger|that\s+bigger)|i\s+want(?:ed)?\s+(?:(?:\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several)\s+)?(?:(?:different|distinct|separate|random|unique)\s+){1,2}(?:images|pictures|photos|renders|illustrations|portraits|shots))\b",
+            r"(?i)^(?:please\s+)?(?:draw|render|re-?render|reroll|re-?roll|upscale|sketch|paint|(?:generate|create|make)\s+(?:me\s+)?(?:(?:an?|\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several|a\s+few|some)\s+)?(?:(?:different|distinct|separate|random|unique|new|more|fresh|creative|various|assorted|watercolor|oil|cinematic|photorealistic|retro|vintage|cyberpunk|minimalist|abstract|3d|pixel|anime|fantasy|sci-fi|dark|neon)\s+){0,3}(?:image|images|picture|pictures|photo|photos|art|artwork|artworks|illustration|illustrations|shot|shots|portrait|portraits|poster|posters|landscape|landscapes|wallpaper|wallpapers|scene|scenes|painting|paintings|drawing|drawings|render|renders|variation|variations|logo|logos|avatar|avatars|it\s+bigger|that\s+bigger)|i\s+want(?:ed)?\s+(?:(?:\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several)\s+)?(?:(?:different|distinct|separate|random|unique)\s+){1,2}(?:images|pictures|photos|renders|illustrations|portraits|shots|posters|landscapes))\b",
         )
         .unwrap()
     });
     let explicit_re = EXPLICIT_DIRECTIVE_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:send\s+(?:it|this|that)?\s*to\s+comfy(?:ui)?|try\s+(?:it|this|that)\s+in\s+comfy(?:ui)?|same\s+seed|\d+(?:\.\d+)?\s*mp)\b",
+            r"(?i)\b(?:send\s+(?:it|this|that)?\s*to\s+comfy(?:ui)?|try\s+(?:it|this|that)\s+in\s+comfy(?:ui)?|same\s+seed|[1-4](?:\.[05])?\s*mp)\b",
         )
         .unwrap()
     });
     let non_visual_re = NON_VISUAL_OBJECT_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^(?:please\s+)?(?:sketch\s+out\b|paint\s+(?:me\s+)?a\s+(?:mental\s+)?picture\s+of\s+(?:how|what|why|daily|life)\b|(?:draw|sketch|paint|render)\b.{0,50}\b(?:comparison|parallel|conclusion|distinction|architecture|schema|outline|roadmap|database|markdown|html|json|yaml|toml|xml|csv|table|flowchart|mermaid|code|function|component|template)\b)",
+            r"(?i)^(?:please\s+)?(?:sketch\s+out\b|paint\s+(?:me\s+)?a\s+(?:mental\s+)?picture\s+(?:in\s+words\s+)?of\s+(?:how|what|why|daily|life)\b|(?:draw|sketch|paint|render)\b.{0,50}\b(?:comparison|parallel|conclusion|distinction|architecture|schema|outline|roadmap|database|markdown|html|json|yaml|toml|xml|csv|table|flowchart|mermaid|code|function|component|template)\b)",
         )
         .unwrap()
     });
@@ -4924,7 +4989,22 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         assert_eq!(pose_wf.info.save_image_ids, vec!["401".to_string()]);
         assert_eq!(pose_wf.info.cache_cleaner_ids, vec!["301:520".to_string()]);
 
-        // Patching Pose auto-prepends `{SUBJECT}, ` if omitted and preserves it when present
+        // Patching Pose auto-prepends `{SUBJECT}, ` if omitted, converts standalone ALL-CAPS
+        // `SUBJECT` to `{SUBJECT}`, and preserves `{SUBJECT}` when present.
+        assert_eq!(
+            ensure_pose_subject_placeholder("Wide shot of SUBJECT leaning on a bridge", "{SUBJECT}"),
+            ("Wide shot of {SUBJECT} leaning on a bridge".to_string(), false)
+        );
+        assert_eq!(
+            ensure_pose_subject_placeholder("SUBJECT in rain, SUBJECT smiling", "{SUBJECT}"),
+            ("{SUBJECT} in rain, {SUBJECT} smiling".to_string(), false)
+        );
+        assert_eq!(
+            ensure_pose_subject_placeholder("the subject of the photo on a bridge", "{SUBJECT}"),
+            ("{SUBJECT}, the subject of the photo on a bridge".to_string(), true)
+        );
+        assert!(prompt_has_pose_subject("Wide shot of SUBJECT leaning"));
+        assert!(!prompt_has_pose_subject("the subject of the photo"));
         let raw_pose: Value =
             serde_json::from_str(&std::fs::read_to_string(&pose_wf.path).unwrap()).unwrap();
         let (patched_auto, _) = patch_workflow_json(

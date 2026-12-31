@@ -278,8 +278,10 @@ impl JinraiGrammarChecker {
         if trimmed.is_empty() {
             return Vec::new();
         }
-        // Never nag on slash commands or Vim Ex commands in Prompt!
-        if trimmed.starts_with('/') || trimmed.starts_with(':') {
+        // Never nag on single-line slash commands or Vim Ex commands; on multiline commands
+        // (e.g. `/create-image 16:9\n<caption...>`), Line 1 is masked by `is_jinrai_syntax_span`
+        // & `compute_prose_mask_for_file` while Line 2+ receives full grammar checking!
+        if !trimmed.contains('\n') && (trimmed.starts_with('/') || trimmed.starts_with(':')) {
             return Vec::new();
         }
         // In Light mode, skip very short fragments (< 3 words) like quick chat replies or tags.
@@ -593,7 +595,9 @@ impl JinraiGrammarChecker {
             spell_hints,
         );
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':') {
+        if trimmed.is_empty()
+            || (!trimmed.contains('\n') && (trimmed.starts_with('/') || trimmed.starts_with(':')))
+        {
             return out;
         }
         // Filter any Harper spans that fall inside masked non-prose regions (code, YAML keys, formulas)
@@ -785,8 +789,61 @@ fn build_merged_dictionary(personal_words: &[String]) -> Arc<MergedDictionary> {
     Arc::new(merged)
 }
 
+/// Core everyday grammar & homophone rules tagged `LintKind::WordChoice` in Harper 3.2 that
+/// users expect Light & Standard grammar checking to catch (not stylistic synonym advice).
+const CORE_WORDCHOICE_GRAMMAR_RULES: &[&str] = &[
+    "ToTwoToo",
+    "LetsConfusion",
+    "PronounContraction",
+    "PossessiveYour",
+    "ModalOf",
+    "InflectedVerbAfterTo",
+    "ProgressiveNeedsBe",
+    "PronounAre",
+    "MissingTo",
+    "NounVerbConfusion",
+    "CompoundNouns",
+    "ThereOwn",
+    "Theres",
+    "Everyday",
+    "DespiteOf",
+    "ApartFrom",
+    "WrongNegative",
+    "SomeWithoutArticle",
+    "TakeSerious",
+    "HopeYoure",
+    "RogueRouge",
+    "WaistWaste",
+];
+
+/// Pedantic or noisy rules muted in `Standard` so everyday writing stays calm and high-signal.
+const STANDARD_MUTED_NOISE_RULES: &[&str] = &[
+    "LongSentences",
+    "AvoidCurses",
+    "ExpandMemoryShorthands",
+    "ExpandTimeShorthands",
+    "ExpandPeople",
+    "ExpandFavourite",
+    "HelloGreeting",
+    "Regionalisms",
+    "FillerWords",
+    "Hedging",
+    "UseEllipsisCharacter",
+    "NumericRangeEnDash",
+];
+
+/// Overly opinionated rules muted by default even in `Strict` (units like GB/MB/min, mild curses).
+const STRICT_DEFAULT_MUTED_RULES: &[&str] = &[
+    "AvoidCurses",
+    "ExpandMemoryShorthands",
+    "ExpandTimeShorthands",
+];
+
 fn lint_allowed_in_mode(kind: LintKind, rule_name: &str, mode: GrammarMode) -> bool {
-    if kind == LintKind::Spelling {
+    // Single-word `SpellCheck` is already disabled via `set_rule_enabled("SpellCheck", false)`
+    // when Hunspell is active; do NOT blanket-drop `LintKind::Spelling` so Harper's 54+ multi-word
+    // phrase/eggcorn rules survive cleanly!
+    if rule_name.eq_ignore_ascii_case("SpellCheck") {
         return false;
     }
     match mode {
@@ -794,7 +851,8 @@ fn lint_allowed_in_mode(kind: LintKind, rule_name: &str, mode: GrammarMode) -> b
             if matches!(
                 rule_name,
                 "SentenceCapitalization" | "LongSentences" | "Spaces" | "OxfordComma"
-            ) {
+            ) || STANDARD_MUTED_NOISE_RULES.contains(&rule_name)
+            {
                 return false;
             }
             matches!(
@@ -807,21 +865,35 @@ fn lint_allowed_in_mode(kind: LintKind, rule_name: &str, mode: GrammarMode) -> b
                     | LintKind::Repetition
                     | LintKind::Typo
                     | LintKind::WordOrder
-            ) || matches!(
-                rule_name,
-                "AnA" | "UnclosedQuotes" | "Matcher" | "WrongQuotes" | "CorrectNumberSuffix"
+            ) || CORE_WORDCHOICE_GRAMMAR_RULES.contains(&rule_name)
+                || matches!(
+                    rule_name,
+                    "AnA"
+                        | "UnclosedQuotes"
+                        | "CorrectNumberSuffix"
+                        | "ItsContraction"
+                        | "ThenThan"
+                        | "DoubleModal"
+                        | "MissingPreposition"
+                )
+        }
+        GrammarMode::Standard => {
+            if STANDARD_MUTED_NOISE_RULES.contains(&rule_name) {
+                return false;
+            }
+            if kind == LintKind::WordChoice {
+                return CORE_WORDCHOICE_GRAMMAR_RULES.contains(&rule_name);
+            }
+            !matches!(
+                kind,
+                LintKind::Style
+                    | LintKind::Enhancement
+                    | LintKind::Readability
+                    | LintKind::Redundancy
+                    | LintKind::Regionalism
             )
         }
-        GrammarMode::Standard => !matches!(
-            kind,
-            LintKind::Style
-                | LintKind::Enhancement
-                | LintKind::Readability
-                | LintKind::Redundancy
-                | LintKind::WordChoice
-                | LintKind::Regionalism
-        ),
-        GrammarMode::Strict => true,
+        GrammarMode::Strict => !STRICT_DEFAULT_MUTED_RULES.contains(&rule_name),
     }
 }
 
@@ -928,11 +1000,20 @@ fn is_jinrai_syntax_span(text: &str, range: &Range<usize>) -> bool {
         .map(|i| range.end + i)
         .unwrap_or(line_end);
     let tok = &text[tok_start..tok_end];
+    let stripped_punct =
+        tok.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | '"' | '\''));
+    let is_placeholder = stripped_punct.starts_with('{')
+        && stripped_punct.ends_with('}')
+        && stripped_punct.len() >= 3
+        && stripped_punct[1..stripped_punct.len() - 1]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
     tok.starts_with('@')
         || tok.contains("::")
         || tok.contains("://")
         || tok.starts_with('/')
         || tok.starts_with("~/")
+        || is_placeholder
 }
 
 fn extract_context_snippet(chars: &[char], start: usize, end: usize) -> String {
@@ -1245,5 +1326,74 @@ mod tests {
         assert!(issues4
             .iter()
             .any(|i| &text4[i.byte_range.clone()] == "the the"));
+    }
+
+    #[test]
+    fn phase_1_4b_grammar_calibration_and_multiline_command_body() {
+        let checker = JinraiGrammarChecker::new(GrammarDialect::American, vec![]);
+
+        // 1. Light & Standard must catch everyday grammar/homophone errors (previously dropped by WordChoice)
+        for sample in [
+            "He is to fast.",
+            "Lets proceed with the plan.",
+            "We is ready.",
+            "I want go home.",
+            "He could of won.",
+        ] {
+            let light = checker.check_text(sample, GrammarMode::Light, &[], false, None);
+            let std = checker.check_text(sample, GrammarMode::Standard, &[], false, None);
+            assert!(
+                !light.is_empty(),
+                "Light mode must flag everyday error in {sample:?}"
+            );
+            assert!(
+                !std.is_empty(),
+                "Standard mode must flag everyday error in {sample:?}"
+            );
+        }
+
+        // 2. Standard must stay calm on benign shorthands, ranges, ellipses, placeholders, and long clean sentences
+        let calm = "Wait... check pages 1-5 because the GPU needs 16 GB in 5 min for {SUBJECT}.";
+        let std_calm = checker.check_text(calm, GrammarMode::Standard, &[], false, None);
+        assert!(
+            std_calm.is_empty(),
+            "Standard mode must not nag on benign shorthands/ranges/ellipsis/placeholder: {std_calm:?}"
+        );
+
+        let long_clean = "When the evening train finally arrived at the quiet mountain station, several passengers stepped onto the wooden platform with lanterns in hand and watched the mist drift gently across the dark valley below while distant church bells echoed through the cool autumn air.";
+        let std_long = checker.check_text(long_clean, GrammarMode::Standard, &[], false, None);
+        assert!(
+            !std_long.iter().any(|i| i.rule_name == "LongSentences"),
+            "Standard mode must not nag on LongSentences: {std_long:?}"
+        );
+
+        // 3. Strict keeps GB/min muted by default
+        let strict_units = checker.check_text(
+            "The model uses 16 GB in 5 min.",
+            GrammarMode::Strict,
+            &[],
+            false,
+            None,
+        );
+        assert!(
+            !strict_units.iter().any(|i| matches!(
+                i.rule_name.as_str(),
+                "ExpandMemoryShorthands" | "ExpandTimeShorthands"
+            )),
+            "Strict mode must keep memory/time shorthands muted: {strict_units:?}"
+        );
+
+        // 4. Multiline `/create-image` body on Line 2+ IS checked while Line 1 header is skipped
+        let cmd = "/create-image 16:9 2mp\nHe is to fast and this is an test.";
+        let cmd_issues = checker.check_text(cmd, GrammarMode::Standard, &[], false, None);
+        let nl = cmd.find('\n').unwrap();
+        assert!(
+            !cmd_issues.is_empty(),
+            "Line 2+ prose of multiline slash command must be grammar-checked"
+        );
+        assert!(
+            cmd_issues.iter().all(|i| i.byte_range.start > nl),
+            "Line 1 header of multiline slash command must never be flagged: {cmd_issues:?}"
+        );
     }
 }

@@ -13,7 +13,7 @@ When a local **Workspace** folder is attached to this session, you can collabora
 
 ## Writing & Updating Documents
 - **NEVER claim you edited or saved a file unless you output a `jinrai-file` fenced block** in your reply. Jinrai parses that fenced block to present an interactive Approval/Diff confirmation bar (or apply it directly in YOLO mode) and refresh the Document pane.
-- Whenever the user asks to update, rename, fix, add to, or create a workspace file, briefly explain the change and then output the **COMPLETE** updated file inside ONE fenced block formatted **EXACTLY** like:
+- Whenever the user asks to update, rename, fix, add to, or create one or more workspace files, briefly explain the change and then output EACH file's **COMPLETE** content inside its own fenced block formatted **EXACTLY** like (you may emit multiple `jinrai-file` blocks in a single reply):
 
 ````markdown
 ```jinrai-file path="relative/file.md"

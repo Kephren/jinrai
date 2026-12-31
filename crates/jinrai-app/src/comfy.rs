@@ -32,6 +32,7 @@ impl JinraiApp {
                 .await
                 .unwrap_or(0);
             if generated > 0 {
+                invalidate_markdown_image_cache();
                 let _ = this.update(cx, |_app, cx| {
                     cx.notify();
                 });
@@ -1031,7 +1032,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
     pub(crate) fn is_pose_prompt_context_active(&self, prompt: &str) -> bool {
         if !self.comfy.posing_source_images.is_empty()
             || self.layout.model_bar_mode == ModelBarMode::ComfyPose
-            || prompt.to_ascii_uppercase().contains("{SUBJECT}")
+            || prompt_has_pose_subject(prompt)
         {
             return true;
         }
@@ -1372,6 +1373,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             .or_else(|| self.active_comfy_edit_workflow_stem())
             .unwrap_or_else(|| "no edit workflow".to_string());
         self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        self.sync_prompt_placeholder(window, cx);
         self.status_text = SharedString::from(sc_hint(&format!(
             "Editing {fname} ({wf_lbl}) — type your edit & press Ctrl+Enter (Esc exits)"
         )));
@@ -1424,7 +1426,13 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             self.turns.push(turn);
             self.sync_results_views(Some(window), cx);
         }
-        self.edit_image_in_comfy(edit_src, instruction, None, None, None, cx);
+        let wf_ov = self.comfy.edit_override_workflow.take();
+        let res_ov = self.comfy.edit_override_res.take();
+        if self.comfy.editing_source_image.take().is_some() {
+            self.restore_bar_mode_after_staged_clear(Some(window), cx);
+            self.sync_prompt_placeholder(window, cx);
+        }
+        self.edit_image_in_comfy(edit_src, instruction, wf_ov, res_ov, None, cx);
     }
 
     pub(crate) fn clear_edit_image_source(
@@ -1435,7 +1443,12 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         if self.comfy.editing_source_image.take().is_some() {
             self.comfy.edit_override_workflow = None;
             self.comfy.edit_override_res = None;
-            self.restore_bar_mode_after_staged_clear(window, cx);
+            if let Some(win) = window {
+                self.restore_bar_mode_after_staged_clear(Some(win), cx);
+                self.sync_prompt_placeholder(win, cx);
+            } else {
+                self.restore_bar_mode_after_staged_clear(None, cx);
+            }
             self.status_text = SharedString::from("Cleared Image Edit source");
             cx.notify();
         }
@@ -1654,7 +1667,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         });
 
         let wf_label = wf.stem.clone();
-        let orig_source = source_path;
+        let _ = source_path;
         cx.spawn(async move |this, cx| {
             while let Some(prog) = progress_rx.recv().await {
                 if this
@@ -1689,10 +1702,6 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                                     &session_id,
                                     Some(&first_out.path.to_string_lossy()),
                                 );
-                            }
-                            // Option 1: chain editing — advance editing_source_image to the newest edited output!
-                            if app.comfy.editing_source_image.as_ref() == Some(&orig_source) {
-                                app.comfy.editing_source_image = Some(first_out.path.clone());
                             }
                         }
                         let md = format_rendered_images_markdown(&images, &prompt_text);
@@ -1816,6 +1825,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         }
         self.deck.selects_dirty = true;
         self.refresh_deck_items();
+        self.refresh_predictive_sources();
         self.hydrate_visible_deck_items(cx);
         self.prompt.intent_override = IntentOverride::Auto;
         if !self.comfy.diffusion_enabled {
@@ -1836,9 +1846,10 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             .unwrap_or("image");
         self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         self.status_text = SharedString::from(sc_hint(&format!(
-            "Pose mode ({wf_lbl}): {first_name}{} — include {{SUBJECT}} (auto-prepended if omitted) & press Ctrl+Enter",
+            "Pose mode ({wf_lbl}): {first_name}{} — write SUBJECT in ALL CAPS where the reference belongs (auto-prepended if omitted) & press Ctrl+Enter",
             if cnt > 1 { format!(" +{}", cnt - 1) } else { String::new() }
         )));
+        self.sync_prompt_placeholder(window, cx);
         cx.notify();
     }
 
@@ -1920,34 +1931,15 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             self.comfy.posing_source_images.clear();
             self.comfy.pose_override_workflow = None;
             self.comfy.pose_override_ar = None;
-            self.restore_bar_mode_after_staged_clear(window, cx);
+            if let Some(win) = window {
+                self.restore_bar_mode_after_staged_clear(Some(win), cx);
+                self.sync_prompt_placeholder(win, cx);
+            } else {
+                self.restore_bar_mode_after_staged_clear(None, cx);
+            }
             self.status_text = SharedString::from("Cleared Image Pose subject(s)");
             cx.notify();
         }
-    }
-
-    /// Inserts `{SUBJECT}, ` at the start of Prompt (or focuses Prompt if already present).
-    pub(crate) fn insert_pose_subject_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cur = self.prompt.input.read(cx).value().to_string();
-        if cur.to_ascii_uppercase().contains("{SUBJECT}") {
-            self.status_text = SharedString::from("Prompt already contains {SUBJECT}");
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-            cx.notify();
-            return;
-        }
-        let next = if cur.trim().is_empty() {
-            "{SUBJECT}, ".to_string()
-        } else {
-            format!("{{SUBJECT}}, {}", cur.trim_start())
-        };
-        let end_pos = next.len();
-        self.prompt.input.update(cx, |ed, cx| {
-            ed.set_value(next, window, cx);
-            ed.set_selections(vec![(end_pos..end_pos, false)], cx);
-            ed.focus(window, cx);
-        });
-        self.on_prompt_changed(cx);
-        cx.notify();
     }
 
     pub(crate) fn resolve_target_pose_images(&self) -> Vec<PathBuf> {
@@ -2006,6 +1998,22 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         ) {
             self.turns.push(turn);
             self.sync_results_views(Some(window), cx);
+        }
+        let mut overrides = overrides;
+        if !self.comfy.posing_source_images.is_empty() {
+            if overrides.workflow.is_none() {
+                overrides.workflow = self.comfy.pose_override_workflow.take();
+            } else {
+                self.comfy.pose_override_workflow = None;
+            }
+            if overrides.aspect_ratio.is_none() {
+                overrides.aspect_ratio = self.comfy.pose_override_ar.take();
+            } else {
+                self.comfy.pose_override_ar = None;
+            }
+            self.comfy.posing_source_images.clear();
+            self.restore_bar_mode_after_staged_clear(Some(window), cx);
+            self.sync_prompt_placeholder(window, cx);
         }
         self.pose_image_in_comfy(source_paths, final_prompt, overrides, cx);
     }
@@ -3558,7 +3566,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             ModelBarMode::Comfy => return WorkflowRole::Create,
             ModelBarMode::Llm => {}
         }
-        if prompt_text.to_ascii_uppercase().contains("{SUBJECT}")
+        if prompt_has_pose_subject(prompt_text)
             && self.resolve_target_active_image().is_some()
         {
             return WorkflowRole::Pose;
@@ -4600,6 +4608,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             s.active_comfy_image = path_str;
         }
         self.comfy.active_image = clean;
+        self.sync_session_image_slots();
         cx.notify();
     }
 
@@ -4697,7 +4706,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         }
         self.set_active_comfy_prompt(Some(cleaned), ActivePromptSource::User, cx);
         self.status_text = SharedString::from(
-            "Pinned Prompt as Active Directive — LLM will use your edits on refinement follow-ups",
+            "Set Prompt as Active Directive — Chat will use your edits on refinement follow-ups",
         );
         cx.notify();
     }

@@ -856,7 +856,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(
             window
-                .find("help-row-Model Bar, ComfyUI & Modals-11")
+                .find("help-row-Model Bar, Studio & Modals-11")
                 .visible()
         );
 
@@ -2231,7 +2231,8 @@ fn phase23_app_guide_fts_slash_guide_f1_tab_and_global_search(cx: &mut TestAppCo
                 "expected grounded guide card with deep links, got:\n{last_reply}"
             );
 
-            // 4. Deep-link execution: jinrai://guide-yank/ loads command into Prompt; jinrai://guide-open/ jumps UI
+            // 4. Deep-link execution: jinrai://guide-yank/ enters command mode (docked header);
+            //    jinrai://guide-open/ jumps UI
             app_entity.update(cx, |app, cx| {
                 let uri = format!(
                     "jinrai://guide-yank/{}",
@@ -2240,15 +2241,19 @@ fn phase23_app_guide_fts_slash_guide_f1_tab_and_global_search(cx: &mut TestAppCo
                 app.handle_markdown_link_click(&uri, window, cx);
             });
             window.render_frame(cx);
-            assert!(
+            assert_eq!(
                 app_entity
                     .read(cx)
                     .prompt
-                    .input
-                    .read(cx)
-                    .value()
-                    .contains("/undo-edit"),
-                "expected guide-yank deep link to yank /undo-edit into Prompt"
+                    .armed_action
+                    .as_ref()
+                    .map(|a| a.cmd),
+                Some("/history"),
+                "expected guide-yank deep link for /undo-edit alias to prime canonical /history in command mode"
+            );
+            assert!(
+                app_entity.read(cx).prompt.input.read(cx).value().is_empty(),
+                "guide-yank must keep Prompt clean of raw /undo-edit text"
             );
 
             app_entity.update(cx, |app, cx| {
@@ -2315,16 +2320,23 @@ fn phase23_app_guide_fts_slash_guide_f1_tab_and_global_search(cx: &mut TestAppCo
             window.click("guide-pb-act-playbook-table-filter-chart-1", cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).overlays.help_modal.is_none());
-            assert!(
-                app_entity
-                    .read(cx)
+            {
+                let app = app_entity.read(cx);
+                let act = app
                     .prompt
-                    .input
-                    .read(cx)
-                    .value()
-                    .contains("/chart bar"),
-                "expected Playbook action chip to yank /chart bar into Prompt"
-            );
+                    .armed_action
+                    .as_ref()
+                    .expect("Playbook action chip must prime /chart in command mode");
+                assert_eq!(act.cmd, "/chart");
+                assert_eq!(
+                    act.params
+                        .iter()
+                        .find(|p| p.name == "type")
+                        .and_then(|p| p.value.as_deref()),
+                    Some("bar"),
+                    "Playbook action chip must pre-fill `type=bar` in command mode"
+                );
+            }
 
             // 6. Ctrl+Shift+F Global Search surfaces compact App Guide group (both unified and `guide:` prefix)
             app_entity.update(cx, |app, cx| {
@@ -2451,7 +2463,7 @@ fn global_shortcuts_survive_popover_close_modal_close_and_focus_loss(cx: &mut Te
 
         // 4. Open Font modal, close via Done button -> F1 must still fire immediately!
         app_entity.update(cx, |app, cx| {
-            app.toggle_font_modal(cx);
+            app.toggle_font_modal(Some(window), cx);
         });
         window.render_frame(cx);
         assert!(app_entity.read(cx).overlays.font_modal_open);
@@ -2862,20 +2874,27 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
                 "keep my prompt intact"
             );
 
-            // 5. `/` opens the trimmed categorized slash menu (34 canonical commands, aliases hidden)
+            // 5. `/` opens the unified cursor command popover (`↓` lists all 42 canonical commands A–Z, aliases hidden)
             app_entity.update(cx, |app, cx| {
-                app.set_prompt_text_at_end("/".into(), true, window, cx);
-                app.on_prompt_changed(cx);
+                app.set_prompt_text_at_end(String::new(), true, window, cx);
             });
             window.render_frame(cx);
-            assert!(window.find("jinrai-slash-popup").visible());
-            assert!(window.find("slash-hit-0").visible());
+            window.press("/", cx);
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-command-palette-modal").visible());
+            assert!(window.find(("jinrai-palette-row", 0usize)).visible());
             {
                 let app = app_entity.read(cx);
-                assert_eq!(app.prompt.slash_matches.len(), 42);
-                assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/unpin"));
-                assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/undo-edit"));
+                assert_eq!(app.prompt.command_palette_matches.len(), 42);
+                assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/unpin"));
+                assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/undo-edit"));
+                assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/edit"));
+                assert!(app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/edit-file"));
             }
+            window.press("escape", cx);
+            window.render_frame(cx);
 
             app_entity.update(cx, |app, cx| {
                 app.send_prompt_from_text("/guide --fast timeline".to_string(), true, window, cx);
@@ -4023,13 +4042,14 @@ fn slash_commands_help_popover_filters_categories_and_yanks_multiline_examples(
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
-        // 1. Typing "/" opens slash popup with the `?` Slash Commands Help trigger
+        // 1. Typing "/" opens unified cursor command popover with the `?` Slash Commands Help trigger
         app_entity.update(cx, |app, cx| {
-            app.set_prompt_text_at_end("/".into(), true, window, cx);
-            app.on_prompt_changed(cx);
+            app.set_prompt_text_at_end(String::new(), true, window, cx);
         });
         window.render_frame(cx);
-        assert!(window.find("jinrai-slash-popup").visible());
+        window.press("/", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-command-palette-modal").visible());
         assert!(window.find("slash-help-btn").visible());
 
         // 2. Clicking `?` inside `/` popup opens the dedicated Slash Commands Help popover
@@ -4048,15 +4068,30 @@ fn slash_commands_help_popover_filters_categories_and_yanks_multiline_examples(
         assert!(window.find("help-cmd-card-edit-image").visible());
         assert!(window.try_find("help-cmd-card-export").is_none());
 
-        // 4. Clicking an example card closes the popover and yanks the multiline command into Prompt
+        // 4. Clicking an example card closes the popover and enters command mode (docked `/edit-image`
+        //    header + clean plain-text body in Prompt, never raw `/edit-image` text in Prompt!)
         window.click("help-cmd-ex-edit-image-0", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).overlays.help_modal.is_none());
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .map(|a| a.cmd),
+            Some("/edit-image")
+        );
         let yanked = app_entity.read(cx).prompt.input.read(cx).value().to_string();
         assert!(
-            yanked.starts_with("/edit-image") && yanked.contains('\n'),
-            "expected multiline /edit-image example yanked into Prompt, got: {yanked:?}"
+            !yanked.starts_with('/') && yanked.contains("weathered olive canvas"),
+            "expected clean /edit-image body in Prompt (command primed in header), got: {yanked:?}"
         );
+        // Pressing Esc disarms command mode cleanly before step 5
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.armed_action.is_none());
 
         // 5. Typing `/commands` and submitting via Ctrl+Enter opens Commands Help directly
         app_entity.update(cx, |app, cx| {
@@ -4336,6 +4371,13 @@ fn phase_1_3b_multimodal_vision_strip_flip_paste_active_eye_and_256k_ctx(
         assert!(window.find("rail-attach-image-btn").visible());
 
         // 2. Clicking Active Image `👁` button attaches it for Vision chat (explicit attach only)
+        app_entity.update(cx, |app, cx| {
+            app.set_active_comfy_prompt(
+                Some("Dramatic portrait under amber streetlamp".into()),
+                ActivePromptSource::User,
+                cx,
+            );
+        });
         window.click("active-image-vision-btn", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-vision-attach-bar").visible());
@@ -4345,6 +4387,40 @@ fn phase_1_3b_multimodal_vision_strip_flip_paste_active_eye_and_256k_ctx(
         assert!(window.find("vision-action-critique-btn").visible());
         assert!(window.find("vision-action-reverse-btn").visible());
         assert!(window.find("vision-flip-to-edit-btn").visible());
+        assert!(window.find("vision-attach-clear-btn").visible());
+        // Geometry alignment across Vision, Active Image, and Active Directive pinned rows:
+        // - Leading heading icons share identical x coordinate
+        // - Active Image thumbnail sits AFTER heading icon and directly BEFORE filename
+        // - Far-right close (`X`) buttons share identical right edge with breathing room from action buttons
+        {
+            let v_icon = window.find("vision-heading-icon").bounds();
+            let ai_icon = window.find("active-image-heading-icon").bounds();
+            let ap_icon = window.find("active-prompt-heading-icon").bounds();
+            assert!(
+                (v_icon.origin.x - ai_icon.origin.x).abs() <= px(1.0)
+                    && (ai_icon.origin.x - ap_icon.origin.x).abs() <= px(1.0),
+                "Pinned row heading icons must align vertically: vision={v_icon:?}, active_img={ai_icon:?}, active_dir={ap_icon:?}"
+            );
+            let ai_thumb = window.find("active-image-thumb").bounds();
+            let ai_fname = window.find("active-image-filename").bounds();
+            assert!(
+                ai_icon.right() < ai_thumb.origin.x && ai_thumb.right() <= ai_fname.origin.x + px(1.0),
+                "Active Image thumbnail must sit after heading and directly before filename: icon={ai_icon:?}, thumb={ai_thumb:?}, fname={ai_fname:?}"
+            );
+            let v_close = window.find("vision-attach-clear-btn").bounds();
+            let ai_close = window.find("active-image-clear-btn").bounds();
+            let ap_close = window.find("active-prompt-clear-btn").bounds();
+            assert!(
+                (v_close.right() - ai_close.right()).abs() <= px(1.0)
+                    && (ai_close.right() - ap_close.right()).abs() <= px(1.0),
+                "Pinned row far-right close buttons must align vertically: vision={v_close:?}, active_img={ai_close:?}, active_dir={ap_close:?}"
+            );
+            let ai_up = window.find("active-image-upscale-btn").bounds();
+            assert!(
+                ai_close.origin.x - ai_up.right() >= px(8.0),
+                "Close button must have visible breathing room after action buttons: upscale={ai_up:?}, close={ai_close:?}"
+            );
+        }
         {
             let app = app_entity.read(cx);
             assert_eq!(app.prompt.vision_images.len(), 1);
@@ -4395,6 +4471,18 @@ fn phase_1_3b_multimodal_vision_strip_flip_paste_active_eye_and_256k_ctx(
             );
         });
         window.render_frame(cx);
+        assert!(window.find("img-ctx-sec-studio").visible());
+        assert!(window.find("img-ctx-sec-vision").visible());
+        assert!(window.find("img-ctx-sec-compare").visible());
+        assert!(window.find("img-ctx-sec-file").visible());
+        assert!(
+            window.find("img-ctx-sec-studio").bounds().origin.y
+                < window.find("img-ctx-edit-image").bounds().origin.y
+                && window.find("img-ctx-edit-image").bounds().origin.y
+                    < window.find("img-ctx-sec-vision").bounds().origin.y
+                && window.find("img-ctx-sec-vision").bounds().origin.y
+                    < window.find("img-ctx-ask-vision").bounds().origin.y
+        );
         assert!(window.find("img-ctx-ask-vision").visible());
         assert!(window.find("img-ctx-vision-describe").visible());
         assert!(window.find("img-ctx-vision-critique").visible());
@@ -4693,6 +4781,1194 @@ fn phase_1_3b_multimodal_vision_strip_flip_paste_active_eye_and_256k_ctx(
                 .any(|h| h.id == "cmd:/compare")
         });
         assert!(has_cmp_cmd, "/compare must be searchable in app_guide_fts");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_4a_unified_pane_focus_alt_f_shadowed_shortcuts_and_perf_caches(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-p14a-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.create_new_session(window, cx);
+            app.layout.doc_col_open = true;
+            app.layout.collage_mode = true;
+            app.layout.sidebar_open = true;
+            app.layout.timeline_open = true;
+            app.session_sort_by = SessionSortBy::Manual;
+            app.reload_sessions_sorted();
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        let alt_f = if cfg!(target_os = "macos") {
+            "cmd-alt-f"
+        } else {
+            "alt-f"
+        };
+        let stop_key = if cfg!(target_os = "macos") {
+            "cmd-."
+        } else {
+            "ctrl-."
+        };
+        let move_up_key = if cfg!(target_os = "macos") {
+            "cmd-alt-shift-up"
+        } else {
+            "alt-shift-up"
+        };
+        let find_key = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+        let ws_key = if cfg!(target_os = "macos") {
+            "cmd-alt-w"
+        } else {
+            "alt-w"
+        };
+
+        // 1. Unified active_pane focus + deterministic Alt+F expand/restore across panes
+        app_entity.update(cx, |app, cx| {
+            app.focus_pane(ActivePane::Results, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.active_pane, ActivePane::Results);
+        window.press(alt_f, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.maximized_pane,
+            Some(MaximizedPane::Results)
+        );
+        window.press(alt_f, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.maximized_pane, None);
+
+        app_entity.update(cx, |app, cx| {
+            app.focus_pane(ActivePane::Document, window, cx);
+        });
+        window.render_frame(cx);
+        window.press(alt_f, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.maximized_pane,
+            Some(MaximizedPane::Document)
+        );
+        window.press(alt_f, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.maximized_pane, None);
+
+        // 2. Esc in Deck returns focus to Prompt cleanly
+        app_entity.update(cx, |app, cx| {
+            app.focus_pane(ActivePane::Deck, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).deck.focus_handle.is_focused(window));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+
+        // 3. Shadowed shortcuts from Prompt: Ctrl+. stops generation, Alt+Shift+Up moves session
+        let cancel = Arc::new(AtomicBool::new(false));
+        app_entity.update(cx, |app, cx| {
+            app.llm.busy = true;
+            app.llm.cancel_flag = Some(cancel.clone());
+            cx.notify();
+        });
+        window.press(stop_key, cx);
+        window.render_frame(cx);
+        assert!(cancel.load(Ordering::Relaxed));
+        app_entity.update(cx, |app, _| {
+            app.llm.busy = false;
+            app.llm.cancel_flag = None;
+        });
+
+        let before_id = app_entity.read(cx).active_session_id.clone();
+        let before_pos = app_entity
+            .read(cx)
+            .sessions
+            .iter()
+            .position(|s| s.id == before_id)
+            .unwrap();
+        if before_pos > 0 {
+            window.press(move_up_key, cx);
+            window.render_frame(cx);
+            let after_pos = app_entity
+                .read(cx)
+                .sessions
+                .iter()
+                .position(|s| s.id == before_id)
+                .unwrap();
+            assert_eq!(after_pos, before_pos - 1);
+        }
+
+        // 4. Focus-on-open for Find & Workspace modal
+        window.press(find_key, cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results.find_bar_open);
+        assert!(
+            app_entity
+                .read(cx)
+                .results
+                .find_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).results.find_bar_open);
+
+        window.press(ws_key, cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).workspace.panel_open);
+        assert!(
+            app_entity
+                .read(cx)
+                .workspace
+                .dir_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).workspace.panel_open);
+
+        // 5. Streaming transcript static prefix cache matches full rebuild byte-for-byte
+        app_entity.update(cx, |app, _| {
+            let sid = app.active_session_id.clone();
+            let t = app
+                .store
+                .append_turn(&sid, "user", "Hello static prefix", "", "")
+                .unwrap();
+            app.turns.push(t);
+            app.llm.busy = true;
+            app.llm.streaming_content = "Streaming token 1".to_string();
+            let cached1 = app.build_transcript_markdown_cached();
+            let full1 = app.build_transcript_markdown();
+            assert_eq!(cached1, full1);
+            let sig1 = app.results.cached_static_prefix_sig;
+            assert_ne!(sig1, 0);
+
+            app.llm.streaming_content.push_str(" token 2");
+            let cached2 = app.build_transcript_markdown_cached();
+            let full2 = app.build_transcript_markdown();
+            assert_eq!(cached2, full2);
+            assert_eq!(app.results.cached_static_prefix_sig, sig1);
+            app.llm.busy = false;
+            app.llm.streaming_content.clear();
+        });
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_4b_command_palette_and_hairline_action_row(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-p14b-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("alpha/beta hello", window, cx);
+                ed.set_selections(vec![(16..16, false)], cx);
+                ed.focus(window, cx);
+            });
+        });
+        window.render_frame(cx);
+
+        // 1. Plain text with `/` never hijacks or opens Command Palette
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
+
+        // Prompt header alignment invariant: Session dropdown right edge aligns flush with the
+        // Prompt editor box right edge, and Maximize button aligns squarely over the options rail!
+        let prompt_b = window.find("jinrai-prompt-wrap").bounds();
+        let session_b = window.find("session-select").bounds();
+        let rail_b = window.find("jinrai-prompt-rail").bounds();
+        let expand_b = window.find("prompt-expand-btn").bounds();
+        assert!(
+            (f32::from(session_b.right()) - f32::from(prompt_b.right())).abs() <= 1.5,
+            "Session dropdown right edge ({:?}) must align with Prompt box right edge ({:?})",
+            session_b.right(),
+            prompt_b.right()
+        );
+        assert!(
+            expand_b.left() >= rail_b.left() - px(1.5)
+                && expand_b.right() <= rail_b.right() + px(1.5),
+            "Maximize button ({:?}..{:?}) must align within the options rail column ({:?}..{:?})",
+            expand_b.left(),
+            expand_b.right(),
+            rail_b.left(),
+            rail_b.right()
+        );
+
+        // 2. Ctrl+Space mid-word (`"hello|"`) must NOT open Command Palette
+        let open_pred = if cfg!(target_os = "macos") {
+            "cmd-shift-space"
+        } else {
+            "ctrl-space"
+        };
+        window.press(open_pred, cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).prompt.command_palette_open,
+            "Ctrl+Space mid-word must keep Quick-Fix/completions instead of opening Command Palette"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 3. Ctrl+Space after whitespace stays strictly autocomplete/spelling (NEVER hijacking into
+        //    Command Popover), while Ctrl+K (and `/` at whitespace boundary) opens cursor-anchored
+        //    Command Popover in instruction-only mode (ZERO 42-command noise dump when empty!)
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("alpha/beta hello ", window, cx);
+                ed.set_selections(vec![(17..17, false)], cx);
+                ed.focus(window, cx);
+            });
+        });
+        window.render_frame(cx);
+        let prompt_h_before = app_entity.read(cx).effective_prompt_panel_height();
+        window.press(open_pred, cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).prompt.command_palette_open,
+            "Option A: Ctrl+Space must stay strictly autocomplete/spell and never open Command Popover"
+        );
+        let open_palette = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
+        window.press(open_palette, cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.command_palette_open,
+            "Ctrl+K must open cursor-anchored Command Popover"
+        );
+        assert!(
+            app_entity.read(cx).prompt.command_palette_matches.is_empty(),
+            "Empty Command Popover must show instructions only, never dump all 42 commands"
+        );
+        assert!(window.find("jinrai-command-palette-hint").visible());
+        let anchor_at_open = app_entity
+            .read(cx)
+            .prompt
+            .command_palette_anchor
+            .expect("anchor must be frozen on open");
+
+        // 4. Negative invariant: Down opens browse-on-demand, Ctrl+J/Ctrl+K navigate, anchor NEVER jumps, and Prompt text never mutates
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.command_palette_anchor,
+            Some(anchor_at_open),
+            "Popover anchor must remain frozen while results expand/shrink"
+        );
+        assert!(
+            !app_entity.read(cx).prompt.command_palette_matches.is_empty(),
+            "Explicit Down must allow browsing commands on demand"
+        );
+        assert_eq!(app_entity.read(cx).prompt.command_palette_idx, 0);
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.command_palette_idx, 1);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.command_palette_idx, 0);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "alpha/beta hello ",
+            "Popover navigation must never mutate underlying Prompt text"
+        );
+
+        // Verify flat alphabetical (A -> Z) sorting by canonical `/cmd` when browsing with Down arrow
+        assert!(window.find("jinrai-command-palette-slash-prefix").visible());
+        {
+            let cmds: Vec<&str> = app_entity
+                .read(cx)
+                .prompt
+                .command_palette_matches
+                .iter()
+                .map(|s| s.cmd)
+                .collect();
+            let mut sorted = cmds.clone();
+            sorted.sort();
+            assert_eq!(
+                cmds, sorted,
+                "Unified `/` + Ctrl+K browse-all list must be strictly flat alphabetical (A -> Z) by /cmd"
+            );
+            assert!(cmds.contains(&"/edit-file"));
+            assert!(cmds.contains(&"/new-file"));
+            assert!(cmds.contains(&"/open-file"));
+            assert!(cmds.contains(&"/save-file"));
+            assert!(cmds.contains(&"/write-file"));
+        }
+
+        // Esc closes Command Popover and returns focus to Prompt
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            "Esc from Command Popover must return focus to Prompt"
+        );
+
+        // 4b. Typing `/` at whitespace boundary opens the exact same popover; Esc with empty query
+        //     drops a literal `/` cleanly into Prompt! And Space after `create` autocompletes `create-`!
+        window.press("/", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.command_palette_open,
+            "Typing `/` at whitespace boundary must open unified command popover"
+        );
+        assert!(app_entity.read(cx).prompt.command_palette_opened_by_slash);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "alpha/beta hello /",
+            "Esc on an empty `/`-opened popover must drop a literal `/` into Prompt"
+        );
+        // Clean trailing `/` and verify Space -> `-` hyphen autocomplete inside the popover
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("alpha/beta hello ", window, cx);
+                ed.set_selections(vec![(17..17, false)], cx);
+            });
+        });
+        window.press("/", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.prompt.command_palette_input.update(cx, |inp, cx| {
+                inp.set_value("create ", window, cx);
+            });
+            app.on_command_palette_input_changed(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .command_palette_input
+                .read(cx)
+                .value()
+                .as_ref(),
+            "create-",
+            "Pressing Space after a hyphenated command prefix must visibly autocomplete `-`"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 5. Option A: Ctrl+K opens cursor search popover -> type "create-image" -> Enter closes
+        //    search popover AND docks the Horizontal Function Bar inside the top of Prompt (0 px CLS)!
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.command_palette_open,
+            "Ctrl+K when no popup is open must open cursor Command Popover"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.prompt.command_palette_input.update(cx, |inp, cx| {
+                inp.set_value("create-image", window, cx);
+            });
+            app.recompute_command_palette_matches(cx);
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+
+        assert!(
+            !app_entity.read(cx).prompt.command_palette_open,
+            "Enter must hand off from search popover to the docked Prompt function bar"
+        );
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        assert!(window.find("jinrai-command-param-list").visible());
+        assert!(window.find("command-params-run-btn").visible());
+        assert_eq!(
+            app_entity.read(cx).effective_prompt_panel_height(),
+            prompt_h_before,
+            "Docking the horizontal function bar inside Prompt must cause 0 px height shift"
+        );
+        {
+            let app = app_entity.read(cx);
+            let act = app
+                .prompt
+                .armed_action
+                .as_ref()
+                .expect("Enter in Popover must arm the horizontal function bar");
+            assert_eq!(act.cmd, "/create-image");
+            assert_eq!(act.label, "/create-image");
+            assert_eq!(act.focused_slot, Some(0));
+            assert!(
+                app.prompt.armed_action_focus.is_focused(window),
+                "Enter in Popover must focus Parameter 1 in the docked function bar"
+            );
+        }
+
+        // 6. Verify HORIZONTAL function + parameter signature geometry, move horizontally with
+        //    Right, open vertical single-column dropdown under slot 1 with Enter, pick 16:9,
+        //    verify Enter commits AND auto-advances to slot 2, Left + Backspace resets slot 1!
+        let s0_bounds = window.find(("jinrai-action-param-slot", 0usize)).bounds();
+        let s1_bounds = window.find(("jinrai-action-param-slot", 1usize)).bounds();
+        let bar_h_before = window.find("jinrai-armed-function-bar").bounds().size.height;
+        assert!(
+            s1_bounds.origin.x > s0_bounds.origin.x,
+            "Parameters must be organized HORIZONTALLY (s1.x={:?} > s0.x={:?})",
+            s1_bounds.origin.x,
+            s0_bounds.origin.x
+        );
+        assert!(
+            (f32::from(s1_bounds.origin.y) - f32::from(s0_bounds.origin.y)).abs() < 4.0,
+            "Parameters must sit on the same horizontal row (s0.y={:?}, s1.y={:?})",
+            s0_bounds.origin.y,
+            s1_bounds.origin.y
+        );
+
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .unwrap()
+                .focused_slot,
+            Some(1),
+            "Right arrow must advance horizontally to slot 1 (aspect)"
+        );
+
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .unwrap()
+                .dropdown_open,
+            "Space on focused horizontal parameter must open its vertical single-column dropdown"
+        );
+        let dd_bounds = window.find("jinrai-action-param-dropdown").bounds();
+        assert!(
+            (f32::from(dd_bounds.origin.x) - f32::from(s1_bounds.origin.x)).abs() < 4.0,
+            "Parameter dropdown must align directly with its own horizontal parameter (dd.x={:?}, s1.x={:?})",
+            dd_bounds.origin.x,
+            s1_bounds.origin.x
+        );
+        assert_eq!(
+            window.find("jinrai-armed-function-bar").bounds().size.height,
+            bar_h_before,
+            "Opening a parameter dropdown must NOT resize the horizontal function bar"
+        );
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            let act = app.prompt.armed_action.as_ref().unwrap();
+            assert!(!act.dropdown_open);
+            assert_eq!(
+                act.focused_slot,
+                Some(2),
+                "Committing a parameter choice must automatically advance right to the next slot"
+            );
+            assert_eq!(
+                act.params[1].value.as_deref(),
+                Some("16:9"),
+                "Enter in parameter choice list must commit selected value (16:9)"
+            );
+            assert_eq!(
+                JinraiApp::synthesize_armed_action_command(act, "A brass lighthouse at dusk"),
+                "/create-image 16:9\nA brass lighthouse at dusk"
+            );
+        }
+
+        // 7. Enter on the horizontal bar (dropdown closed, even mid-bar on slot 2!) NEVER traps you:
+        //    it immediately drops focus into Prompt AND collapses unset `✦` parameters while keeping
+        //    chosen `16:9` + `+ params` visibly pinned!
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
+        assert!(
+            window.find("jinrai-armed-function-bar").visible(),
+            "Option A: horizontal function bar MUST stay visibly pinned inside Prompt while typing!"
+        );
+        assert!(
+            window.try_find(("jinrai-action-param-slot", 0usize)).is_none(),
+            "Unset `✦` parameters must collapse away once focus drops into Prompt"
+        );
+        assert!(
+            window.find(("jinrai-action-param-slot", 1usize)).visible(),
+            "Explicitly set parameters (aspect: 16:9) must remain visible in the collapsed header"
+        );
+        assert!(window.find("command-params-expand-btn").visible());
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            "Enter on the bar must focus Prompt right beneath the pinned function bar"
+        );
+
+        // Shift+Tab from Prompt expands all parameter slots again; Left to slot 1 + Backspace resets it
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action_focus
+                .is_focused(window),
+            "Shift+Tab from Prompt must jump focus up into the docked horizontal function bar"
+        );
+        assert!(window.find(("jinrai-action-param-slot", 0usize)).visible());
+        window.press("right", cx);
+        window.render_frame(cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .unwrap()
+                .params[1]
+                .value,
+            None,
+            "Backspace on focused slot must reset parameter back to default"
+        );
+
+        // Esc while focused in the bar unambiguously cancels & removes the bar!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.armed_action.is_none(),
+            "Esc on the docked function bar must unambiguously cancel & remove it"
+        );
+        assert!(window.try_find("jinrai-armed-function-bar").is_none());
+
+        // 8. Pure exact -> prefix -> alphabetical sorting: typing "edit" orders `/edit-file` then
+        //    `/edit-image`, and priming `/edit-file` without a Workspace exits cleanly!
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = None;
+            app.open_command_palette(window, cx);
+            app.prompt.command_palette_input.update(cx, |inp, cx| {
+                inp.set_value("edit", window, cx);
+            });
+            app.recompute_command_palette_matches(cx);
+        });
+        window.render_frame(cx);
+        let top_two: Vec<&str> = app_entity
+            .read(cx)
+            .prompt
+            .command_palette_matches
+            .iter()
+            .take(2)
+            .map(|s| s.cmd)
+            .collect();
+        assert_eq!(
+            top_two,
+            vec!["/edit-file", "/edit-image"],
+            "Typing 'edit' must sort strictly by match tier then alphabetically (/edit-file, /edit-image)"
+        );
+        assert_eq!(jinrai_core::command_display_label("/edit-file"), "Edit File");
+        app_entity.update(cx, |app, cx| {
+            app.arm_command_in_action_row("/edit-file", true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.armed_action.is_none(),
+            "Arming /edit with no Workspace must NOT trap in an empty required target: dropdown"
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .status_text
+                .contains("Attach a Workspace"),
+            "Expected clear Workspace hint, got: {}",
+            app_entity.read(cx).status_text
+        );
+
+        // 9. Pose Image exposes `image:` as a real readable first parameter slot (not a tiny icon)!
+        let pose_img = tmp_dir.join("henry cavill 2.jpg");
+        std::fs::write(&pose_img, b"jpg").unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.set_active_comfy_image(Some(pose_img.clone()), cx);
+            app.arm_command_in_action_row("/pose-image", true, window, cx);
+        });
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            let act = app.prompt.armed_action.as_ref().unwrap();
+            assert_eq!(act.params[0].name, "image");
+            assert_eq!(act.params[0].kind, ParamKind::ComfyImage);
+            assert_eq!(act.params[0].value.as_deref(), Some("henry-cavill-2"));
+            assert_eq!(
+                JinraiApp::synthesize_armed_action_command(act, "SUBJECT on a motorcycle"),
+                "/pose-image (henry-cavill-2)\nSUBJECT on a motorcycle"
+            );
+            assert!(
+                app.compute_prompt_placeholder().contains("SUBJECT in ALL CAPS"),
+                "Primed Pose Image must update empty Prompt ghost placeholder with Pose hint"
+            );
+        }
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-action-param-dropdown").visible());
+        assert!(
+            window.find(("jinrai-action-dropdown-filename", 0usize)).visible(),
+            "Image dropdown row must show the actual filename on the second row under the slug"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.armed_action.is_none());
+        assert!(
+            app_entity
+                .read(cx)
+                .compute_prompt_placeholder()
+                .starts_with("Type a prompt"),
+            "Cancelling a primed command must restore default Prompt placeholder"
+        );
+
+        // 6b. Recalling a slash command from Ctrl+R History enters command mode (docked header
+        //     with parsed parameters + clean plain-text body in Prompt, never raw inline `/cmd`).
+        app_entity.update(cx, |app, cx| {
+            app.prompt
+                .history
+                .insert(0, "/create-image 16:9 2mp\nFoggy basalt sea stacks at blue hour".into());
+            app.prompt.history_matches = app.prompt.history.clone();
+            app.prompt.history_popup_open = true;
+            app.accept_history_item(0, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        {
+            let app = app_entity.read(cx);
+            let act = app.prompt.armed_action.as_ref().expect("history command primed");
+            assert_eq!(act.cmd, "/create-image");
+            assert_eq!(
+                act.params.iter().find(|p| p.name == "aspect").and_then(|p| p.value.as_deref()),
+                Some("16:9")
+            );
+            assert_eq!(
+                act.params.iter().find(|p| p.name == "mp").and_then(|p| p.value.as_deref()),
+                Some("2mp")
+            );
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_ref(),
+                "Foggy basalt sea stacks at blue hour"
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.armed_action.is_none());
+
+        // 7. Regression guard (Option A): Ctrl+Space NEVER opens legacy slash autocomplete AND
+        //    NEVER opens/hijacks the Command Popover (commands live strictly on `/`, `Ctrl+K`, `:`).
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end(String::new(), true, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("/", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-command-palette-modal").visible());
+        // Pressing Ctrl+Space while the unified popover is open does not drop out to predictive popup
+        window.press("ctrl-space", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-command-palette-modal").visible());
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
+
+        // Esc on empty `/`-opened popover inserts literal `/`; then typing `edit` + Ctrl+Space
+        // must NOT open legacy slash autocomplete and must NOT hijack into Command Popover.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_str(), "/");
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("/edit".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        assert!(
+            app_entity.read(cx).prompt.ghost_suggestion.is_none(),
+            "Typing `/edit` must never show legacy inline slash ghost text"
+        );
+        window.press("ctrl-space", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_4c_unified_turn_route_chat_lock_trace_and_fence_folding(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-p14c-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    std::fs::write(ws_dir.join("notes.md"), "# Notes\nOriginal text.\n").unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.layout.doc_col_open = true;
+            app.refresh_workspace_files();
+            app.open_workspace_doc("notes.md", Some(window), cx);
+            app.comfy.diffusion_enabled = true;
+            app.llm.online_enabled = true;
+            app.comfy.active_prompt = Some("A brass lighthouse in fog".to_string());
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 1. IntentOverride::Chat strictly locks off Web Search, Rollback, and Diffusion!
+        let locked_plan = app_entity.read(cx).route_live_turn(
+            "search the web for latest news",
+            IntentOverride::Chat,
+        );
+        assert_eq!(locked_plan.mode, TurnMode::Chat);
+        assert!(!locked_plan.run_web_search);
+        assert!(!locked_plan.image_context_active);
+        assert!(locked_plan.trace.contains("Locked to Chat"));
+
+        // 2. Rollback & Pure Re-render are directly visible in route_live_turn + Intent Pill!
+        let rb_plan = app_entity
+            .read(cx)
+            .route_live_turn("undo the last change to notes.md", IntentOverride::Auto);
+        assert!(matches!(rb_plan.mode, TurnMode::RollbackDirect { .. }));
+        assert!(rb_plan.pill_label(false).starts_with("↺ Undo"));
+
+        let rerender_plan = app_entity
+            .read(cx)
+            .route_live_turn("render it 16:9", IntentOverride::Auto);
+        assert_eq!(rerender_plan.mode, TurnMode::ComfyRerenderDirect);
+        assert_eq!(rerender_plan.pill_label(false), "◈ Re-render");
+
+        // 3. 4-backtick & tilde prompt fences are detected & folded cleanly
+        let quad = "Intro\n````prompt\nA glass lighthouse\n````\nOutro";
+        assert!(has_prompt_card_fence(quad));
+        let folded_quad = fold_prompt_card_fences(quad, 1);
+        assert!(folded_quad.contains("[prompt draft #1 superseded]"));
+        assert!(!folded_quad.contains("A glass lighthouse"));
+
+        let tilde = "Intro\n~~~image\nA red fox\n~~~\nOutro";
+        assert!(has_prompt_card_fence(tilde));
+        let folded_tilde = fold_prompt_card_fences(tilde, 2);
+        assert!(folded_tilde.contains("[prompt draft #2 superseded]"));
+        assert!(!folded_tilde.contains("A red fox"));
+
+        // 4. Active Image Vision coherence: "Describe the active image." auto-attaches Active Image
+        //    for Vision models (suppressing stale Active Directive & web search), warns upfront on
+        //    text-only models, and respects IntentOverride::Chat lock!
+        let sample_png = tmp_dir.join("qwen-pose-turbo_20261230_213005_01.png");
+        std::fs::write(&sample_png, b"png").unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.comfy.active_image = Some(sample_png.clone());
+            app.llm.selected_model = "qwen3.5-9b-custom:Q8_0".to_string();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let vis_plan = app_entity
+            .read(cx)
+            .route_live_turn("Describe the active image.", IntentOverride::Auto);
+        assert!(vis_plan.attach_active_image);
+        assert!(!vis_plan.image_context_active);
+        assert!(!vis_plan.run_web_search);
+        assert!(vis_plan.pill_label(false).starts_with("👁 Vision"));
+
+        app_entity.update(cx, |app, cx| {
+            app.llm.selected_model = "llama3.2:latest".to_string();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let novis_plan = app_entity
+            .read(cx)
+            .route_live_turn("Describe the active image.", IntentOverride::Auto);
+        assert!(!novis_plan.attach_active_image);
+        assert!(novis_plan.vision_model_missing);
+        assert_eq!(novis_plan.pill_label(false), "⚠ No Vision");
+
+        let chat_locked_vis = app_entity
+            .read(cx)
+            .route_live_turn("Describe the active image.", IntentOverride::Chat);
+        assert!(!chat_locked_vis.attach_active_image);
+        assert!(!chat_locked_vis.vision_model_missing);
+
+        // 5. UI Intent Pill reflects live plan cleanly
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("undo the last change to notes.md".into(), true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-intent-pill").visible());
+        assert!(window.find("send-btn").visible());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase_1_4c_non_sticky_pose_edit_and_layer3_image_resolution(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-layer3-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let out_dir = tmp_dir.join("out");
+    let sess_dir = out_dir.join("Default");
+    let _ = std::fs::create_dir_all(&sess_dir);
+    let sunflower_png = sess_dir.join("moss-turbo_20261230_222600_01.png");
+    let cavill_jpg = sess_dir.join("henry cavill 2.jpg");
+    let pose1_png = sess_dir.join("qwen-pose-turbo_20261230_231527_01.png");
+    let pose2_png = sess_dir.join("qwen-pose-turbo_20261230_231841_01.png");
+    for p in [&sunflower_png, &cavill_jpg, &pose1_png, &pose2_png] {
+        std::fs::write(p, b"png").unwrap();
+    }
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.comfy.diffusion_enabled = true;
+            app.comfy.queue_paused = true;
+            app.llm.selected_model = "qwen3.5-9b-custom:Q8_0".to_string();
+            app.comfy.active_prompt =
+                Some("Henry Cavill performing an overhead barbell press in modern gym".to_string());
+            app.comfy.active_image = Some(pose1_png.clone());
+            app.deck.compare_a = Some(pose1_png.clone());
+            app.deck.compare_b = Some(sunflower_png.clone());
+            app.prompt.session_images = vec![
+                SessionImageDescriptor {
+                    path: pose2_png.to_string_lossy().to_string(),
+                    filename: "qwen-pose-turbo_20261230_231841_01.png".into(),
+                    slug: "cavill-barbell-press-2".into(),
+                    prompt_text: "{SUBJECT} performing an overhead barbell press in modern gym".into(),
+                    workflow: "qwen-pose-turbo".into(),
+                    role: "pose".into(),
+                    time_hhmm: Some("23:18".into()),
+                    mtime_secs: 400,
+                    is_active: false,
+                    is_compare_a: false,
+                    is_compare_b: false,
+                    is_favorite: false,
+                },
+                SessionImageDescriptor {
+                    path: pose1_png.to_string_lossy().to_string(),
+                    filename: "qwen-pose-turbo_20261230_231527_01.png".into(),
+                    slug: "cavill-barbell-press".into(),
+                    prompt_text: "{SUBJECT} performing an overhead barbell press in modern gym".into(),
+                    workflow: "qwen-pose-turbo".into(),
+                    role: "pose".into(),
+                    time_hhmm: Some("23:15".into()),
+                    mtime_secs: 300,
+                    is_active: true,
+                    is_compare_a: true,
+                    is_compare_b: false,
+                    is_favorite: false,
+                },
+                SessionImageDescriptor {
+                    path: sunflower_png.to_string_lossy().to_string(),
+                    filename: "moss-turbo_20261230_222600_01.png".into(),
+                    slug: "golden-sunflower-field".into(),
+                    prompt_text: "A vast golden sunflower field at sunset with dramatic clouds".into(),
+                    workflow: "moss-turbo".into(),
+                    role: "create".into(),
+                    time_hhmm: Some("22:26".into()),
+                    mtime_secs: 200,
+                    is_active: false,
+                    is_compare_a: false,
+                    is_compare_b: true,
+                    is_favorite: true,
+                },
+                SessionImageDescriptor {
+                    path: cavill_jpg.to_string_lossy().to_string(),
+                    filename: "henry cavill 2.jpg".into(),
+                    slug: "henry-cavill-2".into(),
+                    prompt_text: String::new(),
+                    workflow: String::new(),
+                    role: "import".into(),
+                    time_hhmm: Some("21:10".into()),
+                    mtime_secs: 100,
+                    is_active: false,
+                    is_compare_a: false,
+                    is_compare_b: false,
+                    is_favorite: false,
+                },
+            ];
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 1. Non-sticky Pose: stage Pose, dispatch with real Ctrl+Enter, verify Pose auto-clears
+        //    so the VERY NEXT prompt ("describe moss-turbo_20261230_222600_01.png") routes to
+        //    Vision instead of being hijacked into ComfyUI Pose!
+        app_entity.update(cx, |app, cx| {
+            app.start_pose_images_from_paths(&[cavill_jpg.clone()], window, cx);
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("SUBJECT leaning on a vintage motorcycle", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-pose-image-bar").visible());
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
+        assert!(window.try_find("jinrai-pose-image-bar").is_none());
+
+        // Restore session_images with rich prompt text (refresh ran on import) and verify Turn 28
+        // phrasing resolves cleanly to Vision for the non-active sunflower PNG!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.session_images = vec![
+                SessionImageDescriptor {
+                    path: pose2_png.to_string_lossy().to_string(),
+                    filename: "qwen-pose-turbo_20261230_231841_01.png".into(),
+                    slug: "cavill-barbell-press-2".into(),
+                    prompt_text: "{SUBJECT} performing an overhead barbell press in modern gym".into(),
+                    workflow: "qwen-pose-turbo".into(),
+                    role: "pose".into(),
+                    time_hhmm: Some("23:18".into()),
+                    mtime_secs: 400,
+                    is_active: false,
+                    is_compare_a: false,
+                    is_compare_b: false,
+                    is_favorite: false,
+                },
+                SessionImageDescriptor {
+                    path: pose1_png.to_string_lossy().to_string(),
+                    filename: "qwen-pose-turbo_20261230_231527_01.png".into(),
+                    slug: "cavill-barbell-press".into(),
+                    prompt_text: "{SUBJECT} performing an overhead barbell press in modern gym".into(),
+                    workflow: "qwen-pose-turbo".into(),
+                    role: "pose".into(),
+                    time_hhmm: Some("23:15".into()),
+                    mtime_secs: 300,
+                    is_active: true,
+                    is_compare_a: true,
+                    is_compare_b: false,
+                    is_favorite: false,
+                },
+                SessionImageDescriptor {
+                    path: sunflower_png.to_string_lossy().to_string(),
+                    filename: "moss-turbo_20261230_222600_01.png".into(),
+                    slug: "golden-sunflower-field".into(),
+                    prompt_text: "A vast golden sunflower field at sunset with dramatic clouds".into(),
+                    workflow: "moss-turbo".into(),
+                    role: "create".into(),
+                    time_hhmm: Some("22:26".into()),
+                    mtime_secs: 200,
+                    is_active: false,
+                    is_compare_a: false,
+                    is_compare_b: true,
+                    is_favorite: true,
+                },
+                SessionImageDescriptor {
+                    path: cavill_jpg.to_string_lossy().to_string(),
+                    filename: "henry cavill 2.jpg".into(),
+                    slug: "henry-cavill-2".into(),
+                    prompt_text: String::new(),
+                    workflow: String::new(),
+                    role: "import".into(),
+                    time_hhmm: Some("21:10".into()),
+                    mtime_secs: 100,
+                    is_active: false,
+                    is_compare_a: false,
+                    is_compare_b: false,
+                    is_favorite: false,
+                },
+            ];
+            cx.notify();
+        });
+
+        let r_exact = app_entity
+            .read(cx)
+            .route_live_turn("describe moss-turbo_20261230_222600_01.png", IntentOverride::Auto);
+        assert_eq!(r_exact.mode, TurnMode::Chat);
+        assert!(r_exact.attach_active_image);
+        assert_eq!(
+            r_exact.attach_vision_images,
+            vec![sunflower_png.to_string_lossy().to_string()]
+        );
+        assert_eq!(r_exact.pill_label(false), "👁 Vision · golden-sunflower-field");
+
+        // 2. Natural-language prompt keyword ("describe the sunflower image") & Compare A and B
+        let r_fuzzy = app_entity
+            .read(cx)
+            .route_live_turn("describe the sunflower image", IntentOverride::Auto);
+        assert_eq!(
+            r_fuzzy.attach_vision_images,
+            vec![sunflower_png.to_string_lossy().to_string()]
+        );
+
+        let r_cmp = app_entity
+            .read(cx)
+            .route_live_turn("Compare A and B", IntentOverride::Auto);
+        assert_eq!(r_cmp.attach_vision_images.len(), 2);
+
+        // 3. Ambiguous tie ("describe the barbell image" matches 2 poses) -> NEVER silently guesses!
+        let r_ambig = app_entity
+            .read(cx)
+            .route_live_turn("describe the barbell image", IntentOverride::Auto);
+        assert!(!r_ambig.attach_active_image);
+        assert_eq!(r_ambig.ambiguous_image_candidates.len(), 2);
+        assert_eq!(r_ambig.pill_label(false), "👁 2 matches");
+
+        // 4. Turn 24 natural-language Pin + Pose with Active Prompt resolves to ComfyPoseLlm!
+        let r_pose = app_entity.read(cx).route_live_turn(
+            "Pin the image henry cavill 2.jpg and use that as the anchor for pose image with the active prompt.",
+            IntentOverride::Auto,
+        );
+        assert!(matches!(
+            r_pose.mode,
+            TurnMode::ComfyPoseLlm {
+                use_active_prompt: true,
+                ref target_slug,
+                ..
+            } if target_slug == "henry-cavill-2"
+        ));
+        assert_eq!(r_pose.pill_label(false), "◎ Pose · henry-cavill-2");
+
+        // 5. Direct Pin ("Pin henry cavill 2.jpg") pins Active Image in 0 tokens via real Ctrl+Enter!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("Pin henry cavill 2.jpg", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.active_image.as_ref(),
+            Some(&cavill_jpg),
+            "Direct Pin via Ctrl+Enter must update Active Image with 0 LLM tokens"
+        );
+        assert!(!app_entity.read(cx).llm.busy);
     })
     .unwrap();
 

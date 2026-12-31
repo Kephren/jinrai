@@ -1858,16 +1858,18 @@ fn phase_1_2_typed_command_signature_strip_live_completions_and_validated_llm_ac
             app.workspace.dir = Some(ws_dir.clone());
             app.refresh_workspace_files();
             app.open_workspace_doc("sales.csv", Some(window), cx);
-            // 1. Typing `/export ` surfaces live Signature Help Strip (`jinrai-cmd-sig-bar`)
+            // 1. Typing `/export ` computes live typed signature metadata with ZERO Prompt height
+            //    shift, and Ctrl+Space stays strictly autocomplete/spell (never legacy slash popup);
+            //    arming `/export` via unified command header exposes live format dropdown (`pdf`, `docx`)!
+            let h_before = app.effective_prompt_panel_height();
             app.set_prompt_text_at("/export ".into(), 8, true, window, cx);
             app.on_prompt_changed(cx);
-        });
-        window.render_frame(cx);
-        assert!(window.find("jinrai-cmd-sig-bar").visible());
-        assert!(window.find("cmd-sig-chip-0").visible());
-        {
-            let sig = app_entity
-                .read(cx)
+            assert_eq!(
+                app.effective_prompt_panel_height(),
+                h_before,
+                "Typing a /command must NEVER resize the Prompt panel"
+            );
+            let sig = app
                 .prompt
                 .active_signature_help
                 .as_ref()
@@ -1875,36 +1877,84 @@ fn phase_1_2_typed_command_signature_strip_live_completions_and_validated_llm_ac
             assert_eq!(sig.cmd, "/export");
             assert!(sig.completions.iter().any(|c| c.label == "pdf"));
             assert!(sig.completions.iter().any(|c| c.label == "docx"));
-        }
-
-        // 2. Clicking a signature quick-chip inserts `docx ` cleanly into Prompt
-        window.click("cmd-sig-chip-0", cx);
-        window.render_frame(cx);
-        let after_chip = app_entity.read(cx).prompt.input.read(cx).value().to_string();
-        assert!(
-            after_chip.starts_with("/export docx"),
-            "Expected quick chip to insert `/export docx`, got: {after_chip:?}"
-        );
-
-        // 3. `/chart bar ` resolves live CSV columns (`region`, `revenue`, `cost`) in `Ctrl+Space`!
-        app_entity.update(cx, |app, cx| {
-            app.set_prompt_text_at("/chart bar ".into(), 11, true, window, cx);
-            app.on_prompt_changed(cx);
             app.open_floating_completions(window, cx);
+            assert!(!app.prompt.predictive_popup_open);
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+            app.arm_command_in_action_row("/export", true, window, cx);
+            app.open_armed_action_dropdown(0, "", window, cx);
         });
         window.render_frame(cx);
-        let labels: Vec<String> = app_entity
+        assert!(
+            !app_entity.read(cx).prompt.predictive_popup_open,
+            "Ctrl+Space on `/export ` must NEVER open legacy predictive popup"
+        );
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        {
+            let act = app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .expect("/export must be armed in docked command header");
+            assert_eq!(act.cmd, "/export");
+            assert!(act.dropdown_open, "Parameter dropdown must be open for /export");
+            assert!(act.dropdown_items.iter().any(|v| v == "pdf"));
+            assert!(act.dropdown_items.iter().any(|v| v == "docx"));
+        }
+
+        // 2. Picking `docx` from the unified command header dropdown populates slot 0 cleanly
+        let docx_idx = app_entity
             .read(cx)
             .prompt
-            .predictive_items
-            .iter()
-            .map(|i| i.label.clone())
-            .collect();
-        assert!(
-            labels.iter().any(|l| l.eq_ignore_ascii_case("region"))
-                && labels.iter().any(|l| l.eq_ignore_ascii_case("revenue")),
-            "Expected live CSV columns in /chart completions, got: {labels:?}"
+            .armed_action
+            .as_ref()
+            .and_then(|a| a.dropdown_items.iter().position(|v| v == "docx"))
+            .expect("docx option in /export dropdown");
+        app_entity.update(cx, |app, cx| {
+            app.commit_armed_action_dropdown(Some(docx_idx), window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .and_then(|a| a.params.first())
+                .and_then(|p| p.value.as_deref()),
+            Some("docx")
         );
+
+        // 3. Arming `/chart` with `bar` selected resolves live CSV columns (`region`, `revenue`, `cost`)
+        //    in the X-axis parameter dropdown!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.armed_action = None;
+            app.arm_command_in_action_row("/chart", true, window, cx);
+            if let Some(ref mut act) = app.prompt.armed_action {
+                act.params[0].value = Some("bar".to_string());
+            }
+            app.open_armed_action_dropdown(1, "", window, cx);
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
+        {
+            let app = app_entity.read(cx);
+            let act = app.prompt.armed_action.as_ref().expect("/chart must be armed");
+            assert_eq!(act.cmd, "/chart");
+            assert_eq!(act.params[0].value.as_deref(), Some("bar"));
+            assert_eq!(act.focused_slot, Some(1));
+            assert!(act.dropdown_open);
+            let labels = &act.dropdown_items;
+            assert!(
+                labels.iter().any(|l| l.eq_ignore_ascii_case("region"))
+                    && labels.iter().any(|l| l.eq_ignore_ascii_case("revenue")),
+                "Expected live CSV columns in /chart dropdown, got: {labels:?}"
+            );
+        }
+        app_entity.update(cx, |app, _| {
+            app.prompt.armed_action = None;
+        });
+        window.render_frame(cx);
 
         // 4. Rust-validated LLM `jinrai-action` block:
         //    - `/filter region=US` auto-executes safely

@@ -596,14 +596,14 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+R` | Reverse prompt history (Insert / non-Vim) or Vim Redo (Normal) |
 | `Ctrl+Up` | Recall previous prompt in session history |
 | `Ctrl+Down` | Recall next prompt in session history |
-| `Ctrl+Space` | Open floating predictive completions menu |
+| `Ctrl+Space` | Text, spelling, grammar, doc, and image completions (never opens commands) |
 | `Alt+L` | Open offline Dictionary & Thesaurus for word under cursor (Vim `K`) |
 | `Ctrl+J` | Next item in active popup, picker, or search list |
-| `Ctrl+K` | Previous item in active popup, picker, or search list |
-| `Tab` | Accept Fish ghost, slash, or predictive suggestion |
+| `Ctrl+K` | Open cursor Command Popover (in Prompt) / Previous item in active popup |
+| `Tab` | Accept Fish ghost, completion, or Vim `:` Ex-command completion |
 | `Right` | Accept Fish ghost suggestion at end of line |
 | `Ctrl+Shift+V` | Paste into Prompt or active input |
-| `/` | Open live slash-command autocomplete in Prompt |
+| `/` | Open cursor Command Popover (at whitespace boundary in Prompt) |
 | `Ctrl+Shift+E` | Edit immediate last user entry in place |
 | `Ctrl+Shift+C` | Copy selected text (or latest snippet / reply if none) |
 | `Ctrl+Shift+Y` | Yank latest snippet (or latest reply) |
@@ -627,8 +627,8 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
 | `Ctrl+Shift+G` | Toggle Diffusion / ComfyUI |
-| `Ctrl+Shift+W` | Toggle per-session Search (`/web` & `/find-picture` — independent of Global Online) |
-| `Alt+A` | Open Unified Providers modal (LLM Providers tab) |
+| `Ctrl+Shift+W` | Toggle per-session Search (`/search-web` & `/search-picture` — independent of Global Online) |
+| `Alt+A` | Open Unified Providers modal (Chat / LLM tab) |
 | `Alt+M` | Focus Model dropdown |
 | `Alt+P` | Preload active model into VRAM |
 | `F5` | Refresh models & GPU VRAM |
@@ -639,7 +639,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+R` | Cycle Repeat penalty (`Rep`) |
 | `Alt+Shift+R` | Reset Repeat penalty to Auto |
 | `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
-| `Alt+G` | Open Unified Providers modal (ComfyUI / Diffusion tab) |
+| `Alt+G` | Open Unified Providers modal (Studio / ComfyUI tab) |
 | `Alt+D` | Toggle Document |
 | `Alt+Shift+D` | Toggle Conversation ↔ Collage layout (`Results` + `Deck` over `Prompt` + `Document`) |
 | `Alt+W` | Open Workspace Manager modal |
@@ -924,49 +924,75 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn focus_pane(
+        &mut self,
+        pane: ActivePane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout.active_pane = pane;
+        match pane {
+            ActivePane::Prompt => {
+                if let Some(te) = self.doc.active_table_editor.as_ref() {
+                    if te.editing_cell {
+                        self.doc
+                            .table_editor_cell_input
+                            .update(cx, |inp, cx| inp.focus(window, cx));
+                    } else {
+                        window.focus(&self.doc.table_editor_focus, cx);
+                    }
+                } else {
+                    self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                }
+            }
+            ActivePane::Results => self.layout.results_focus.focus(window, cx),
+            ActivePane::Document => self.layout.doc_focus.focus(window, cx),
+            ActivePane::Deck => self.deck.focus_handle.focus(window, cx),
+            ActivePane::Timeline => self.layout.timeline_focus.focus(window, cx),
+            ActivePane::Sidebar => self.layout.sidebar_focus.focus(window, cx),
+            ActivePane::ZenCompanion => {
+                self.ai_drawer.input.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+            ActivePane::ZenReference => self.layout.zen_ref_focus.focus(window, cx),
+        }
+    }
+
     pub(crate) fn toggle_maximize_pane(
         &mut self,
         pane: MaximizedPane,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let active_equivalent = |p: MaximizedPane| -> ActivePane {
+            match p {
+                MaximizedPane::Results => ActivePane::Results,
+                MaximizedPane::Deck => ActivePane::Deck,
+                MaximizedPane::Document => ActivePane::Document,
+                MaximizedPane::Prompt => ActivePane::Prompt,
+                MaximizedPane::ZenCompanion => ActivePane::ZenCompanion,
+                MaximizedPane::ZenReference => ActivePane::ZenReference,
+                MaximizedPane::Timeline => ActivePane::Timeline,
+            }
+        };
         if self.layout.maximized_pane == Some(pane) {
             self.layout.maximized_pane = None;
             self.status_text = SharedString::from("Restored split layout");
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_pane(active_equivalent(pane), window, cx);
         } else {
             self.layout.maximized_pane = Some(pane);
             let name = match pane {
-                MaximizedPane::Results => {
-                    self.root_focus_handle.focus(window, cx);
-                    "Results"
-                }
-                MaximizedPane::Deck => {
-                    self.deck.focus_handle.focus(window, cx);
-                    "Deck"
-                }
-                MaximizedPane::Document => {
-                    self.root_focus_handle.focus(window, cx);
-                    "Document"
-                }
-                MaximizedPane::Prompt => {
-                    self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-                    "Prompt"
-                }
-                MaximizedPane::ZenCompanion => {
-                    self.ai_drawer.input.update(cx, |ed, cx| ed.focus(window, cx));
-                    "Writing Companion"
-                }
-                MaximizedPane::ZenReference => {
-                    self.root_focus_handle.focus(window, cx);
-                    "Reference & Preview"
-                }
+                MaximizedPane::Results => "Results",
+                MaximizedPane::Deck => "Deck",
+                MaximizedPane::Document => "Document",
+                MaximizedPane::Prompt => "Prompt",
+                MaximizedPane::ZenCompanion => "Writing Companion",
+                MaximizedPane::ZenReference => "Reference & Preview",
                 MaximizedPane::Timeline => {
                     self.layout.timeline_open = true;
-                    self.layout.timeline_focus.focus(window, cx);
                     "Timeline & Queue"
                 }
             };
+            self.focus_pane(active_equivalent(pane), window, cx);
             self.status_text = SharedString::from(format!(
                 "Expanded {name} ({} to restore)",
                 if cfg!(target_os = "macos") {
@@ -984,16 +1010,26 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.layout.maximized_pane.is_some() {
-            self.layout.maximized_pane = None;
-            self.status_text = SharedString::from("Restored split layout");
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-            cx.notify();
+        if let Some(prev) = self.layout.maximized_pane {
+            self.toggle_maximize_pane(prev, window, cx);
             return;
         }
         let target = if self.layout.zen_mode {
-            if self.ai_drawer.open && self.ai_drawer.input.read(cx).focus_handle(cx).is_focused(window) {
+            if self.ai_drawer.open
+                && (self
+                    .ai_drawer
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                    || self.layout.active_pane == ActivePane::ZenCompanion)
+            {
                 MaximizedPane::ZenCompanion
+            } else if self.layout.zen_preview_open
+                && (self.layout.zen_ref_focus.contains_focused(window, cx)
+                    || self.layout.active_pane == ActivePane::ZenReference)
+            {
+                MaximizedPane::ZenReference
             } else if self.layout.zen_preview_open {
                 MaximizedPane::ZenReference
             } else if self.ai_drawer.open {
@@ -1001,18 +1037,50 @@ impl JinraiApp {
             } else {
                 return;
             }
-        } else if self.layout.collage_mode && self.deck.focus_handle.contains_focused(window, cx) {
-            MaximizedPane::Deck
-        } else if self.prompt.input.read(cx).focus_handle(cx).is_focused(window)
-            && (self.workspace.editing_file.is_some() || self.doc.active_table_editor.is_some())
-        {
-            MaximizedPane::Prompt
-        } else if self.layout.collage_mode {
-            MaximizedPane::Deck
-        } else if self.layout.doc_col_open {
-            MaximizedPane::Document
         } else {
-            MaximizedPane::Results
+            // Determine live focused pane first, then fall back to `layout.active_pane`.
+            let resolved = if self.layout.timeline_open
+                && self.layout.timeline_focus.contains_focused(window, cx)
+            {
+                ActivePane::Timeline
+            } else if self.layout.collage_mode && self.deck.focus_handle.contains_focused(window, cx)
+            {
+                ActivePane::Deck
+            } else if self.layout.doc_col_open && self.layout.doc_focus.contains_focused(window, cx)
+            {
+                ActivePane::Document
+            } else if self.layout.results_focus.contains_focused(window, cx) {
+                ActivePane::Results
+            } else if self.prompt.input.read(cx).focus_handle(cx).is_focused(window)
+                || (self.doc.active_table_editor.is_some()
+                    && (self.doc.table_editor_focus.contains_focused(window, cx)
+                        || self
+                            .doc
+                            .table_editor_cell_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)))
+            {
+                ActivePane::Prompt
+            } else {
+                self.layout.active_pane
+            };
+            match resolved {
+                ActivePane::Timeline if self.layout.timeline_open => MaximizedPane::Timeline,
+                ActivePane::Deck if self.layout.collage_mode => MaximizedPane::Deck,
+                ActivePane::Document if self.layout.doc_col_open => MaximizedPane::Document,
+                ActivePane::Prompt => MaximizedPane::Prompt,
+                ActivePane::Results => MaximizedPane::Results,
+                _ => {
+                    if self.layout.collage_mode {
+                        MaximizedPane::Deck
+                    } else if self.layout.doc_col_open {
+                        MaximizedPane::Document
+                    } else {
+                        MaximizedPane::Results
+                    }
+                }
+            }
         };
         self.toggle_maximize_pane(target, window, cx);
     }
@@ -1253,26 +1321,25 @@ pub(crate) fn build_code_block_action_bar(
                     .px_2()
                     .icon(Icon::new(IconName::Paintbrush))
                     .label("Render")
-                    .tooltip("Render this prompt in ComfyUI")
-                    .on_click(move |_, _, cx| {
+                    .tooltip("Prime this prompt in /create-image command mode (uses current top-row settings)")
+                    .on_click(move |_, window, cx| {
                         if let Some(app) = weak_for_render.upgrade() {
                             app.update(cx, |this, cx| {
-                                let cards = extract_structured_prompt_cards(
+                                let body = extract_structured_prompt_cards(
                                     &format!("```prompt\n{code_render}\n```"),
                                     &this.comfy.workflows,
-                                );
-                                if !cards.is_empty() {
-                                    this.render_prompt_cards_in_comfy(
-                                        cards,
-                                        RenderOverrides::default(),
-                                        None,
-                                        cx,
-                                    );
-                                } else {
-                                    this.render_in_comfy(
-                                        code_render.clone(),
-                                        RenderOverrides::default(),
-                                        None,
+                                )
+                                .into_iter()
+                                .next()
+                                .map(|c| c.prompt)
+                                .unwrap_or_else(|| code_render.trim().to_string());
+                                if !body.is_empty() {
+                                    this.prime_command_mode(
+                                        "/create-image",
+                                        &[],
+                                        body,
+                                        true,
+                                        window,
                                         cx,
                                     );
                                 }
@@ -1378,6 +1445,44 @@ impl SpellChecker for GpuSpellChecker {
 }
 
 
+static MARKDOWN_IMAGE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<(String, u32), (Instant, Option<PathBuf>)>>,
+> = std::sync::OnceLock::new();
+
+static FILE_BACKUPS_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<(PathBuf, String), (Instant, Vec<FileBackupEntry>)>>,
+> = std::sync::OnceLock::new();
+
+/// Clears cached thumbnail resolutions so newly-prewarmed thumbnails appear immediately.
+pub(crate) fn invalidate_markdown_image_cache() {
+    if let Ok(mut map) = MARKDOWN_IMAGE_CACHE
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+    {
+        map.clear();
+    }
+}
+
+/// Short-TTL cached `list_file_backups` so `render()` frames never invoke synchronous `fs::read_dir`.
+pub(crate) fn list_file_backups_cached(root: &std::path::Path, rel: &str) -> Vec<FileBackupEntry> {
+    let cache = FILE_BACKUPS_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let key = (root.to_path_buf(), rel.to_string());
+    if let Ok(map) = cache.lock()
+        && let Some((ts, entries)) = map.get(&key)
+        && ts.elapsed() < Duration::from_millis(1500)
+    {
+        return entries.clone();
+    }
+    let fresh = list_file_backups(root, rel).unwrap_or_default();
+    if let Ok(mut map) = cache.lock() {
+        if map.len() > 128 {
+            map.clear();
+        }
+        map.insert(key, (Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
 pub(crate) fn resolve_markdown_image_source(
     uri: &SharedUri,
     thumbs_dir: &Option<PathBuf>,
@@ -1385,21 +1490,41 @@ pub(crate) fn resolve_markdown_image_source(
 ) -> ImageSource {
     let raw = uri.as_ref();
     if let Some(rest) = raw.strip_prefix("file://") {
+        let cache = MARKDOWN_IMAGE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        let key = (raw.to_string(), thumb_px);
+        if let Ok(map) = cache.lock()
+            && let Some((ts, cached)) = map.get(&key)
+            && ts.elapsed() < Duration::from_secs(2)
+        {
+            return match cached {
+                Some(p) => ImageSource::from(p.clone()),
+                None => ImageSource::from(SharedUri::from("")),
+            };
+        }
         let decoded = percent_decode_path(rest);
         let path = PathBuf::from(decoded);
         if path.is_file() {
             // Serve ONLY pre-generated disk thumbnails so GPUI never stalls decoding
             // multi-megapixel 1024x1024+ ComfyUI PNGs on the UI thread.
-            if let Some(cache) = thumbs_dir
-                && let Some(thumb) = lookup_cached_thumbnail(&path, cache, thumb_px)
+            let resolved: Option<PathBuf> = if let Some(cache_dir) = thumbs_dir
+                && let Some(thumb) = lookup_cached_thumbnail(&path, cache_dir, thumb_px)
             {
-                return ImageSource::from(thumb);
+                Some(thumb)
+            } else if path.metadata().map(|m| m.len() <= 150_000).unwrap_or(false) {
+                Some(path)
+            } else {
+                None
+            };
+            if let Ok(mut map) = cache.lock() {
+                if map.len() > 512 {
+                    map.clear();
+                }
+                map.insert(key, (Instant::now(), resolved.clone()));
             }
-            // Small images (<= 150 KB) are safe to show immediately while large ones prewarm
-            if path.metadata().map(|m| m.len() <= 150_000).unwrap_or(false) {
-                return ImageSource::from(path);
-            }
-            return ImageSource::from(SharedUri::from(""));
+            return match resolved {
+                Some(p) => ImageSource::from(p),
+                None => ImageSource::from(SharedUri::from("")),
+            };
         }
     }
     ImageSource::from(uri.clone())
@@ -1875,14 +2000,31 @@ pub(crate) fn apply_omarchy_palette(
 /// iterative prompt refinement doesn't bloat the LLM context window (Results & SQLite stay untouched).
 pub(crate) const LLM_CONTEXT_KEEP_RECENT_PROMPT_CARDS: usize = 3;
 
+/// Parses a Markdown fenced code opener/closer (` ``` `, ```` ```` ````, `~~~`, `~~~~`, etc.).
+fn parse_markdown_fence_marker(trimmed: &str) -> Option<(char, usize, &str)> {
+    let fch = trimmed.chars().next()?;
+    if fch != '`' && fch != '~' {
+        return None;
+    }
+    let flen = trimmed.chars().take_while(|&c| c == fch).count();
+    if flen < 3 {
+        return None;
+    }
+    Some((fch, flen, &trimmed[flen..]))
+}
+
 /// Returns true if a markdown assistant message contains a ComfyUI prompt card fence
-/// (` ```prompt `, ` ```image `, ` ```comfy `, or ` ```comfyui `).
+/// (` ```prompt `, ```` ````prompt ````, `~~~prompt`, `image`, `comfy`, or `comfyui`).
 pub(crate) fn has_prompt_card_fence(content: &str) -> bool {
-    let mut in_fence = false;
+    let mut active_fence: Option<(char, usize)> = None;
     for line in content.lines() {
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            if !in_fence {
+        if let Some((fch, flen, rest)) = parse_markdown_fence_marker(trimmed) {
+            if let Some((open_ch, open_len)) = active_fence {
+                if fch == open_ch && flen >= open_len && rest.trim().is_empty() {
+                    active_fence = None;
+                }
+            } else {
                 let lang = rest
                     .split_whitespace()
                     .next()
@@ -1892,27 +2034,33 @@ pub(crate) fn has_prompt_card_fence(content: &str) -> bool {
                 if matches!(lang.as_str(), "prompt" | "image" | "comfy" | "comfyui") {
                     return true;
                 }
-                in_fence = true;
-            } else {
-                in_fence = false;
+                active_fence = Some((fch, flen));
             }
         }
     }
     false
 }
 
-/// Folds ` ```prompt ` / ` ```image ` / ` ```comfy ` / ` ```comfyui ` fenced code blocks in an
-/// older assistant turn into a compact 1-line stub while preserving surrounding prose.
+/// Folds `prompt` / `image` / `comfy` / `comfyui` fenced code blocks (3+ backticks or tildes)
+/// in an older assistant turn into a compact 1-line stub while preserving surrounding prose.
 pub(crate) fn fold_prompt_card_fences(content: &str, draft_num: usize) -> String {
     let mut out = String::with_capacity(content.len().min(256));
-    let mut in_fence = false;
+    let mut active_fence: Option<(char, usize)> = None;
     let mut folding_prompt_fence = false;
     let mut first_line = true;
     for line in content.lines() {
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            if !in_fence {
-                in_fence = true;
+        if let Some((fch, flen, rest)) = parse_markdown_fence_marker(trimmed) {
+            if let Some((open_ch, open_len)) = active_fence {
+                if fch == open_ch && flen >= open_len && rest.trim().is_empty() {
+                    active_fence = None;
+                    if folding_prompt_fence {
+                        folding_prompt_fence = false;
+                        continue;
+                    }
+                }
+            } else {
+                active_fence = Some((fch, flen));
                 let lang = rest
                     .split_whitespace()
                     .next()
@@ -1926,12 +2074,6 @@ pub(crate) fn fold_prompt_card_fences(content: &str, draft_num: usize) -> String
                     }
                     first_line = false;
                     out.push_str(&format!("[prompt draft #{draft_num} superseded]"));
-                    continue;
-                }
-            } else {
-                in_fence = false;
-                if folding_prompt_fence {
-                    folding_prompt_fence = false;
                     continue;
                 }
             }

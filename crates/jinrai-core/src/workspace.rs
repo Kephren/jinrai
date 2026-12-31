@@ -15,6 +15,7 @@ pub const ALLOWED_EXTENSIONS: &[&str] = &[
 pub const MAX_WORKSPACE_FILE_BYTES: u64 = 1_048_576; // 1 MiB for text docs
 pub const MAX_PDF_FILE_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB for read-only PDFs
 pub const BACKUP_DIR_NAME: &str = ".jinrai-backups";
+pub const WORKSPACE_TRASH_DIR_NAME: &str = ".jinrai-trash";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkspaceMode {
@@ -186,9 +187,70 @@ pub fn sanitize_workspace_session_slug(session_name: &str) -> String {
     }
 }
 
+/// Migrates a session's default workspace subfolder (`<root>/<old_slug>/` -> `<root>/<new_slug>/`)
+/// when a session is renamed, ONLY if `current_workspace_dir` is the session's default subfolder
+/// inside `workspaces_root`. Custom user-attached folders outside `workspaces_root` are never moved.
+/// Returns `Ok(Some(new_canonical_dir))` when migrated, or `Ok(None)` when unchanged.
+pub fn rename_session_workspace_folder(
+    workspaces_root: &Path,
+    current_workspace_dir: &Path,
+    old_session_name: &str,
+    new_session_name: &str,
+) -> Result<Option<PathBuf>> {
+    let old_slug = sanitize_workspace_session_slug(old_session_name);
+    let new_slug = sanitize_workspace_session_slug(new_session_name);
+    if old_slug == new_slug {
+        return Ok(None);
+    }
+    let expected_old = workspaces_root.join(&old_slug);
+    let cur_canon = std::fs::canonicalize(current_workspace_dir)
+        .unwrap_or_else(|_| current_workspace_dir.to_path_buf());
+    let expected_old_canon =
+        std::fs::canonicalize(&expected_old).unwrap_or_else(|_| expected_old.clone());
+    if cur_canon != expected_old_canon {
+        return Ok(None);
+    }
+    let new_dir = workspaces_root.join(&new_slug);
+    if cur_canon.is_dir() {
+        if !new_dir.exists() {
+            if let Some(parent) = new_dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&cur_canon, &new_dir).with_context(|| {
+                format!(
+                    "failed to rename session workspace {} -> {}",
+                    cur_canon.display(),
+                    new_dir.display()
+                )
+            })?;
+        } else {
+            // Merge non-destructively if destination already exists; if old is now empty, remove it.
+            for entry in std::fs::read_dir(&cur_canon)?.flatten() {
+                let src = entry.path();
+                if let Some(name) = src.file_name() {
+                    let dst = new_dir.join(name);
+                    if !dst.exists() {
+                        let _ = std::fs::rename(&src, &dst);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(&cur_canon);
+        }
+    } else {
+        std::fs::create_dir_all(&new_dir)?;
+    }
+    let canon_new = std::fs::canonicalize(&new_dir).unwrap_or(new_dir);
+    Ok(Some(canon_new))
+}
+
 /// Returns the default OS-native workspace folder path for a given session name.
 pub fn default_session_workspace_dir(session_name: &str) -> PathBuf {
     default_workspaces_root().join(sanitize_workspace_session_slug(session_name))
+}
+
+/// Returns the default session workspace folder under a custom `workspaces_root`.
+pub fn default_session_workspace_dir_in(workspaces_root: &Path, session_name: &str) -> PathBuf {
+    workspaces_root.join(sanitize_workspace_session_slug(session_name))
 }
 
 /// Starter `example.md` seeded when creating a fresh session workspace.
@@ -294,7 +356,7 @@ pub fn detect_workspace_write_intent(
 
     let explicit_re = EXPLICIT_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+.*?\b(?:in|into|of|to)\s+[@`'"<]?[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx)\b|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx)))"#
+            r#"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|save\s+(?:[^\n.?!]{0,80}\b)?(?:files?|docs?|documents?|notes?|spreadsheets?|workbooks?|workspace)\b|(?:write|export|dump|put|store)\s+(?:[^\n.?!]{0,80}\b)?(?:in|into|to)\s+(?:the\s+|my\s+|this\s+)?workspace\b|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|(?:create|generate|make|build|scaffold|produce)\s+(?:(?:a|an|the|some|several|multiple|many|few|bunch|set|handful|couple|lot|lots|of|all|\d+|two|three|four|five|six|seven|eight|nine|ten|new|empty|blank|sample|example|test|dummy|starter|different|separate|markdown|json|ya?ml|toml|csv|tsv|xml|xlsx|text|data|and)\b[\s,]*)*(?:files?|documents?|spreadsheets?|workbooks?)\b|(?:create|generate|make|build|scaffold|write)\s+(?:[^\n.?!]{0,80}\b)?(?:in|into|to)\s+(?:the\s+|my\s+|this\s+)?workspace\b|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+.*?\b(?:in|into|of|to)\s+[@`'"<]?[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx)\b|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx)))"#
         ).unwrap()
     });
     if explicit_re.is_match(prompt) {
@@ -322,7 +384,7 @@ pub fn detect_workspace_write_intent(
     if doc_col_open && active_doc.is_some() {
         let implicit_re = IMPLICIT_RE.get_or_init(|| {
             Regex::new(
-                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|correct|remove|delete|insert|set|increase|decrease|adjust|bump|append|prepend|clear|sort)\s+[^.!?\n]{0,100}\b(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|row|rows|column|columns|cell|cells|formula|sheet|spreadsheet|item|wording|typo|typos|doc|document|file|key|keys|value|values|field|fields|tag|tags|attribute|id|name|email|price|cost|rate|margin|revenue|budget|tier|status|chapter|scene|prose|text|content)\b|add\s+(?:a\s+|an\s+|the\s+|this\s+|\d+\s+to\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|column|entry|field|key|value|tag)\b|(?:update|change|replace|rename|rewrite|reword|set|adjust|bump|fix|edit)\s+[^\n]{1,100}?\s+(?:to|with|into|by|=)\s+\S|(?:update|change|set|edit|fix|remove|delete)\s+(?:<[A-Za-z0-9_:-]+>|[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z0-9_.\[\]-]+|[A-Z]{1,3}\d{1,5})\b)"
+                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|correct|remove|delete|insert|set|increase|decrease|adjust|bump|append|prepend|clear|sort)\s+[^.!?\n]{0,100}\b(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|row|rows|column|columns|cell|cells|formula|sheet|spreadsheet|item|wording|typo|typos|doc|document|file|key|keys|value|values|field|fields|tag|tags|attribute|id|name|email|price|cost|rate|margin|revenue|budget|tier|status|chapter|scene|prose|text|content)\b|add\s+(?:a\s+|an\s+|the\s+|this\s+|\d+\s+to\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|column|entry|field|key|value|tag)\b|(?:update|change|set|edit|fix|remove|delete)\s+(?:<[A-Za-z0-9_:-]+>|[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z0-9_.\[\]-]+|[A-Z]{1,3}\d{1,5})\b)|(?i)(?:^|(?:[.,;!\n]|(?:\b(?:and|then|please)))\s+)(?:update|change|replace|rename|rewrite|reword|set|adjust|bump|fix|edit)\s+[^\n]{1,100}?\s+(?:to|with|into|by|=)\s+\S"
             ).unwrap()
         });
         return implicit_re.is_match(prompt);
@@ -484,12 +546,23 @@ pub fn find_mentioned_workspace_file(
 /// Builds a concise system context message with preloaded active document contents so local Ollama models
 /// respond in a single fast streaming pass without slow multi-turn tool discovery.
 pub fn build_workspace_system_prompt(
+    workspace_dir: Option<&Path>,
     active_doc_rel: Option<&str>,
     active_doc_content: Option<&str>,
     files: &[WorkspaceFileEntry],
     write_armed: bool,
 ) -> String {
-    let mut sys = String::from("You are collaborating with the user inside a local Planning Workspace (Markdown, text, and data files).\n");
+    let mut sys = if let Some(dir) = workspace_dir {
+        format!(
+            "You are collaborating with the user inside their local Jinr.ai session workspace folder `{}` (Markdown, text, and data files). All relative paths in `jinrai-file` blocks resolve directly inside `{}` — never invent fictional directory names (such as `PlanningWorkspace/`) and never claim files were saved unless you emit `jinrai-file` blocks.\n",
+            dir.display(),
+            dir.display()
+        )
+    } else {
+        String::from(
+            "You are collaborating with the user inside their local Jinr.ai session workspace (Markdown, text, and data files). All relative paths in `jinrai-file` blocks resolve directly inside the attached workspace folder — never invent fictional directory names (such as `PlanningWorkspace/`) and never claim files were saved unless you emit `jinrai-file` blocks.\n",
+        )
+    };
     if !files.is_empty() {
         let listing = files
             .iter()
@@ -520,9 +593,10 @@ pub fn build_workspace_system_prompt(
         sys.push_str(&format!(
             "\nThe user requested a file update or new file(s). Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output EACH created or updated text file inside its own fenced block formatted EXACTLY like:\n````jinrai-file path=\"{target_hint}\"\n<full file content>\n````\nUse a 4-backtick outer fence (` ```` `) (or `~~~`) whenever the file itself contains triple-backtick (` ``` `) code blocks. You may output multiple `jinrai-file` blocks in one reply when creating or editing multiple files at once. Always include complete file contents (not partial diffs), only use relative paths inside the workspace, and NEVER emit `jinrai-file` for binary files (`.xlsx`, `.pdf`, `.docx`, `.pptx`—use `jinrai-table` JSON patches for `.xlsx`).\n"
         ));
-    } else if let Some(target_hint) = safe_hint {
+    } else {
+        let target_hint = safe_hint.unwrap_or("notes.md");
         sys.push_str(&format!(
-            "\nIf the user asks you to create or edit text workspace files (such as `{target_hint}`), never claim you edited them via a tool—output EACH complete text file inside its own fenced block formatted ` ````jinrai-file path=\"<relative_path>\" ` (using 4 backticks if the file contains ` ``` ` code blocks) so Jinrai can show the Approval/Diff queue and update the workspace. Never emit `jinrai-file` for binary files (`.xlsx`, `.pdf`, `.docx`, `.pptx`).\n"
+            "\nIf the user asks you to create or edit text workspace files (such as `{target_hint}`), never claim you edited or saved them via a tool—output EACH complete text file inside its own fenced block formatted ` ````jinrai-file path=\"<relative_path>\" ` (using 4 backticks if the file contains ` ``` ` code blocks) so Jinrai can show the Approval/Diff queue and update the workspace. Never emit `jinrai-file` for binary files (`.xlsx`, `.pdf`, `.docx`, `.pptx`).\n"
         ));
     }
     sys.push_str(
@@ -714,64 +788,151 @@ pub fn extract_file_proposal_with_fallback(
 /// CommonMark-aware fenced code block scanner used across Workspace, Structured, and Table extractors.
 /// Supports 3+ backticks or `~~~`, up to 3 leading spaces, and nested inner fenced blocks inside `jinrai-file`.
 pub(crate) fn scan_fenced_blocks(reply: &str) -> Vec<(String, String)> {
+    scan_fenced_blocks_with_preceding(reply)
+        .into_iter()
+        .map(|(info, body, _)| (info, body))
+        .collect()
+}
+
+/// Scans fenced code blocks along with up to 3 immediately preceding non-empty header/label lines
+/// (used by multi-file fallback salvage when a model writes `### 1. \`stats.json\`\n\`\`\`json ...`).
+fn scan_fenced_blocks_with_preceding(reply: &str) -> Vec<(String, String, Vec<String>)> {
     let mut blocks = Vec::new();
     let mut lines = reply.lines().peekable();
+    let mut recent_non_empty: Vec<String> = Vec::new();
+    let mut blank_streak = 0usize;
+
     while let Some(line) = lines.next() {
         let lead_spaces = line.bytes().take_while(|&b| b == b' ').count();
-        if lead_spaces > 3 {
-            continue;
-        }
-        let rest = &line[lead_spaces..];
-        let Some(first) = rest.chars().next() else {
-            continue;
+        let rest = if lead_spaces <= 3 {
+            &line[lead_spaces..]
+        } else {
+            ""
         };
-        if first != '`' && first != '~' {
-            continue;
-        }
-        let fence_len = rest.chars().take_while(|&c| c == first).count();
-        if fence_len < 3 {
-            continue;
-        }
-        let info = rest[fence_len..].trim().to_string();
-        let track_nested = fence_len == 3
-            && (info.starts_with("jinrai-file")
-                || info.contains("path=")
-                || info.contains("file="));
-        let mut inner_depth = 0usize;
-        let mut body = String::new();
-        let mut closed = false;
+        let first = rest.chars().next();
+        if let Some(ch @ ('`' | '~')) = first {
+            let fence_len = rest.chars().take_while(|&c| c == ch).count();
+            if fence_len >= 3 {
+                let info = rest[fence_len..].trim().to_string();
+                let track_nested = fence_len == 3
+                    && (info.starts_with("jinrai-file")
+                        || info.contains("path=")
+                        || info.contains("file="));
+                let mut inner_depth = 0usize;
+                let mut body = String::new();
+                let mut closed = false;
 
-        for inner in lines.by_ref() {
-            let i_lead = inner.bytes().take_while(|&b| b == b' ').count();
-            let i_rest = if i_lead <= 3 { &inner[i_lead..] } else { "" };
-            let i_run = if i_rest.starts_with(first) {
-                i_rest.chars().take_while(|&c| c == first).count()
-            } else {
-                0
-            };
-            let i_after = if i_run > 0 { i_rest[i_run..].trim() } else { "" };
+                for inner in lines.by_ref() {
+                    let i_lead = inner.bytes().take_while(|&b| b == b' ').count();
+                    let i_rest = if i_lead <= 3 { &inner[i_lead..] } else { "" };
+                    let i_run = if i_rest.starts_with(ch) {
+                        i_rest.chars().take_while(|&c| c == ch).count()
+                    } else {
+                        0
+                    };
+                    let i_after = if i_run > 0 { i_rest[i_run..].trim() } else { "" };
 
-            if i_run >= fence_len && i_after.is_empty() {
-                if inner_depth > 0 {
-                    inner_depth -= 1;
+                    if i_run >= fence_len && i_after.is_empty() {
+                        if inner_depth > 0 {
+                            inner_depth -= 1;
+                            body.push_str(inner.trim_end_matches('\r'));
+                            body.push('\n');
+                            continue;
+                        }
+                        closed = true;
+                        break;
+                    }
+                    if track_nested && i_run >= 3 && !i_after.is_empty() {
+                        inner_depth += 1;
+                    }
                     body.push_str(inner.trim_end_matches('\r'));
                     body.push('\n');
-                    continue;
                 }
-                closed = true;
-                break;
+                if closed {
+                    blocks.push((info, body, std::mem::take(&mut recent_non_empty)));
+                } else {
+                    recent_non_empty.clear();
+                }
+                blank_streak = 0;
+                continue;
             }
-            if track_nested && i_run >= 3 && !i_after.is_empty() {
-                inner_depth += 1;
-            }
-            body.push_str(inner.trim_end_matches('\r'));
-            body.push('\n');
         }
-        if closed {
-            blocks.push((info, body));
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            blank_streak += 1;
+            if blank_streak >= 3 {
+                recent_non_empty.clear();
+            }
+        } else {
+            blank_streak = 0;
+            recent_non_empty.push(trimmed.to_string());
+            if recent_non_empty.len() > 3 {
+                recent_non_empty.remove(0);
+            }
         }
     }
     blocks
+}
+
+/// Extracts a safe relative text/data workspace filename from a heading/label line directly above
+/// a fenced code block (e.g. `### 1. \`body_massive_stats.json\``, `**notes.md**`, `File: plan.csv`).
+/// Only matches writable text/data extensions (never binary `.xlsx`/`.pdf`/`.docx` or code files).
+fn extract_heading_filename_for_fence(preceding: &[String], fence_lang: &str) -> Option<String> {
+    static HEADING_FILE_RE: OnceLock<Regex> = OnceLock::new();
+    let file_re = HEADING_FILE_RE.get_or_init(|| {
+        Regex::new(r#"(?:^|[\s`"'(\[*#:-])([A-Za-z0-9][A-Za-z0-9_./-]{0,120}\.(?:md|markdown|txt|json|ya?ml|toml|csv|tsv|xml))(?:$|[\s`"')\]*:,.!?])"#)
+            .unwrap()
+    });
+    let lang = fence_lang.to_ascii_lowercase();
+    for line in preceding.iter().rev() {
+        // Require the line to look like a heading, bold/numbered/bullet label, or `File:` label
+        let looks_like_label = line.starts_with('#')
+            || line.starts_with("**")
+            || line.starts_with('`')
+            || line.starts_with("- ")
+            || line.starts_with("* ")
+            || line.to_ascii_lowercase().starts_with("file:")
+            || line.to_ascii_lowercase().starts_with("filename:")
+            || line.to_ascii_lowercase().starts_with("path:")
+            || line
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit());
+        if !looks_like_label {
+            continue;
+        }
+        if let Some(cap) = file_re.captures(line) {
+            let cand = cap[1].trim().trim_start_matches("./").trim_start_matches('/');
+            let p = Path::new(cand);
+            if cand.is_empty()
+                || cand.contains("..")
+                || p.is_absolute()
+                || has_hidden_component(p)
+                || is_binary_workspace_path(p)
+            {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let lang_ok = matches!(
+                (ext.as_str(), lang.as_str()),
+                ("md" | "markdown", "" | "md" | "markdown" | "text" | "txt")
+                    | ("txt", "" | "txt" | "text")
+                    | ("json", "" | "json" | "jsonc")
+                    | ("yaml" | "yml", "" | "yaml" | "yml")
+                    | ("toml", "" | "toml")
+                    | ("csv" | "tsv", "" | "csv" | "tsv" | "text" | "txt")
+                    | ("xml", "" | "xml")
+            );
+            if lang_ok {
+                return Some(cand.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn extract_file_proposals_inner(
@@ -789,6 +950,7 @@ fn extract_file_proposals_inner(
     });
 
     let mut out: Vec<ProposedFileWrite> = Vec::new();
+    let mut heading_fallbacks: Vec<ProposedFileWrite> = Vec::new();
     let mut fallback_cand: Option<ProposedFileWrite> = None;
 
     let push_or_replace = |list: &mut Vec<ProposedFileWrite>, rel: String, body: String| {
@@ -802,13 +964,15 @@ fn extract_file_proposals_inner(
         }
     };
 
-    for (info, body) in scan_fenced_blocks(reply) {
+    for (info, body, preceding) in scan_fenced_blocks_with_preceding(reply) {
         let info = info.trim();
         let info_low = info.to_ascii_lowercase();
         if info_low.starts_with("jinrai-table")
             || info_low.starts_with("jinrai_table")
             || info_low.starts_with("jinrai-splice")
             || info_low.starts_with("jinrai_splice")
+            || info_low.starts_with("jinrai-action")
+            || info_low.starts_with("jinrai_action")
         {
             continue;
         }
@@ -838,37 +1002,40 @@ fn extract_file_proposals_inner(
             if let Some(rel) = rel {
                 push_or_replace(&mut out, rel.to_string(), body);
             }
-        } else if allow_lang_fallback
-            && out.is_empty()
-            && fallback_cand.is_none()
-            && !body.trim().is_empty()
-            && let Some(active_rel) = fallback_active_doc
-        {
+        } else if allow_lang_fallback && out.is_empty() && !body.trim().is_empty() {
             let lang = info
                 .split_whitespace()
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let ext = Path::new(active_rel)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .unwrap_or_default();
-            let matches_ext = matches!(
-                (ext.as_str(), lang.as_str()),
-                ("md" | "markdown", "" | "md" | "markdown")
-                    | ("txt", "" | "txt" | "text")
-                    | ("json", "json")
-                    | ("yaml" | "yml", "yaml" | "yml")
-                    | ("toml", "toml")
-                    | ("csv" | "tsv", "csv" | "tsv")
-                    | ("xml", "xml")
-            );
-            if matches_ext {
-                fallback_cand = Some(ProposedFileWrite {
-                    rel_path: active_rel.to_string(),
-                    new_content: body,
-                });
+            // Tier 1 fallback: heading/label right above fence names a valid writable text/data file
+            // (salvages multi-file LLM replies like `### 1. \`stats.json\`\n\`\`\`json ...`).
+            if let Some(heading_rel) = extract_heading_filename_for_fence(&preceding, &lang) {
+                push_or_replace(&mut heading_fallbacks, heading_rel, body);
+            } else if fallback_cand.is_none()
+                && let Some(active_rel) = fallback_active_doc
+            {
+                let ext = Path::new(active_rel)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let matches_ext = matches!(
+                    (ext.as_str(), lang.as_str()),
+                    ("md" | "markdown", "" | "md" | "markdown")
+                        | ("txt", "" | "txt" | "text")
+                        | ("json", "json")
+                        | ("yaml" | "yml", "yaml" | "yml")
+                        | ("toml", "toml")
+                        | ("csv" | "tsv", "csv" | "tsv")
+                        | ("xml", "xml")
+                );
+                if matches_ext {
+                    fallback_cand = Some(ProposedFileWrite {
+                        rel_path: active_rel.to_string(),
+                        new_content: body,
+                    });
+                }
             }
         }
     }
@@ -891,6 +1058,8 @@ fn extract_file_proposals_inner(
 
     if !out.is_empty() {
         out
+    } else if !heading_fallbacks.is_empty() {
+        heading_fallbacks
     } else {
         fallback_cand.into_iter().collect()
     }
@@ -1368,6 +1537,204 @@ pub fn restore_file_from_backup(
         restored_from,
         pre_restore_backup,
     })
+}
+
+/// A recoverable Workspace file currently sitting in `<workspace>/.jinrai-trash/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashedWorkspaceFile {
+    pub trash_name: String,
+    pub orig_rel: String,
+    pub trash_path: PathBuf,
+    pub size_bytes: u64,
+    pub est_tokens: usize,
+    pub trashed_unix_secs: u64,
+}
+
+const TRASH_SLASH_ENC: &str = "__SLASH__";
+
+fn encode_trash_rel(rel_posix: &str) -> String {
+    rel_posix.replace('/', TRASH_SLASH_ENC)
+}
+
+fn decode_trash_rel(encoded: &str) -> String {
+    encoded.replace(TRASH_SLASH_ENC, "/")
+}
+
+/// Moves a workspace file safely into `<workspace>/.jinrai-trash/<unix_secs>__<encoded_rel>`
+/// (recoverable!). Enforces workspace path jail so files outside `root` can never be touched.
+pub fn trash_workspace_file(root: &Path, rel_path: &str) -> Result<TrashedWorkspaceFile> {
+    let (canon_target, rel_posix) = resolve_workspace_path(root, rel_path, true)?;
+    let canon_root = root.canonicalize()?;
+    let size_bytes = std::fs::metadata(&canon_target).map(|m| m.len()).unwrap_or(0);
+    let trash_dir = canon_root.join(WORKSPACE_TRASH_DIR_NAME);
+    std::fs::create_dir_all(&trash_dir)?;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let encoded = encode_trash_rel(&rel_posix);
+    let mut trash_name = format!("{ts}__{encoded}");
+    let mut dest = trash_dir.join(&trash_name);
+    let mut suffix = 2usize;
+    while dest.exists() {
+        trash_name = format!("{ts}_{suffix}__{encoded}");
+        dest = trash_dir.join(&trash_name);
+        suffix += 1;
+    }
+
+    std::fs::rename(&canon_target, &dest)
+        .or_else(|_| {
+            std::fs::copy(&canon_target, &dest)?;
+            std::fs::remove_file(&canon_target)
+        })
+        .with_context(|| format!("failed to move {rel_posix} to Workspace Trash"))?;
+
+    Ok(TrashedWorkspaceFile {
+        trash_name,
+        orig_rel: rel_posix,
+        trash_path: dest,
+        size_bytes,
+        est_tokens: (size_bytes as usize) / 4,
+        trashed_unix_secs: ts,
+    })
+}
+
+/// Lists all recoverable files in `<workspace>/.jinrai-trash/`, sorted newest-first.
+pub fn list_workspace_trash(root: &Path) -> Vec<TrashedWorkspaceFile> {
+    let trash_dir = root.join(WORKSPACE_TRASH_DIR_NAME);
+    let Ok(rd) = std::fs::read_dir(&trash_dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let trash_name = entry.file_name().to_string_lossy().to_string();
+        let (ts, orig_rel) = match trash_name.split_once("__") {
+            Some((ts_part, enc_rel)) => {
+                let ts_num = ts_part
+                    .split('_')
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                (ts_num, decode_trash_rel(enc_rel))
+            }
+            None => (0, trash_name.clone()),
+        };
+        let size_bytes = meta.len();
+        items.push(TrashedWorkspaceFile {
+            trash_name,
+            orig_rel,
+            trash_path: path,
+            size_bytes,
+            est_tokens: (size_bytes as usize) / 4,
+            trashed_unix_secs: ts,
+        });
+    }
+    items.sort_by(|a, b| {
+        b.trashed_unix_secs
+            .cmp(&a.trashed_unix_secs)
+            .then_with(|| a.orig_rel.to_lowercase().cmp(&b.orig_rel.to_lowercase()))
+    });
+    items
+}
+
+/// Counts recoverable files currently sitting in `<workspace>/.jinrai-trash/`.
+pub fn count_workspace_trash(root: &Path) -> usize {
+    list_workspace_trash(root).len()
+}
+
+/// Restores a trashed file from `<workspace>/.jinrai-trash/` back to its original relative path
+/// (creating parent folders as needed and deduping with `_restored` if a file already exists there).
+pub fn restore_trashed_workspace_file(root: &Path, trash_path: &Path) -> Result<String> {
+    let canon_root = root.canonicalize()?;
+    let trash_dir = canon_root.join(WORKSPACE_TRASH_DIR_NAME).canonicalize()?;
+    let canon_src = trash_path.canonicalize()?;
+    if !canon_src.starts_with(&trash_dir) || !canon_src.is_file() {
+        return Err(anyhow!("file is not inside Workspace Trash"));
+    }
+    let fname = canon_src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("invalid trashed filename"))?;
+    let orig_rel = fname
+        .split_once("__")
+        .map(|(_, enc)| decode_trash_rel(enc))
+        .unwrap_or_else(|| fname.to_string());
+
+    let (mut dest, mut final_rel) = resolve_workspace_path(&canon_root, &orig_rel, false)?;
+    if dest.exists() {
+        let p = Path::new(&orig_rel);
+        let parent = p.parent().and_then(|pp| pp.to_str()).unwrap_or("");
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let mut n = 1usize;
+        loop {
+            let cand_name = if ext.is_empty() {
+                if n == 1 {
+                    format!("{stem}_restored")
+                } else {
+                    format!("{stem}_restored_{n}")
+                }
+            } else if n == 1 {
+                format!("{stem}_restored.{ext}")
+            } else {
+                format!("{stem}_restored_{n}.{ext}")
+            };
+            let cand_rel = if parent.is_empty() {
+                cand_name
+            } else {
+                format!("{parent}/{cand_name}")
+            };
+            let (cand_dest, cand_posix) = resolve_workspace_path(&canon_root, &cand_rel, false)?;
+            if !cand_dest.exists() {
+                dest = cand_dest;
+                final_rel = cand_posix;
+                break;
+            }
+            n += 1;
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(&canon_src, &dest)
+        .or_else(|_| {
+            std::fs::copy(&canon_src, &dest)?;
+            std::fs::remove_file(&canon_src)
+        })
+        .with_context(|| format!("failed to restore {final_rel} from Workspace Trash"))?;
+    Ok(final_rel)
+}
+
+/// Permanently deletes a single file inside `<workspace>/.jinrai-trash/`.
+pub fn delete_trashed_workspace_file(root: &Path, trash_path: &Path) -> Result<()> {
+    let canon_root = root.canonicalize()?;
+    let trash_dir = canon_root.join(WORKSPACE_TRASH_DIR_NAME).canonicalize()?;
+    let canon_src = trash_path.canonicalize()?;
+    if !canon_src.starts_with(&trash_dir) || !canon_src.is_file() {
+        return Err(anyhow!("refusing to delete file outside Workspace Trash"));
+    }
+    std::fs::remove_file(&canon_src)?;
+    Ok(())
+}
+
+/// Permanently deletes all files inside `<workspace>/.jinrai-trash/`. Returns count deleted.
+pub fn empty_workspace_trash(root: &Path) -> Result<usize> {
+    let items = list_workspace_trash(root);
+    let mut deleted = 0usize;
+    for item in items {
+        if delete_trashed_workspace_file(root, &item.trash_path).is_ok() {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }
 
 pub fn write_workspace_file(
@@ -2134,7 +2501,15 @@ mod tests {
             Some("business_plan_budget.xlsx"),
         ));
         // Generic workspace prompt must never emit `jinrai-file path="...xlsx"`
-        let ws_sys = build_workspace_system_prompt(Some("budget.xlsx"), None, &[], true);
+        let ws_sys = build_workspace_system_prompt(
+            Some(Path::new("/tmp/jinrai/demo")),
+            Some("budget.xlsx"),
+            None,
+            &[],
+            true,
+        );
+        assert!(ws_sys.contains("/tmp/jinrai/demo"));
+        assert!(!ws_sys.contains("inside a local Planning Workspace"));
         assert!(!ws_sys.contains("path=\"budget.xlsx\""));
         assert!(ws_sys.contains("NEVER emit `jinrai-file` for binary files"));
 
@@ -2236,5 +2611,175 @@ mod tests {
             find_mentioned_workspace_file("Open notes.md please", &ws_files),
             Some("notes.md".to_string())
         );
+    }
+
+    #[test]
+    fn detect_workspace_write_intent_handles_plural_sample_files_and_workspace_saves() {
+        assert!(detect_workspace_write_intent(
+            "create a bunch of sample files xlsx, markdown, json, etc with topics of excessive and bodybuilding",
+            false,
+            None,
+        ));
+        assert!(detect_workspace_write_intent(
+            "save all the files above to the workspace",
+            false,
+            None,
+        ));
+        assert!(detect_workspace_write_intent(
+            "generate 5 sample files for our project",
+            false,
+            None,
+        ));
+        assert!(detect_workspace_write_intent(
+            "export these notes into the workspace",
+            false,
+            None,
+        ));
+        // Negative guards must stay intact
+        assert!(!detect_workspace_write_intent(
+            "create a cinematic lighting photorealistic portrait",
+            false,
+            None,
+        ));
+        assert!(!detect_workspace_write_intent(
+            "This change poses a risk to our timeline",
+            false,
+            None,
+        ));
+        assert!(!detect_workspace_write_intent(
+            "Explain the difference between JSON and YAML",
+            false,
+            None,
+        ));
+        assert!(!detect_workspace_write_intent(
+            "Create five JSON schema examples for our API docs.",
+            false,
+            Some("notes.md"),
+        ));
+    }
+
+    #[test]
+    fn extract_file_proposals_salvages_multi_file_heading_fences_and_skips_binary() {
+        let reply = r#"Here are your sample files:
+
+### 1. `body_massive_stats.json`
+```json
+{"bench_lbs": 315}
+```
+
+### 2. `workout_plan.md`
+```markdown
+# Push Day
+- Bench Press 5x5
+```
+
+### 3. `tracker.xlsx`
+```csv
+Day,Weight
+Mon,210
+```
+
+**`macros.csv`**
+```csv
+Macro,Grams
+Protein,220
+```
+"#;
+        // Without fallback, plain fences are ignored
+        assert!(extract_file_proposals(reply, None).is_empty());
+
+        // With ws_write_armed fallback, all writable text/data files are salvaged and binary .xlsx is skipped
+        let salvaged = extract_file_proposals_with_fallback(reply, None, true);
+        let paths: Vec<&str> = salvaged.iter().map(|p| p.rel_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["body_massive_stats.json", "workout_plan.md", "macros.csv"]
+        );
+        assert!(salvaged[0].new_content.contains("315"));
+        assert!(salvaged[1].new_content.contains("# Push Day"));
+        assert!(salvaged[2].new_content.contains("Protein,220"));
+    }
+
+    #[test]
+    fn rename_session_workspace_folder_migrates_default_only_and_keeps_custom() {
+        let root = std::env::temp_dir().join(format!(
+            "jinrai_ws_rename_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let ws_root = root.join("workspaces");
+        let old_dir = default_session_workspace_dir_in(&ws_root, "Session 2");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("notes.md"), "hello").unwrap();
+
+        let renamed = rename_session_workspace_folder(&ws_root, &old_dir, "Session 2", "Fitness Plan")
+            .unwrap()
+            .expect("default session folder must rename");
+        assert!(renamed.ends_with("fitness-plan"));
+        assert!(renamed.join("notes.md").is_file());
+        assert!(!old_dir.exists());
+
+        // Custom folder outside ws_root must NEVER be moved
+        let custom_dir = root.join("my_custom_project");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        assert!(
+            rename_session_workspace_folder(&ws_root, &custom_dir, "Fitness Plan", "Other")
+                .unwrap()
+                .is_none()
+        );
+        assert!(custom_dir.is_dir());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn workspace_trash_move_restore_dedupe_and_empty_roundtrip() {
+        let root = std::env::temp_dir().join(format!(
+            "jinrai_ws_trash_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("chapters")).unwrap();
+        std::fs::write(root.join("notes.md"), "alpha").unwrap();
+        std::fs::write(root.join("chapters/ch1.md"), "chapter one").unwrap();
+
+        // Trash nested file — hidden from normal list, visible in Trash
+        let trashed = trash_workspace_file(&root, "chapters/ch1.md").unwrap();
+        assert_eq!(trashed.orig_rel, "chapters/ch1.md");
+        assert!(!root.join("chapters/ch1.md").exists());
+        assert_eq!(count_workspace_trash(&root), 1);
+        let live_files = list_workspace_files(&root, 50).unwrap();
+        assert_eq!(live_files.len(), 1);
+        assert_eq!(live_files[0].rel, "notes.md");
+
+        // Restore nested file back to exact original path
+        let restored_rel = restore_trashed_workspace_file(&root, &trashed.trash_path).unwrap();
+        assert_eq!(restored_rel, "chapters/ch1.md");
+        assert_eq!(
+            std::fs::read_to_string(root.join("chapters/ch1.md")).unwrap(),
+            "chapter one"
+        );
+        assert_eq!(count_workspace_trash(&root), 0);
+
+        // Collision dedupe on restore when a new file already exists at original path
+        let trashed2 = trash_workspace_file(&root, "notes.md").unwrap();
+        std::fs::write(root.join("notes.md"), "new notes").unwrap();
+        let restored2 = restore_trashed_workspace_file(&root, &trashed2.trash_path).unwrap();
+        assert_eq!(restored2, "notes_restored.md");
+        assert_eq!(std::fs::read_to_string(root.join("notes_restored.md")).unwrap(), "alpha");
+
+        // Permanent delete & empty trash
+        let t_a = trash_workspace_file(&root, "notes.md").unwrap();
+        let _t_b = trash_workspace_file(&root, "notes_restored.md").unwrap();
+        assert_eq!(count_workspace_trash(&root), 2);
+        delete_trashed_workspace_file(&root, &t_a.trash_path).unwrap();
+        assert_eq!(count_workspace_trash(&root), 1);
+        // Jail refuses deleting live files outside .jinrai-trash/
+        assert!(delete_trashed_workspace_file(&root, &root.join("chapters/ch1.md")).is_err());
+        let emptied = empty_workspace_trash(&root).unwrap();
+        assert_eq!(emptied, 1);
+        assert_eq!(count_workspace_trash(&root), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

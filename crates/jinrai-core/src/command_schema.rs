@@ -41,6 +41,8 @@ pub enum ParamKind {
     ComfyUpscaleScale,
     /// ComfyUI batch multiplier (`x1`..`x4`).
     ComfyBatch,
+    /// Session gallery image target (slug / filename resolved live).
+    ComfyImage,
     /// Free-form text, query, or expression.
     FreeText,
 }
@@ -154,7 +156,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
             ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio (3:2, 16:9, 1:1, 3:4…)" },
             ParamSpec { name: "mp", kind: ParamKind::ComfyMp, required: false, unordered_token: true, hint: "Optional resolution (1mp, 1.5mp, 2mp, 3mp)" },
             ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
-            ParamSpec { name: "prompt", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Pose scene prompt on Line 2+ using {SUBJECT} (auto-prepended if omitted)" },
+            ParamSpec { name: "prompt", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Pose scene prompt on Line 2+ — write SUBJECT in ALL CAPS where the reference belongs (auto-prepended if omitted)" },
         ],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -225,31 +227,31 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/web",
+        cmd: "/search-web",
         params: &[ParamSpec { name: "query", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Live web search query" }],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/find-picture",
+        cmd: "/search-picture",
         params: &[ParamSpec { name: "subject", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Real photo subject on Wikipedia/Wikimedia" }],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/write",
+        cmd: "/write-file",
         params: &[ParamSpec { name: "change", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the edit to make in the active Workspace doc" }],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/new",
+        cmd: "/new-file",
         params: &[ParamSpec { name: "files", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "One or more workspace filenames (e.g. notes.md budget.csv)" }],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/edit",
+        cmd: "/edit-file",
         params: &[ParamSpec { name: "target", kind: ParamKind::DataspaceAddress, required: true, unordered_token: false, hint: "Workspace file or file::node address to open in editor" }],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -261,13 +263,13 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/save",
+        cmd: "/save-file",
         params: &[ParamSpec { name: "file", kind: ParamKind::WorkspaceFile, required: true, unordered_token: false, hint: "Target filename in Workspace for latest reply" }],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/open",
+        cmd: "/open-file",
         params: &[ParamSpec { name: "file", kind: ParamKind::WorkspaceFile, required: true, unordered_token: false, hint: "Workspace file to open in your default OS app" }],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -296,8 +298,8 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     CommandSchema {
         cmd: "/table",
         params: &[
-            ParamSpec { name: "subcmd", kind: ParamKind::Enum(&["delim", "header", "quotes", "sheet", "export"]), required: false, unordered_token: false, hint: "Table action: delim | header | quotes | sheet | export" },
-            ParamSpec { name: "value", kind: ParamKind::TableSheet, required: false, unordered_token: false, hint: "Delimiter (, \\t | ;), on/off, sheet name, or xlsx/csv" },
+            ParamSpec { name: "subcmd", kind: ParamKind::Enum(&["delim", "header", "quotes", "write-quotes", "sheet", "export"]), required: false, unordered_token: false, hint: "Table action: delim | header | quotes | write-quotes | sheet | export" },
+            ParamSpec { name: "value", kind: ParamKind::TableSheet, required: false, unordered_token: false, hint: "Delimiter (, \\t | ;), on/off, minimal/always/never, sheet name, or xlsx/csv" },
         ],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -320,7 +322,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     },
     CommandSchema {
         cmd: "/history",
-        params: &[ParamSpec { name: "action", kind: ParamKind::Enum(&["undo"]), required: false, unordered_token: false, hint: "Omit to browse snapshots, or `undo` to revert latest edit" }],
+        params: &[ParamSpec { name: "mode", kind: ParamKind::Enum(&["undo"]), required: false, unordered_token: false, hint: "Omit to browse snapshots, or `undo` to revert latest edit" }],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
@@ -336,7 +338,10 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     },
     CommandSchema {
         cmd: "/deck",
-        params: &[ParamSpec { name: "view", kind: ParamKind::Enum(&["gallery", "inspect", "compare", "matrix", "web", "spark", "trash"]), required: false, unordered_token: false, hint: "Deck view: gallery | inspect | compare | matrix | web | spark | trash" }],
+        params: &[
+            ParamSpec { name: "view", kind: ParamKind::Enum(&["gallery", "inspect", "compare", "matrix", "web", "spark", "favorites", "all", "session", "trash"]), required: false, unordered_token: false, hint: "Deck view/scope: gallery | inspect | compare | matrix | web | spark | favorites | all | session | trash" },
+            ParamSpec { name: "axis", kind: ParamKind::Enum(&["seeds", "workflows", "ar"]), required: false, unordered_token: false, hint: "For matrix: seeds | workflows | ar" },
+        ],
         ai_safe_action: true,
         ai_auto_exec: true,
     },
@@ -367,7 +372,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     CommandSchema {
         cmd: "/moodboard",
         params: &[
-            ParamSpec { name: "action", kind: ParamKind::Enum(&["open", "add", "palette", "pin"]), required: false, unordered_token: false, hint: "Moodboard action: open | add <note> | palette #hex,... | pin" },
+            ParamSpec { name: "mode", kind: ParamKind::Enum(&["open", "add", "palette", "pin"]), required: false, unordered_token: false, hint: "Moodboard mode: open | add <note> | palette #hex,... | pin" },
             ParamSpec { name: "value", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Note text or hex colors" },
         ],
         ai_safe_action: true,
@@ -381,7 +386,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     },
     CommandSchema {
         cmd: "/radar",
-        params: &[],
+        params: &[ParamSpec { name: "mode", kind: ParamKind::Enum(&["reset"]), required: false, unordered_token: false, hint: "Omit to run Prose Radar, or pass `reset` to clear baseline" }],
         ai_safe_action: true,
         ai_auto_exec: true,
     },
@@ -399,7 +404,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     },
     CommandSchema {
         cmd: "/grammar",
-        params: &[ParamSpec { name: "option", kind: ParamKind::Enum(&["doc", "light", "standard", "strict", "on", "off", "--ai", "autocorrect", "reset"]), required: false, unordered_token: false, hint: "doc | light | standard | strict | on | off | --ai | autocorrect | reset" }],
+        params: &[ParamSpec { name: "option", kind: ParamKind::Enum(&["doc", "light", "standard", "strict", "on", "off", "--ai", "dialect", "ignore", "autocorrect", "reset-ignored", "reset-analytics"]), required: false, unordered_token: false, hint: "doc | light | standard | strict | on | off | --ai | dialect | ignore | autocorrect | reset-ignored | reset-analytics" }],
         ai_safe_action: true,
         ai_auto_exec: true,
     },
@@ -438,10 +443,31 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
     },
 ];
 
-/// Looks up the typed `CommandSchema` for `cmd` (e.g. `"/export"`).
+/// Looks up the typed `CommandSchema` for `cmd` (resolving silent aliases too, e.g. `/comfy`, `/read`).
 pub fn find_command_schema(cmd: &str) -> Option<&'static CommandSchema> {
     let low = cmd.trim().to_ascii_lowercase();
-    COMMAND_SCHEMAS.iter().find(|s| s.cmd == low)
+    if let Some(found) = COMMAND_SCHEMAS.iter().find(|s| s.cmd == low) {
+        return Some(found);
+    }
+    let canonical = match low.as_str() {
+        "/comfy" => "/create-image",
+        "/draw" => "/draw-image",
+        "/prompt" | "/draft" => "/draft-prompt",
+        "/pose" => "/pose-image",
+        "/upscale" => "/upscale-image",
+        "/mood" | "/board" => "/moodboard",
+        "/edit" => "/edit-file",
+        "/new" => "/new-file",
+        "/open" => "/open-file",
+        "/save" => "/save-file",
+        "/write" => "/write-file",
+        "/read" => "/go",
+        "/unpin" => "/pin",
+        "/undo-edit" => "/history",
+        "/validate" => "/format",
+        _ => return None,
+    };
+    COMMAND_SCHEMAS.iter().find(|s| s.cmd == canonical)
 }
 
 /// Returns the formatted canonical usage signature for `cmd`, if known.
@@ -486,8 +512,14 @@ fn token_matches_param_kind(tok: &str, kind: ParamKind, rt: &CommandRuntimeConte
     }
     match kind {
         ParamKind::Enum(vals) => vals.iter().any(|v| v.eq_ignore_ascii_case(&low)),
-        ParamKind::ComfyAspect => COMFY_ASPECT_CHOICES.iter().any(|v| *v == low)
-            || (low.contains(':') && low.split(':').all(|p| p.parse::<u32>().is_ok())),
+        ParamKind::ComfyAspect => {
+            COMFY_ASPECT_CHOICES.iter().any(|v| *v == low)
+                || matches!(low.as_str(), "portrait" | "landscape" | "square" | "wide" | "tall")
+                || ((low.contains(':') || low.contains('/'))
+                    && low
+                        .split([':', '/'])
+                        .all(|p| !p.is_empty() && p.parse::<u32>().is_ok()))
+        }
         ParamKind::ComfyMp => low.ends_with("mp") && low[..low.len() - 2].parse::<f32>().is_ok(),
         ParamKind::ComfyEditRes => crate::comfy::parse_edit_res_token(&low).is_some(),
         ParamKind::ComfyUpscaleScale => {
@@ -496,7 +528,15 @@ fn token_matches_param_kind(tok: &str, kind: ParamKind, rt: &CommandRuntimeConte
                 && trimmed.parse::<f64>().is_ok_and(|v| (1.0..=8.0).contains(&v))
         }
         ParamKind::ComfyBatch => {
-            low.starts_with('x') && low[1..].parse::<u8>().is_ok_and(|n| (1..=8).contains(&n))
+            (low.starts_with('x') && low[1..].parse::<u8>().is_ok_and(|n| (1..=8).contains(&n)))
+                || (low.ends_with('x')
+                    && low[..low.len() - 1]
+                        .parse::<u8>()
+                        .is_ok_and(|n| (1..=8).contains(&n)))
+                || low
+                    .strip_prefix("batch=")
+                    .or_else(|| low.strip_prefix("count="))
+                    .is_some_and(|v| v.parse::<u8>().is_ok_and(|n| (1..=8).contains(&n)))
         }
         ParamKind::ComfyWorkflow => rt
             .comfy_workflows
@@ -537,11 +577,11 @@ fn token_matches_param_kind(tok: &str, kind: ParamKind, rt: &CommandRuntimeConte
             .table_sheets
             .iter()
             .any(|s| s.eq_ignore_ascii_case(&low)),
-        ParamKind::FreeText => true,
+        ParamKind::ComfyImage | ParamKind::FreeText => true,
     }
 }
 
-fn candidates_for_param(kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> Vec<String> {
+pub fn candidates_for_param(kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> Vec<String> {
     match kind {
         ParamKind::Enum(vals) => vals.iter().map(|v| (*v).to_string()).collect(),
         ParamKind::ComfyAspect => COMFY_ASPECT_CHOICES.iter().map(|v| (*v).to_string()).collect(),
@@ -574,8 +614,106 @@ fn candidates_for_param(kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> Vec<
         }
         ParamKind::TableColumn => rt.table_columns.to_vec(),
         ParamKind::TableSheet => rt.table_sheets.to_vec(),
-        ParamKind::FreeText => Vec::new(),
+        ParamKind::ComfyImage | ParamKind::FreeText => Vec::new(),
     }
+}
+
+/// Returns human-friendly title-case label for any command (e.g. `"/create-image"` → `"Create Image"`).
+pub fn command_display_label(cmd: &str) -> String {
+    match cmd.trim() {
+        "/search-web" => "Search Web".to_string(),
+        "/search-picture" => "Search Picture".to_string(),
+        "/go" => "Go To".to_string(),
+        "/new" => "New File".to_string(),
+        "/edit" => "Edit File".to_string(),
+        "/open" => "Open File".to_string(),
+        "/save" => "Save Reply".to_string(),
+        "/zen" => "Zen Mode".to_string(),
+        "/radar" => "Prose Radar".to_string(),
+        "/compact" => "Compact Session".to_string(),
+        "/render" => "Re-Render".to_string(),
+        other => other
+            .trim_start_matches('/')
+            .split(['-', '_'])
+            .filter(|s| !s.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// Resolves live typed candidate values for a parameter slot in the Unified Hairline Action Row,
+/// including context-dependent slots like `/table <subcmd> <value>` and `/pin <target|address>`.
+pub fn candidates_for_command_slot(
+    cmd: &str,
+    slot_idx: usize,
+    kind: ParamKind,
+    prior_values: &[Option<String>],
+    rt: &CommandRuntimeContext<'_>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |val: String| {
+        if seen.insert(val.to_ascii_lowercase()) {
+            out.push(val);
+        }
+    };
+    if cmd == "/table" && slot_idx == 1 {
+        if let Some(sub) = prior_values
+            .first()
+            .and_then(|v| v.as_deref())
+            .map(str::to_ascii_lowercase)
+        {
+            match sub.as_str() {
+                "delim" | "delimiter" => {
+                    for c in [",", "tab", "pipe", "semi"] {
+                        push(c.to_string());
+                    }
+                    return out;
+                }
+                "header" | "headers" | "quotes" | "quote" => {
+                    for c in ["on", "off"] {
+                        push(c.to_string());
+                    }
+                    return out;
+                }
+                "write-quotes" | "write_quotes" => {
+                    for c in ["minimal", "always", "never"] {
+                        push(c.to_string());
+                    }
+                    return out;
+                }
+                "export" => {
+                    for c in ["out.xlsx", "out.csv", "out.tsv"] {
+                        push(c.to_string());
+                    }
+                    return out;
+                }
+                "sheet" => {
+                    for s in candidates_for_param(ParamKind::TableSheet, rt) {
+                        push(s);
+                    }
+                    return out;
+                }
+                _ => {}
+            }
+        }
+    }
+    for c in candidates_for_param(kind, rt) {
+        push(c);
+    }
+    if cmd == "/pin" && slot_idx == 0 {
+        for c in candidates_for_param(ParamKind::DataspaceAddress, rt) {
+            push(c);
+        }
+    }
+    out
 }
 
 /// Finds the byte span `(start, end)` of the first line break in `s`, handling LF (`\n`),
@@ -689,6 +827,23 @@ pub fn inspect_command_at_cursor(
                     provided[pi] = true;
                     matched = true;
                     break;
+                }
+            }
+            if !matched {
+                // Accept valid `parse_render_overrides` key=value flags (`seed=`, `steps=`, `cfg=`,
+                // `workflow=`, `same-seed`) on Line 1 of non-edit Studio commands without warning!
+                let low = tok.to_ascii_lowercase();
+                let is_kv_override = schema.cmd != "/edit-image"
+                    && (low.starts_with("seed=")
+                        || low.starts_with("seed:")
+                        || low.starts_with("steps=")
+                        || low.starts_with("steps:")
+                        || low.starts_with("cfg=")
+                        || low.starts_with("cfg:")
+                        || low.starts_with("workflow=")
+                        || low.starts_with("workflow:"));
+                if is_kv_override {
+                    matched = true;
                 }
             }
             if !matched && unknown_header_tok.is_none() {
@@ -975,6 +1130,7 @@ pub fn inspect_command_at_cursor(
                     | ParamKind::ComfyEditRes
                     | ParamKind::ComfyUpscaleScale
                     | ParamKind::ComfyBatch
+                    | ParamKind::ComfyImage
                     | ParamKind::FreeText => SuggestionSource::SlashCommand,
                 };
                 raw_cands.push((c, src));
@@ -1003,6 +1159,45 @@ pub fn inspect_command_at_cursor(
             // Special polish: `/pin` first slot accepts BOTH `off`/`clear` AND a live `DataspaceAddress`!
             if schema.cmd == "/pin" && ai == 0 {
                 push_cands(ParamKind::DataspaceAddress);
+            }
+            // Per-subcommand `/table` second-slot completions
+            if schema.cmd == "/table" && ai == 1 {
+                if let Some(sub) = completed_tokens.first().map(|s| s.to_ascii_lowercase()) {
+                    match sub.as_str() {
+                        "delim" | "delimiter" => {
+                            for c in [",", "tab", "pipe", "semi"] {
+                                if seen_cands.insert(c.to_string()) {
+                                    raw_cands.push((c.to_string(), SuggestionSource::SlashCommand));
+                                }
+                            }
+                        }
+                        "header" | "headers" | "quotes" | "quote" => {
+                            for c in ["on", "off"] {
+                                if seen_cands.insert(c.to_string()) {
+                                    raw_cands.push((c.to_string(), SuggestionSource::SlashCommand));
+                                }
+                            }
+                        }
+                        "write-quotes" | "write_quotes" => {
+                            for c in ["minimal", "always", "never"] {
+                                if seen_cands.insert(c.to_string()) {
+                                    raw_cands.push((c.to_string(), SuggestionSource::SlashCommand));
+                                }
+                            }
+                        }
+                        "export" => {
+                            for c in ["out.xlsx", "out.csv", "out.tsv"] {
+                                if seen_cands.insert(c.to_string()) {
+                                    raw_cands.push((c.to_string(), SuggestionSource::SlashCommand));
+                                }
+                            }
+                        }
+                        "sheet" => {
+                            push_cands(ParamKind::TableSheet);
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -1075,18 +1270,36 @@ pub fn extract_validated_llm_actions(
 ) -> Vec<ValidatedLlmAction> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let mut active_fence: Option<(char, usize)> = None;
     let mut in_action_fence = false;
 
     for raw_line in reply.lines() {
         let trimmed = raw_line.trim();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            let lang = rest.trim().to_ascii_lowercase();
-            if in_action_fence {
-                in_action_fence = false;
-            } else if lang == "jinrai-action" || lang == "jinrai-actions" {
-                in_action_fence = true;
+        let first_ch = trimmed.chars().next();
+        if let Some(fch) = first_ch.filter(|&c| c == '`' || c == '~') {
+            let flen = trimmed.chars().take_while(|&c| c == fch).count();
+            if flen >= 3 {
+                let rest = trimmed[flen..].trim();
+                if let Some((open_ch, open_len)) = active_fence {
+                    if fch == open_ch && flen >= open_len && rest.is_empty() {
+                        active_fence = None;
+                        in_action_fence = false;
+                        continue;
+                    }
+                } else {
+                    let lang = rest
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    active_fence = Some((fch, flen));
+                    in_action_fence = matches!(
+                        lang.as_str(),
+                        "jinrai-action" | "jinrai-actions" | "jinrai_action" | "jinrai_actions"
+                    );
+                    continue;
+                }
             }
-            continue;
         }
         if !in_action_fence || trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -1131,12 +1344,14 @@ pub fn validate_single_llm_action(
     if args.len() < required_count {
         return None;
     }
-    // Validate static enum slots when provided (except `/pin` slot 0 which also accepts addresses
-    // and `/filter` slot 0 which accepts filter expressions)
+    // Validate static enum slots when provided (except `/pin` slot 0 which also accepts addresses,
+    // `/filter` slot 0 which accepts filter expressions, and `/export` slot 1 which may be a filename
+    // directly when the optional preset is omitted).
     for (idx, p) in schema.params.iter().enumerate() {
         if let Some(arg) = args.get(idx)
             && let ParamKind::Enum(vals) = p.kind
             && !matches!(schema.cmd, "/pin" | "/filter")
+            && !(schema.cmd == "/export" && idx == 1 && arg.contains('.'))
             && !vals.iter().any(|v| v.eq_ignore_ascii_case(arg))
         {
             return None;
@@ -1260,7 +1475,7 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
         "/reverse-prompt" => &[
             CommandExample {
                 snippet: "/reverse-prompt qwen",
-                note: "Reverse-engineer a ready-to-render Qwen-Image prompt card (auto-syncs to Active Prompt)",
+                note: "Reverse-engineer a ready-to-render Qwen-Image prompt card (auto-syncs to Active Directive)",
             },
             CommandExample {
                 snippet: "/reverse-prompt moss keep the lighting and lens, shift palette to warm autumn",
@@ -1277,37 +1492,37 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Compare Deck A/B or attached images focusing on specific visual criteria",
             },
         ],
-        "/web" => &[
+        "/search-web" => &[
             CommandExample {
-                snippet: "/web latest Rust GPUI release notes",
+                snippet: "/search-web latest Rust GPUI release notes",
                 note: "Search the live web and summarize findings (never triggers image generation)",
             },
         ],
-        "/find-picture" => &[
+        "/search-picture" => &[
             CommandExample {
-                snippet: "/find-picture Fallingwater Frank Lloyd Wright",
+                snippet: "/search-picture Fallingwater Frank Lloyd Wright",
                 note: "Look up real reference photography on Wikipedia / Wikimedia",
             },
         ],
-        "/write" => &[
+        "/write-file" | "/write" => &[
             CommandExample {
-                snippet: "/write Tighten the opening paragraph and make the thesis punchier",
+                snippet: "/write-file Tighten the opening paragraph and make the thesis punchier",
                 note: "Ask the LLM to propose an inline diff edit to the active Workspace document",
             },
         ],
-        "/new" => &[
+        "/new-file" | "/new" => &[
             CommandExample {
-                snippet: "/new notes.md outline.md",
+                snippet: "/new-file notes.md outline.md",
                 note: "Create one or more empty Workspace files ready to edit",
             },
         ],
-        "/edit" => &[
+        "/edit-file" | "/edit" => &[
             CommandExample {
-                snippet: "/edit notes.md",
+                snippet: "/edit-file notes.md",
                 note: "Open a Workspace document directly in the Prompt editor",
             },
             CommandExample {
-                snippet: "/edit config.yaml::server.port",
+                snippet: "/edit-file config.yaml::server.port",
                 note: "Yank a specific structured node into the editor to validate & splice back",
             },
         ],
@@ -1321,15 +1536,15 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Yank a single Markdown paragraph into the editor for surgical editing",
             },
         ],
-        "/save" => &[
+        "/save-file" | "/save" => &[
             CommandExample {
-                snippet: "/save summary.md",
+                snippet: "/save-file summary.md",
                 note: "Save the latest assistant reply directly to a Workspace file",
             },
         ],
-        "/open" => &[
+        "/open-file" | "/open" => &[
             CommandExample {
-                snippet: "/open notes.md",
+                snippet: "/open-file notes.md",
                 note: "Launch the Workspace file in your OS default external application",
             },
         ],
@@ -1731,5 +1946,71 @@ mod tests {
         let parsed = crate::comfy::parse_comfy_multiline_command(crlf_multi, "/create-image", &[])
             .expect("CRLF multi-paragraph body must parse");
         assert_eq!(parsed.body, "First paragraph.\n\nSecond paragraph.");
+    }
+
+    #[test]
+    fn phase_1_4b_command_schema_aliases_table_slots_and_kv_overrides() {
+        let rt = CommandRuntimeContext {
+            table_sheets: &["Summary".into(), "RawData".into()],
+            comfy_workflows: &["qwen-turbo".into()],
+            ..Default::default()
+        };
+
+        // 1. Silent aliases resolve cleanly to canonical schemas
+        assert_eq!(find_command_schema("/comfy").map(|s| s.cmd), Some("/create-image"));
+        assert_eq!(find_command_schema("/read").map(|s| s.cmd), Some("/go"));
+        assert_eq!(find_command_schema("/pose").map(|s| s.cmd), Some("/pose-image"));
+
+        // 2. Line-1 key=value render overrides + aspect keywords do not trigger false warning
+        let kv_prompt = "/create-image landscape seed=42 steps=20 cfg=4.5\nA lighthouse";
+        let sig_kv = inspect_command_at_cursor(kv_prompt, kv_prompt.len(), &rt).unwrap();
+        assert!(!sig_kv.is_warning, "valid Line-1 kv overrides must not warn");
+
+        // 3. Per-subcommand `/table` slot-1 completions work in both signature help and Action Row helper
+        let sig_delim = inspect_command_at_cursor("/table delim ", 13, &rt).unwrap();
+        assert!(sig_delim.completions.iter().any(|c| c.label == "tab"));
+        assert!(sig_delim.completions.iter().any(|c| c.label == "pipe"));
+
+        let sig_wq = inspect_command_at_cursor("/table write-quotes ", 20, &rt).unwrap();
+        assert!(sig_wq.completions.iter().any(|c| c.label == "minimal"));
+        assert!(sig_wq.completions.iter().any(|c| c.label == "always"));
+
+        let slot_sheets = candidates_for_command_slot(
+            "/table",
+            1,
+            ParamKind::TableSheet,
+            &[Some("sheet".into()), None],
+            &rt,
+        );
+        assert_eq!(slot_sheets, vec!["Summary", "RawData"]);
+
+        let slot_hdr = candidates_for_command_slot(
+            "/table",
+            1,
+            ParamKind::TableSheet,
+            &[Some("header".into()), None],
+            &rt,
+        );
+        assert_eq!(slot_hdr, vec!["on", "off"]);
+
+        // 4. Display labels are clean human-friendly titles
+        assert_eq!(command_display_label("/create-image"), "Create Image");
+        assert_eq!(command_display_label("/search-web"), "Search Web");
+        assert_eq!(command_display_label("/search-picture"), "Search Picture");
+        assert_eq!(command_display_label("/go"), "Go To");
+        assert_eq!(command_display_label("/radar"), "Prose Radar");
+
+        // 5. Phase 1.4C: 4-backtick, tilde (`~~~`), and `jinrai_action` underscore drift all parse!
+        let fenced_variants = "\
+````jinrai-action
+/deck gallery
+````
+~~~jinrai_action
+/preflight
+~~~";
+        let acts = extract_validated_llm_actions(fenced_variants, &rt);
+        assert_eq!(acts.len(), 2, "expected both 4-backtick and tilde underscore actions: {acts:?}");
+        assert_eq!(acts[0].cmd, "/deck");
+        assert_eq!(acts[1].cmd, "/preflight");
     }
 }

@@ -681,7 +681,7 @@ impl ComfyProviderConfig {
 pub struct ProvidersConfig {
     /// App-wide Global Online toggle (inverse of Steam Offline Mode).
     /// Defaults to `false` (Local-Network Only); persisted across restarts once toggled.
-    /// Completely independent from per-session `Search` (`/web`, `/find-picture`).
+    /// Completely independent from per-session `Search` (`/search-web`, `/search-picture`).
     pub global_online: bool,
     /// Active default LLM provider ID for new sessions.
     pub default_llm_id: String,
@@ -2551,7 +2551,7 @@ async fn stream_openai_compatible(
         let _ = tx.send(StreamDelta::Cancelled);
         return;
     };
-    let resp = match send_res {
+    let mut resp = match send_res {
         Ok(r) => r,
         Err(err) => {
             let _ = tx.send(StreamDelta::Error(format!(
@@ -2564,9 +2564,67 @@ async fn stream_openai_compatible(
     if !resp.status().is_success() {
         let st = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
-        let (msg, _) = format_provider_http_error(&provider.name, &model, st, &body);
-        let _ = tx.send(StreamDelta::Error(msg));
-        return;
+        // Graceful fallback: if a legacy OpenAI-compatible server rejects `response_format`
+        // (JSON Schema constrained decoding), retry once without `structured_schema`.
+        let low_body = body.to_ascii_lowercase();
+        if st == 400
+            && options.structured_schema.is_some()
+            && (low_body.contains("response_format")
+                || low_body.contains("json_schema")
+                || low_body.contains("unsupported")
+                || low_body.contains("invalid"))
+        {
+            let mut fallback_opts = options.clone();
+            fallback_opts.structured_schema = None;
+            let fallback_payload = crate::provider_adapters::OpenAiAdapter::build_chat_payload(
+                &provider.base_url,
+                &model,
+                &messages,
+                think,
+                &fallback_opts,
+            );
+            let mut req2 = build_streaming_http_client(provider)
+                .post(&url)
+                .header("Accept", "text/event-stream")
+                .header("Cache-Control", "no-cache")
+                .json(&fallback_payload);
+            if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+                let bearer = key.strip_prefix("oauth:").unwrap_or(key);
+                req2 = req2.bearer_auth(bearer);
+            }
+            if base.contains("openrouter.ai") {
+                req2 = req2
+                    .header("HTTP-Referer", "https://jinr.ai")
+                    .header("X-Title", "Jinr.ai");
+            }
+            let Some(retry_res) = await_with_cancel(req2.send(), &cancel).await else {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return;
+            };
+            match retry_res {
+                Ok(r2) if r2.status().is_success() => {
+                    resp = r2;
+                }
+                Ok(r2) => {
+                    let st2 = r2.status().as_u16();
+                    let b2 = r2.text().await.unwrap_or_default();
+                    let (msg, _) = format_provider_http_error(&provider.name, &model, st2, &b2);
+                    let _ = tx.send(StreamDelta::Error(msg));
+                    return;
+                }
+                Err(err) => {
+                    let _ = tx.send(StreamDelta::Error(format!(
+                        "Failed to connect to {}: {err}",
+                        provider.name
+                    )));
+                    return;
+                }
+            }
+        } else {
+            let (msg, _) = format_provider_http_error(&provider.name, &model, st, &body);
+            let _ = tx.send(StreamDelta::Error(msg));
+            return;
+        }
     }
 
     let mut stream = resp.bytes_stream();

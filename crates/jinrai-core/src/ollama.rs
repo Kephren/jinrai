@@ -146,6 +146,13 @@ pub struct ChatOptions {
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_penalty: Option<f32>,
+    /// Optional JSON Schema for protocol-level constrained structured decoding
+    /// (Ollama `format`, OpenAI `response_format`, Gemini `responseSchema`).
+    #[serde(skip)]
+    pub structured_schema: Option<serde_json::Value>,
+    /// Optional schema identifier for OpenAI `json_schema.name` (defaults to `"jinrai_output"`).
+    #[serde(skip)]
+    pub structured_schema_name: Option<String>,
 }
 
 impl ChatOptions {
@@ -220,38 +227,65 @@ pub struct OllamaWireMessage {
 }
 
 /// Converts internal `ChatMessage`s (holding local image file paths) into Ollama `/api/chat`
-/// wire messages with auto-downscaled base64 image payloads.
+/// wire messages with auto-downscaled base64 image payloads, coalescing all leading `system`
+/// messages into ONE single leading `system` message so chat templates never drop earlier blocks.
 pub fn build_ollama_wire_messages(
     messages: &[ChatMessage],
     max_edge_px: u32,
 ) -> Vec<OllamaWireMessage> {
-    messages
-        .iter()
-        .map(|m| {
-            let encoded: Vec<String> = m
-                .images
-                .iter()
-                .filter_map(|p| {
-                    crate::provider_adapters::encode_vision_image(
-                        std::path::Path::new(p),
-                        max_edge_px,
-                    )
-                    .ok()
-                    .map(|img| img.base64_data)
-                })
-                .collect();
-            let content = if m.content.trim().is_empty() && !encoded.is_empty() {
-                "Describe this image.".to_string()
-            } else {
-                m.content.clone()
-            };
-            OllamaWireMessage {
-                role: m.role.clone(),
-                content,
-                images: encoded,
+    let mut out: Vec<OllamaWireMessage> = Vec::with_capacity(messages.len());
+    let mut leading_sys: Vec<String> = Vec::new();
+    let mut saw_non_system = false;
+
+    for m in messages {
+        if !saw_non_system && m.role == "system" && m.images.is_empty() {
+            let trimmed = m.content.trim();
+            if !trimmed.is_empty() {
+                leading_sys.push(trimmed.to_string());
             }
-        })
-        .collect()
+            continue;
+        }
+        if !saw_non_system {
+            saw_non_system = true;
+            if !leading_sys.is_empty() {
+                out.push(OllamaWireMessage {
+                    role: "system".to_string(),
+                    content: leading_sys.join("\n\n---\n\n"),
+                    images: Vec::new(),
+                });
+            }
+        }
+        let encoded: Vec<String> = m
+            .images
+            .iter()
+            .filter_map(|p| {
+                crate::provider_adapters::encode_vision_image(
+                    std::path::Path::new(p),
+                    max_edge_px,
+                )
+                .ok()
+                .map(|img| img.base64_data)
+            })
+            .collect();
+        let content = if m.content.trim().is_empty() && !encoded.is_empty() {
+            "Describe this image.".to_string()
+        } else {
+            m.content.clone()
+        };
+        out.push(OllamaWireMessage {
+            role: m.role.clone(),
+            content,
+            images: encoded,
+        });
+    }
+    if !saw_non_system && !leading_sys.is_empty() {
+        out.push(OllamaWireMessage {
+            role: "system".to_string(),
+            content: leading_sys.join("\n\n---\n\n"),
+            images: Vec::new(),
+        });
+    }
+    out
 }
 
 #[derive(Debug, Serialize)]
@@ -261,6 +295,8 @@ struct ChatRequest<'a> {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     think: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     options: Option<&'a ChatOptions>,
 }
@@ -479,6 +515,7 @@ impl OllamaClient {
     ) -> Result<String> {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
+        let format_ref = options.and_then(|o| o.structured_schema.as_ref());
         let wire_messages = build_ollama_wire_messages(
             messages,
             crate::provider_adapters::VISION_MAX_EDGE_PX,
@@ -490,6 +527,7 @@ impl OllamaClient {
                 messages: &wire_messages,
                 stream: false,
                 think,
+                format: format_ref,
                 options: opt_ref,
             })
             .send()
@@ -506,6 +544,7 @@ impl OllamaClient {
                         messages: &wire_messages,
                         stream: false,
                         think: None,
+                        format: format_ref,
                         options: opt_ref,
                     })
                     .send()
@@ -538,6 +577,7 @@ impl OllamaClient {
     ) -> Result<()> {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
+        let format_ref = options.and_then(|o| o.structured_schema.as_ref());
         let wire_messages = build_ollama_wire_messages(
             messages,
             crate::provider_adapters::VISION_MAX_EDGE_PX,
@@ -550,6 +590,7 @@ impl OllamaClient {
                 messages: &wire_messages,
                 stream: true,
                 think,
+                format: format_ref,
                 options: opt_ref,
             })
             .send()
@@ -568,6 +609,7 @@ impl OllamaClient {
                         messages: &wire_messages,
                         stream: true,
                         think: None,
+                        format: format_ref,
                         options: opt_ref,
                     })
                     .send()

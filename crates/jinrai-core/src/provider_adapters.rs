@@ -512,48 +512,72 @@ impl OpenAiAdapter {
         let is_reasoning = is_openai_reasoning_model(model);
         let use_developer_role = is_official_oai && is_reasoning;
 
-        let wire_msgs: Vec<Value> = messages
-            .iter()
-            .filter(|m| !m.content.trim().is_empty() || !m.images.is_empty())
-            .map(|m| {
-                let role = if m.role == "system" && use_developer_role {
-                    "developer"
-                } else {
-                    m.role.as_str()
-                };
-                let encoded: Vec<EncodedVisionImage> = m
-                    .images
-                    .iter()
-                    .filter_map(|p| encode_vision_image(Path::new(p), VISION_MAX_EDGE_PX).ok())
-                    .collect();
-                if encoded.is_empty() {
-                    json!({
-                        "role": role,
-                        "content": m.content,
-                    })
-                } else {
-                    let mut parts: Vec<Value> = Vec::with_capacity(encoded.len() + 1);
-                    let text = if m.content.trim().is_empty() {
-                        "Describe this image."
-                    } else {
-                        m.content.as_str()
-                    };
-                    parts.push(json!({ "type": "text", "text": text }));
-                    for img in encoded {
-                        parts.push(json!({
-                            "type": "image_url",
-                            "image_url": {
-                                "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
-                            }
-                        }));
-                    }
-                    json!({
-                        "role": role,
-                        "content": parts,
-                    })
+        let mut wire_msgs: Vec<Value> = Vec::with_capacity(messages.len());
+        let mut leading_sys: Vec<String> = Vec::new();
+        let mut saw_non_system = false;
+
+        for m in messages {
+            if m.content.trim().is_empty() && m.images.is_empty() {
+                continue;
+            }
+            if !saw_non_system && m.role == "system" && m.images.is_empty() {
+                leading_sys.push(m.content.trim().to_string());
+                continue;
+            }
+            if !saw_non_system {
+                saw_non_system = true;
+                if !leading_sys.is_empty() {
+                    let sys_role = if use_developer_role { "developer" } else { "system" };
+                    wire_msgs.push(json!({
+                        "role": sys_role,
+                        "content": leading_sys.join("\n\n---\n\n"),
+                    }));
                 }
-            })
-            .collect();
+            }
+            let role = if m.role == "system" && use_developer_role {
+                "developer"
+            } else {
+                m.role.as_str()
+            };
+            let encoded: Vec<EncodedVisionImage> = m
+                .images
+                .iter()
+                .filter_map(|p| encode_vision_image(Path::new(p), VISION_MAX_EDGE_PX).ok())
+                .collect();
+            if encoded.is_empty() {
+                wire_msgs.push(json!({
+                    "role": role,
+                    "content": m.content,
+                }));
+            } else {
+                let mut parts: Vec<Value> = Vec::with_capacity(encoded.len() + 1);
+                let text = if m.content.trim().is_empty() {
+                    "Describe this image."
+                } else {
+                    m.content.as_str()
+                };
+                parts.push(json!({ "type": "text", "text": text }));
+                for img in encoded {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
+                        }
+                    }));
+                }
+                wire_msgs.push(json!({
+                    "role": role,
+                    "content": parts,
+                }));
+            }
+        }
+        if !saw_non_system && !leading_sys.is_empty() {
+            let sys_role = if use_developer_role { "developer" } else { "system" };
+            wire_msgs.push(json!({
+                "role": sys_role,
+                "content": leading_sys.join("\n\n---\n\n"),
+            }));
+        }
 
         let mut payload = Map::new();
         payload.insert("model".into(), json!(model));
@@ -577,6 +601,25 @@ impl OpenAiAdapter {
             // Do NOT send `temperature` on official OpenAI reasoning models (returns HTTP 400).
         } else if let Some(temp) = options.temperature {
             payload.insert("temperature".into(), json!(temp.clamp(0.0, 2.0)));
+        }
+
+        if let Some(ref schema) = options.structured_schema {
+            let schema_name = options
+                .structured_schema_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("jinrai_output");
+            payload.insert(
+                "response_format".into(),
+                json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": schema_name,
+                        "strict": true,
+                        "schema": schema,
+                    }
+                }),
+            );
         }
 
         Value::Object(payload)
@@ -637,17 +680,39 @@ impl AnthropicAdapter {
         payload.insert("stream".into(), json!(true));
 
         if !sys_parts.is_empty() {
-            let sys_joined = sys_parts.join("\n\n");
-            payload.insert(
-                "system".into(),
-                json!([
-                    {
-                        "type": "text",
-                        "text": sys_joined,
-                        "cache_control": { "type": "ephemeral" }
-                    }
-                ]),
-            );
+            // Phase 1.4C: Preserve Anthropic's 2-block static/volatile prompt-cache split!
+            // The first block (stable skills/pins/bible) carries `cache_control: ephemeral`;
+            // any trailing volatile per-turn blocks (active slices, live web search results)
+            // remain uncached so cache hits succeed across turns.
+            if sys_parts.len() == 1 {
+                payload.insert(
+                    "system".into(),
+                    json!([
+                        {
+                            "type": "text",
+                            "text": sys_parts[0],
+                            "cache_control": { "type": "ephemeral" }
+                        }
+                    ]),
+                );
+            } else {
+                let stable = &sys_parts[0];
+                let volatile = sys_parts[1..].join("\n\n---\n\n");
+                payload.insert(
+                    "system".into(),
+                    json!([
+                        {
+                            "type": "text",
+                            "text": stable,
+                            "cache_control": { "type": "ephemeral" }
+                        },
+                        {
+                            "type": "text",
+                            "text": volatile
+                        }
+                    ]),
+                );
+            }
         }
 
         if enable_thinking {
@@ -734,6 +799,12 @@ impl GeminiAdapter {
         if let Some(temp) = options.temperature {
             gen_cfg.insert("temperature".into(), json!(temp.clamp(0.0, 2.0)));
         }
+        if let Some(ref schema) = options.structured_schema
+            && !is_gemma
+        {
+            gen_cfg.insert("responseMimeType".into(), json!("application/json"));
+            gen_cfg.insert("responseSchema".into(), schema.clone());
+        }
 
         match gemini_thinking_mode(model_clean) {
             GeminiThinkingMode::Level3 => {
@@ -817,6 +888,7 @@ mod tests {
             num_ctx: Some(16384),
             temperature: Some(0.7),
             repeat_penalty: Some(1.1),
+            ..Default::default()
         };
 
         // Standard OpenAI chat model: system role, temperature, stream_options, NO Ollama options
@@ -861,6 +933,7 @@ mod tests {
             num_ctx: Some(8192),
             temperature: Some(0.4),
             repeat_penalty: Some(1.1),
+            ..Default::default()
         };
 
         // Claude 4 with thinking ON: top-level cached system, thinking block, NO temperature
@@ -906,6 +979,7 @@ mod tests {
             num_ctx: Some(8192),
             temperature: Some(0.5),
             repeat_penalty: Some(1.1),
+            ..Default::default()
         };
 
         // Gemini 2.5 Flash (thinking ON): systemInstruction + includeThoughts + strict user/model alternation
@@ -1213,5 +1287,69 @@ mod tests {
         let forked = db.fork_session_at_turn(&sess.id, &saved.id).unwrap();
         let forked_turns = db.list_turns(&forked.id).unwrap();
         assert_eq!(forked_turns[0].images, vec![p_str]);
+    }
+
+    #[test]
+    fn phase_1_4c_coalesced_system_prompts_anthropic_cache_split_and_structured_outputs() {
+        let schema = crate::router::table_patch_json_schema();
+        let opts = ChatOptions {
+            temperature: Some(0.0),
+            structured_schema: Some(schema.clone()),
+            structured_schema_name: Some("jinrai_table_patch".into()),
+            ..Default::default()
+        };
+        let msgs = vec![
+            msg("system", "Stable Skills & Pins"),
+            msg("system", "Volatile Live Web Snippets"),
+            msg("user", "Fix row 2"),
+        ];
+
+        // 1. Ollama coalesces leading system messages into ONE single system message
+        let ollama_wire = crate::ollama::build_ollama_wire_messages(&msgs, VISION_MAX_EDGE_PX);
+        assert_eq!(ollama_wire.len(), 2);
+        assert_eq!(ollama_wire[0].role, "system");
+        assert!(ollama_wire[0].content.contains("Stable Skills & Pins"));
+        assert!(ollama_wire[0].content.contains("Volatile Live Web Snippets"));
+
+        // 2. OpenAI coalesces leading system messages AND emits strict `response_format`
+        let oai = OpenAiAdapter::build_chat_payload(
+            "https://api.openai.com/v1",
+            "gpt-4.1",
+            &msgs,
+            Some(false),
+            &opts,
+        );
+        let oai_msgs = oai["messages"].as_array().unwrap();
+        assert_eq!(oai_msgs.len(), 2);
+        assert_eq!(oai_msgs[0]["role"], "system");
+        assert_eq!(oai["response_format"]["type"], "json_schema");
+        assert_eq!(oai["response_format"]["json_schema"]["name"], "jinrai_table_patch");
+        assert_eq!(oai["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(oai["response_format"]["json_schema"]["schema"], schema);
+
+        // 3. Anthropic keeps 2 blocks: block 0 (stable) gets `cache_control: ephemeral`,
+        //    block 1 (volatile) stays uncached!
+        let ant = AnthropicAdapter::build_messages_payload(
+            "claude-sonnet-4-6",
+            &msgs,
+            Some(false),
+            &opts,
+        );
+        let sys_blocks = ant["system"].as_array().unwrap();
+        assert_eq!(sys_blocks.len(), 2);
+        assert_eq!(sys_blocks[0]["text"], "Stable Skills & Pins");
+        assert_eq!(sys_blocks[0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(sys_blocks[1]["text"], "Volatile Live Web Snippets");
+        assert!(sys_blocks[1].get("cache_control").is_none());
+
+        // 4. Google Gemini emits `responseMimeType` + `responseSchema` in `generationConfig`
+        let gem = GeminiAdapter::build_generate_payload(
+            "gemini-2.5-flash",
+            &msgs,
+            Some(false),
+            &opts,
+        );
+        assert_eq!(gem["generationConfig"]["responseMimeType"], "application/json");
+        assert_eq!(gem["generationConfig"]["responseSchema"], schema);
     }
 }

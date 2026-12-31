@@ -153,7 +153,15 @@ impl JinraiApp {
                             return None;
                         }
                     };
-                    let Some(target_img) = self.resolve_target_active_image() else {
+                    let target_img = if let Some(ref hint) = parsed.source_image_hint {
+                        find_session_image_by_hint(hint, &self.prompt.session_images)
+                            .map(|d| PathBuf::from(&d.path))
+                            .filter(|p| p.is_file())
+                            .or_else(|| self.resolve_target_active_image())
+                    } else {
+                        self.resolve_target_active_image()
+                    };
+                    let Some(target_img) = target_img else {
                         self.status_text = SharedString::from(
                             "No Active Image yet — render an image or right-click one → Set as Active Image",
                         );
@@ -165,6 +173,18 @@ impl JinraiApp {
                             input.set_value("", window, cx);
                         });
                         self.clear_prompt_transient_ui();
+                    }
+                    let wf_ov = parsed
+                        .overrides
+                        .workflow
+                        .or_else(|| self.comfy.edit_override_workflow.take());
+                    let res_ov = parsed
+                        .edit_resolution
+                        .or_else(|| self.comfy.edit_override_res.take());
+                    if self.comfy.editing_source_image.take().is_some() {
+                        self.comfy.edit_override_workflow = None;
+                        self.comfy.edit_override_res = None;
+                        self.restore_bar_mode_after_staged_clear(Some(window), cx);
                     }
                     let session_id = self.active_session_id.clone();
                     let fname = target_img
@@ -183,8 +203,8 @@ impl JinraiApp {
                     self.edit_image_in_comfy(
                         target_img,
                         parsed.body,
-                        parsed.overrides.workflow,
-                        parsed.edit_resolution,
+                        wf_ov,
+                        res_ov,
                         parsed.overrides.batch_count,
                         cx,
                     );
@@ -211,7 +231,19 @@ impl JinraiApp {
                             return None;
                         }
                     };
-                    let target_imgs = self.resolve_target_pose_images();
+                    let target_imgs = if let Some(ref hint) = parsed.source_image_hint {
+                        if let Some(found) =
+                            find_session_image_by_hint(hint, &self.prompt.session_images)
+                                .map(|d| PathBuf::from(&d.path))
+                                .filter(|p| p.is_file())
+                        {
+                            vec![found]
+                        } else {
+                            self.resolve_target_pose_images()
+                        }
+                    } else {
+                        self.resolve_target_pose_images()
+                    };
                     if target_imgs.is_empty() {
                         self.status_text = SharedString::from(
                             "No Subject / Active Image yet — attach a Pose reference or set an Active Image first",
@@ -224,6 +256,21 @@ impl JinraiApp {
                             input.set_value("", window, cx);
                         });
                         self.clear_prompt_transient_ui();
+                    }
+                    let mut pose_overrides = parsed.overrides;
+                    if !self.comfy.posing_source_images.is_empty() {
+                        if pose_overrides.workflow.is_none() {
+                            pose_overrides.workflow = self.comfy.pose_override_workflow.take();
+                        } else {
+                            self.comfy.pose_override_workflow = None;
+                        }
+                        if pose_overrides.aspect_ratio.is_none() {
+                            pose_overrides.aspect_ratio = self.comfy.pose_override_ar.take();
+                        } else {
+                            self.comfy.pose_override_ar = None;
+                        }
+                        self.comfy.posing_source_images.clear();
+                        self.restore_bar_mode_after_staged_clear(Some(window), cx);
                     }
                     let session_id = self.active_session_id.clone();
                     let fname = target_imgs[0]
@@ -245,7 +292,7 @@ impl JinraiApp {
                         self.turns.push(turn);
                         self.sync_results_views(Some(window), cx);
                     }
-                    self.pose_image_in_comfy(target_imgs, parsed.body, parsed.overrides, cx);
+                    self.pose_image_in_comfy(target_imgs, parsed.body, pose_overrides, cx);
                     return None;
                 }
                 "/upscale-image" => {
@@ -265,6 +312,7 @@ impl JinraiApp {
                     };
                     let mut wf_override: Option<String> = None;
                     let mut scale_override: Option<f64> = None;
+                    let mut unknown_tokens: Vec<&str> = Vec::new();
                     let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
                     for tok in arg.split_whitespace() {
                         if wf_override.is_none()
@@ -285,7 +333,17 @@ impl JinraiApp {
                             && (1.0..=8.0).contains(&v)
                         {
                             scale_override = Some(v);
+                            continue;
                         }
+                        unknown_tokens.push(tok);
+                    }
+                    if !unknown_tokens.is_empty() {
+                        self.status_text = SharedString::from(format!(
+                            "Unknown /upscale-image option(s): {} — expected an upscale workflow or scale like 2x, 3x, 4x",
+                            unknown_tokens.join(", ")
+                        ));
+                        cx.notify();
+                        return None;
                     }
                     if clear_main_prompt {
                         self.prompt.input.update(cx, |input, cx| {
@@ -318,15 +376,16 @@ impl JinraiApp {
                     self.render_latest_prompt_card(&arg, in_place_uid, window, cx);
                     return None;
                 }
-                "/find-picture" => {
+                "/search-picture" => {
                     if !self.llm.online_enabled {
-                        self.status_text =
-                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /find-picture");
+                        self.status_text = SharedString::from(
+                            "Enable Search (Ctrl+Shift+W) first to use /search-picture",
+                        );
                         cx.notify();
                         return None;
                     }
                     if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /find-picture <subject>");
+                        self.status_text = SharedString::from("Usage: /search-picture <subject>");
                         cx.notify();
                         return None;
                     }
@@ -513,22 +572,23 @@ impl JinraiApp {
                     reply_turn_kind = TurnKind::DrawPrompt;
                     *prompt = parsed.body;
                 }
-                "/web" => {
+                "/search-web" => {
                     if !self.llm.online_enabled {
-                        self.status_text =
-                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /web");
+                        self.status_text = SharedString::from(
+                            "Enable Search (Ctrl+Shift+W) first to use /search-web",
+                        );
                         cx.notify();
                         return None;
                     }
                     if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /web <search query>");
+                        self.status_text = SharedString::from("Usage: /search-web <search query>");
                         cx.notify();
                         return None;
                     }
                     web_search_query = Some(arg.clone());
                     *prompt = arg;
                 }
-                "/write" => {
+                "/write-file" | "/write" => {
                     if self.workspace.dir.is_none() {
                         self.status_text =
                             SharedString::from("Attach a Workspace folder first (Alt+W)");
@@ -536,7 +596,8 @@ impl JinraiApp {
                         return None;
                     }
                     if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /write <describe the change>");
+                        self.status_text =
+                            SharedString::from("Usage: /write-file <describe the change>");
                         cx.notify();
                         return None;
                     }
@@ -561,10 +622,10 @@ impl JinraiApp {
                             return None;
                         }
                         "/ws" => {
-                            self.toggle_workspace_panel(cx);
+                            self.toggle_workspace_panel(Some(window), cx);
                             return None;
                         }
-                        "/new" => {
+                        "/new-file" | "/new" => {
                             if let Some(root) = self.ensure_session_workspace_dir(Some(window), cx) {
                                 match create_empty_workspace_files(&root, &arg) {
                                     Ok(created) => {
@@ -655,7 +716,7 @@ impl JinraiApp {
                             cx.notify();
                             return None;
                         }
-                        "/edit" => {
+                        "/edit-file" | "/edit" => {
                             if arg.is_empty() {
                                 self.start_edit_ws_file_in_prompt(None, window, cx);
                                 return None;
@@ -732,7 +793,7 @@ impl JinraiApp {
                                 return None;
                             }
                         }
-                        "/save" => {
+                        "/save-file" | "/save" => {
                             if self.ensure_session_workspace_dir(Some(window), cx).is_none() {
                                 return None;
                             }
@@ -763,7 +824,7 @@ impl JinraiApp {
                             }
                             return None;
                         }
-                        "/open" => {
+                        "/open-file" | "/open" => {
                             if let (Some(root), false) = (self.workspace.dir.clone(), arg.is_empty()) {
                                 match resolve_workspace_path(&root, &arg, false) {
                                     Ok((abs, _rel)) => {
@@ -1221,12 +1282,16 @@ impl JinraiApp {
                         }
                         "/guide" => {
                             let trimmed = arg.trim();
-                            let (fast_mode, question) =
-                                if let Some(rest) = trimmed.strip_prefix("--fast") {
-                                    (true, rest.trim().to_string())
-                                } else {
-                                    (trimmed.is_empty(), trimmed.to_string())
-                                };
+                            let (fast_mode, question) = if let Some(rest) =
+                                trimmed.strip_prefix("--fast").or_else(|| {
+                                    trimmed
+                                        .strip_prefix("-f")
+                                        .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+                                }) {
+                                (true, rest.trim().to_string())
+                            } else {
+                                (trimmed.is_empty(), trimmed.to_string())
+                            };
                             let live_state = self.capture_live_app_state();
                             let hits = if question.is_empty() {
                                 Vec::new()
@@ -1520,7 +1585,7 @@ impl JinraiApp {
                             });
                         }
                         "/font" => {
-                            self.toggle_font_modal(cx);
+                            self.toggle_font_modal(Some(window), cx);
                             return None;
                         }
                         "/zen" => {
@@ -1619,8 +1684,9 @@ impl JinraiApp {
                     known_imgs.push(img.clone());
                 }
             }
-            if let Some((target_img, new_img_prompt)) =
-                parse_image_prompt_update(&prompt, &known_imgs)
+            if self.prompt.intent_override != IntentOverride::Chat
+                && let Some((target_img, new_img_prompt)) =
+                    parse_image_prompt_update(&prompt, &known_imgs)
             {
                 if !self.comfy.diffusion_enabled {
                     self.status_text = SharedString::from(

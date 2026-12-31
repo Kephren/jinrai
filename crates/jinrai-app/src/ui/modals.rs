@@ -1230,281 +1230,6 @@ impl JinraiApp {
     }
 
 
-    pub(crate) fn render_slash_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (pop_w, pop_h) = self.prompt.slash_size;
-        let mut rows = div()
-            .id("jinrai-slash-list")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .overflow_y_scroll()
-            .track_scroll(&self.prompt.slash_scroll)
-            .pr_2p5();
-        for (idx, spec) in self.prompt.slash_matches.iter().enumerate() {
-            let selected = idx == self.prompt.slash_selected_idx;
-            let row_bg = if selected {
-                theme.primary
-            } else {
-                theme.background
-            };
-            let cmd_fg = if selected {
-                theme.primary_foreground
-            } else {
-                theme.primary
-            };
-            let desc_fg = if selected {
-                theme.primary_foreground.opacity(0.9)
-            } else {
-                theme.foreground
-            };
-            rows = rows.child(
-                div()
-                    .id(SharedString::from(format!("slash-hit-{idx}")))
-                    .flex_shrink_0()
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(row_bg)
-                    .hover(|s| {
-                        if selected {
-                            s
-                        } else {
-                            s.bg(theme.list_hover)
-                        }
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.accept_slash_item(idx, true, window, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(96.))
-                            .text_base()
-                            .font_family(theme.mono_font_family.clone())
-                            .font_semibold()
-                            .text_color(cmd_fg)
-                            .child(spec.cmd),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px_1p5()
-                            .py(px(0.5))
-                            .rounded_sm()
-                            .bg(if selected {
-                                theme.primary_foreground.opacity(0.16)
-                            } else {
-                                theme.secondary
-                            })
-                            .border_1()
-                            .border_color(if selected {
-                                theme.primary_foreground.opacity(0.35)
-                            } else {
-                                theme.border
-                            })
-                            .text_base()
-                            .text_color(if selected {
-                                theme.primary_foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(spec.category),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_base()
-                            .text_color(desc_fg)
-                            .child(spec.description),
-                    )
-                    .test_support(),
-            );
-        }
-
-        let ib = self.prompt.input.read(cx).input_bounds();
-        let anchor_pos = point(ib.origin.x, (ib.origin.y - px(4.0)).max(px(8.0)));
-        let start_slash_drag = |edge: LexiconResizeEdge| {
-            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                if ev.click_count >= 2 {
-                    this.prompt.slash_size = (560.0, 340.0);
-                    this.overlays.popover_resize_drag = None;
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                let (w, h) = this.prompt.slash_size;
-                this.overlays.popover_resize_drag =
-                    Some((PopoverResizeKind::Slash, edge, ev.position, w, h));
-                cx.stop_propagation();
-            })
-        };
-
-        let popup_card = div()
-            .id("jinrai-slash-popup")
-            .test_support()
-            .relative()
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .w(px(pop_w))
-            .max_w(gpui_kit::relative(0.94))
-            .h(px(pop_h))
-            .max_h(gpui_kit::relative(0.85))
-            .p_2()
-            .gap_1p5()
-            .flex()
-            .flex_col()
-            .rounded_md()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.primary)
-            .shadow_lg()
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let ks = &ev.keystroke;
-                if ks.key == "escape"
-                    || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "[")
-                {
-                    this.close_overlays(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if !this.prompt.input.focus_handle(cx).is_focused(window) {
-                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-                    }
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_1()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(theme.primary)
-                            .child(format!(
-                                "Slash Commands ({}/{} — ↑/↓ • Tab/Enter)",
-                                (self.prompt.slash_selected_idx + 1)
-                                    .min(self.prompt.slash_matches.len()),
-                                self.prompt.slash_matches.len()
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Button::new("slash-help-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::CircleQuestionMark))
-                                    .tooltip("Slash Commands Reference & Examples (F1)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.show_slash_commands_help(None, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("slash-close")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::X))
-                                    .tooltip("Close slash command menu (Esc)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.prompt.slash_matches.clear();
-                                        this.focus_after_overlay(window, cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(rows)
-                    .child(Scrollbar::vertical(&self.prompt.slash_scroll)),
-            )
-            .child(
-                div()
-                    .id("slash-resize-top")
-                    .test_support()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right(px(12.))
-                    .h(px(6.))
-                    .cursor_row_resize()
-                    .on_mouse_down(MouseButton::Left, start_slash_drag(LexiconResizeEdge::Top)),
-            )
-            .child(
-                div()
-                    .id("slash-resize-right")
-                    .test_support()
-                    .absolute()
-                    .top(px(12.))
-                    .bottom_0()
-                    .right_0()
-                    .w(px(6.))
-                    .cursor_col_resize()
-                    .on_mouse_down(MouseButton::Left, start_slash_drag(LexiconResizeEdge::Right)),
-            )
-            .child(
-                div()
-                    .id("slash-resize-tr")
-                    .test_support()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .w(px(12.))
-                    .h(px(12.))
-                    .cursor_nesw_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        start_slash_drag(LexiconResizeEdge::TopRight),
-                    ),
-            );
-
-        deferred(
-            anchored()
-                .position(anchor_pos)
-                .anchor(Anchor::BottomLeft)
-                .snap_to_window_with_margin(px(8.0))
-                .child(popup_card),
-        )
-        .with_priority(10)
-    }
-
-
     /// Clean floating Workspace Modal (Alt+W / top-bar Workspace button) — never clutters Column 2!
     pub(crate) fn render_workspace_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -1549,6 +1274,7 @@ impl JinraiApp {
             .overflow_y_scroll()
             .track_scroll(&self.workspace.panel_scroll)
             .pr_3();
+        let in_trash_view = self.workspace.trash_view && self.workspace.dir.is_some();
         if self.workspace.dir.is_none() {
             file_rows = file_rows.child(
                 div()
@@ -1558,6 +1284,92 @@ impl JinraiApp {
                     .text_color(theme.muted_foreground)
                     .child("Click Browse… to pick a local folder (Markdown, text, JSON, YAML, TOML, CSV) for this session."),
             );
+        } else if in_trash_view {
+            if self.workspace.trash_items.is_empty() {
+                file_rows = file_rows.child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Workspace Trash is empty."),
+                );
+            } else {
+                for (idx, item) in self.workspace.trash_items.iter().enumerate() {
+                    let rel_lbl = item.orig_rel.clone();
+                    let rel_ctx = item.orig_rel.clone();
+                    let rel_del = item.orig_rel.clone();
+                    let tp_ctx = item.trash_path.clone();
+                    let tp_restore = item.trash_path.clone();
+                    let tp_del = item.trash_path.clone();
+                    file_rows = file_rows.child(
+                        div()
+                            .id(SharedString::from(format!("ws-trash-row-{idx}")))
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .hover(|s| s.bg(theme.accent.opacity(0.4)))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    this.open_workspace_context_menu(
+                                        rel_ctx.clone(),
+                                        Some(tp_ctx.clone()),
+                                        ev.position,
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(
+                                Icon::new(IconName::Trash)
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .text_color(theme.foreground)
+                                    .child(format!(
+                                        "{rel_lbl} (~{} tk)",
+                                        format_compact_tokens(item.est_tokens)
+                                    )),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("ws-trash-restore-{idx}")))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::RotateCcw))
+                                    .tooltip("Restore from Trash")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.restore_workspace_trash_item(
+                                            &tp_restore,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("ws-trash-delete-{idx}")))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Flame))
+                                    .tooltip("Delete Permanently")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_workspace_trash_item(&tp_del, &rel_del, cx);
+                                    })),
+                            ),
+                    );
+                }
+            }
         } else if self.workspace.files.is_empty() {
             file_rows = file_rows.child(
                 div()
@@ -1565,14 +1377,16 @@ impl JinraiApp {
                     .py_2()
                     .text_base()
                     .text_color(theme.muted_foreground)
-                    .child("Empty workspace — create a file below or via /new <file.md>."),
+                    .child("Empty workspace — create a file below or via /new-file <file.md>."),
             );
         } else {
             let active_rel = self.workspace.active_doc.as_deref().unwrap_or("");
             for (idx, entry) in self.workspace.files.iter().take(24).enumerate() {
                 let rel_open = entry.rel.clone();
+                let rel_ctx = entry.rel.clone();
                 let rel_tag = entry.rel.clone();
                 let rel_edit = entry.rel.clone();
+                let rel_trash = entry.rel.clone();
                 let is_active = entry.rel == active_rel;
                 let open_btn = Button::new(SharedString::from(format!("ws-file-open-{idx}")))
                     .large().h(px(28.)).px_2()
@@ -1593,9 +1407,24 @@ impl JinraiApp {
                 };
                 file_rows = file_rows.child(
                     div()
+                        .id(SharedString::from(format!("ws-file-row-{idx}")))
+                        .test_support()
                         .flex()
                         .items_center()
                         .gap_1()
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                this.open_workspace_context_menu(
+                                    rel_ctx.clone(),
+                                    None,
+                                    ev.position,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }),
+                        )
                         .child(div().flex_1().min_w_0().child(open_btn))
                         .child(
                             Button::new(SharedString::from(format!("ws-file-tag-{idx}")))
@@ -1619,6 +1448,20 @@ impl JinraiApp {
                                     this.start_edit_ws_file_in_prompt(
                                         Some(rel_edit.clone()),
                                         window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("ws-file-trash-{idx}")))
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Trash))
+                                .tooltip("Move to Trash")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.trash_workspace_file_by_rel(
+                                        &rel_trash,
+                                        Some(window),
                                         cx,
                                     );
                                 })),
@@ -1711,8 +1554,10 @@ impl JinraiApp {
                                 ),
                             )
                             .child({
-                                let target_path =
-                                    default_session_workspace_dir(&self.active_session_name());
+                                let target_path = default_session_workspace_dir_in(
+                                    &self.resolved_workspaces_root(),
+                                    &self.active_session_name(),
+                                );
                                 let create_tip = format!(
                                     "Create starter workspace at {} with example.md",
                                     target_path.display()
@@ -1788,12 +1633,82 @@ impl JinraiApp {
                             )
                             .child(
                                 div()
-                                    .text_base()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{} files", self.workspace.files.len())),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child(if in_trash_view {
+                                                format!("{} in Trash", self.workspace.trash_count)
+                                            } else {
+                                                format!("{} files", self.workspace.files.len())
+                                            }),
+                                    )
+                                    .when(self.workspace.dir.is_some(), |row| {
+                                        let trash_lbl = if self.workspace.trash_count > 0 {
+                                            format!("Trash ({})", self.workspace.trash_count)
+                                        } else {
+                                            "Trash".to_string()
+                                        };
+                                        let trash_btn = Button::new("ws-trash-toggle-btn")
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .icon(Icon::new(IconName::Trash))
+                                            .label(trash_lbl)
+                                            .tooltip(if in_trash_view {
+                                                "Back to Workspace files"
+                                            } else {
+                                                "View recoverable Workspace Trash (.jinrai-trash/)"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.workspace.trash_view =
+                                                    !this.workspace.trash_view;
+                                                this.workspace.empty_trash_confirm = false;
+                                                this.refresh_workspace_files();
+                                                cx.notify();
+                                            }));
+                                        let trash_btn = if in_trash_view {
+                                            trash_btn.primary()
+                                        } else {
+                                            trash_btn.outline()
+                                        };
+                                        row.child(trash_btn).when(
+                                            in_trash_view && self.workspace.trash_count > 0,
+                                            |r| {
+                                                let empty_btn = Button::new("ws-empty-trash-btn")
+                                                    .large()
+                                                    .h(px(28.))
+                                                    .px_2()
+                                                    .icon(Icon::new(IconName::Flame))
+                                                    .label(if self.workspace.empty_trash_confirm {
+                                                        "Confirm Empty"
+                                                    } else {
+                                                        "Empty Trash"
+                                                    })
+                                                    .tooltip("Permanently delete all files in Workspace Trash")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.workspace.empty_trash_confirm {
+                                                            this.empty_workspace_trash_confirmed(cx);
+                                                        } else {
+                                                            this.workspace.empty_trash_confirm =
+                                                                true;
+                                                            cx.notify();
+                                                        }
+                                                    }));
+                                                r.child(if self.workspace.empty_trash_confirm {
+                                                    empty_btn.danger()
+                                                } else {
+                                                    empty_btn.outline()
+                                                })
+                                            },
+                                        )
+                                    }),
                             ),
                     )
-                    .when(self.workspace.dir.is_some(), |el| {
+                    .when(self.workspace.dir.is_some() && !in_trash_view, |el| {
                         el.child(
                             div()
                                 .flex()
@@ -1918,7 +1833,7 @@ impl JinraiApp {
                             .text_base()
                             .text_color(theme.foreground)
                             .child(
-                                "Privacy notice: When you select an external provider, your prompts, conversation history, and active workspace document excerpts will be sent to that provider outside your local network. (Per-session Search /web & /find-picture remains independent.)",
+                                "Privacy notice: When you select an external provider, your prompts, conversation history, and active workspace document excerpts will be sent to that provider outside your local network. (Per-session Search /search-web & /search-picture remains independent.)",
                             ),
                     )
                     .child(
@@ -2171,9 +2086,9 @@ impl JinraiApp {
                             .child({
                                 let b = Button::new("providers-tab-llm")
                                     .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::PlugZap))
-                                    .label("LLM")
-                                    .tooltip(sc_hint("LLM Providers: Ollama, llama-server, LM Studio, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
+                                    .icon(Icon::new(IconName::MessageSquareText))
+                                    .label("Chat")
+                                    .tooltip(sc_hint("Chat & Vision Providers (LLM): Ollama, llama-server, LM Studio, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.llm.providers_modal_tab = ProvidersModalTab::Llm;
                                         this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
@@ -2184,99 +2099,117 @@ impl JinraiApp {
                                 if is_llm_tab { b.primary() } else { b.outline() }
                             })
                             .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
-                            .child({
-                                let b = Button::new("providers-tab-comfy")
-                                    .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Paintbrush))
-                                    .label("Create")
-                                    .tooltip(sc_hint("ComfyUI Servers & Image Create workflows (Alt+G)\nServers, limits, workflows & output folder"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_current_provider_edit(cx);
-                                        if matches!(
-                                            this.llm.providers_modal_tab,
-                                            ProvidersModalTab::ComfyEdit
-                                                | ProvidersModalTab::ComfyPose
-                                                | ProvidersModalTab::ComfyUpscale
-                                        ) {
-                                            this.persist_active_comfy_workflow_profile();
-                                        }
-                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
-                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                        this.reload_comfy_workflows(cx);
-                                        this.apply_active_comfy_workflow_profile();
-                                        this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
-                                    }));
-                                if is_comfy_tab { b.primary() } else { b.outline() }
-                            })
-                            .child({
-                                let b = Button::new("providers-tab-comfy-edit")
-                                    .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Pencil))
-                                    .label("Edit")
-                                    .tooltip("ComfyUI Image Edit workflows\ne.g. Qwen-Image-Edit, resolution & defaults")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_current_provider_edit(cx);
-                                        if matches!(
-                                            this.llm.providers_modal_tab,
-                                            ProvidersModalTab::ComfyUi
-                                                | ProvidersModalTab::ComfyPose
-                                                | ProvidersModalTab::ComfyUpscale
-                                        ) {
-                                            this.persist_active_comfy_workflow_profile();
-                                        }
-                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyEdit;
-                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                        this.reload_comfy_workflows(cx);
-                                        this.apply_active_comfy_workflow_profile();
-                                    }));
-                                if is_comfy_edit_tab { b.primary() } else { b.outline() }
-                            })
-                            .child({
-                                let b = Button::new("providers-tab-comfy-pose")
-                                    .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Focus))
-                                    .label("Pose")
-                                    .tooltip("ComfyUI Image Pose workflows\ne.g. Qwen-Pose ({SUBJECT}), aspect, MP & defaults")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_current_provider_edit(cx);
-                                        if matches!(
-                                            this.llm.providers_modal_tab,
-                                            ProvidersModalTab::ComfyUi
-                                                | ProvidersModalTab::ComfyEdit
-                                                | ProvidersModalTab::ComfyUpscale
-                                        ) {
-                                            this.persist_active_comfy_workflow_profile();
-                                        }
-                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyPose;
-                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                        this.reload_comfy_workflows(cx);
-                                        this.apply_active_comfy_workflow_profile();
-                                    }));
-                                if is_comfy_pose_tab { b.primary() } else { b.outline() }
-                            })
-                            .child({
-                                let b = Button::new("providers-tab-comfy-upscale")
-                                    .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Scaling))
-                                    .label("Upscale")
-                                    .tooltip("ComfyUI Image Upscale workflows\ne.g. SeedVR2, Hybrid Upscale & scale defaults")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_current_provider_edit(cx);
-                                        if matches!(
-                                            this.llm.providers_modal_tab,
-                                            ProvidersModalTab::ComfyUi
-                                                | ProvidersModalTab::ComfyEdit
-                                                | ProvidersModalTab::ComfyPose
-                                        ) {
-                                            this.persist_active_comfy_workflow_profile();
-                                        }
-                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyUpscale;
-                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                        this.reload_comfy_workflows(cx);
-                                        this.apply_active_comfy_workflow_profile();
-                                    }));
-                                if is_comfy_upscale_tab { b.primary() } else { b.outline() }
-                            })
+                            .child(
+                                div()
+                                    .id("providers-tab-studio-group")
+                                    .test_support()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .pr_0p5()
+                                            .text_base()
+                                            .font_medium()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Studio (ComfyUI):"),
+                                    )
+                                    .child({
+                                        let b = Button::new("providers-tab-comfy")
+                                            .large().h(px(28.)).px_2()
+                                            .icon(Icon::new(IconName::Paintbrush))
+                                            .label("Create")
+                                            .tooltip(sc_hint("Studio · ComfyUI Servers & Image Create workflows (Alt+G)\nServers, limits, workflows & output folder"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_current_provider_edit(cx);
+                                                if matches!(
+                                                    this.llm.providers_modal_tab,
+                                                    ProvidersModalTab::ComfyEdit
+                                                        | ProvidersModalTab::ComfyPose
+                                                        | ProvidersModalTab::ComfyUpscale
+                                                ) {
+                                                    this.persist_active_comfy_workflow_profile();
+                                                }
+                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
+                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                                this.reload_comfy_workflows(cx);
+                                                this.apply_active_comfy_workflow_profile();
+                                                this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
+                                            }));
+                                        if is_comfy_tab { b.primary() } else { b.outline() }
+                                    })
+                                    .child({
+                                        let b = Button::new("providers-tab-comfy-edit")
+                                            .large().h(px(28.)).px_2()
+                                            .icon(Icon::new(IconName::Pencil))
+                                            .label("Edit")
+                                            .tooltip("Studio · ComfyUI Image Edit workflows\ne.g. Qwen-Image-Edit, resolution & defaults")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_current_provider_edit(cx);
+                                                if matches!(
+                                                    this.llm.providers_modal_tab,
+                                                    ProvidersModalTab::ComfyUi
+                                                        | ProvidersModalTab::ComfyPose
+                                                        | ProvidersModalTab::ComfyUpscale
+                                                ) {
+                                                    this.persist_active_comfy_workflow_profile();
+                                                }
+                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyEdit;
+                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                                this.reload_comfy_workflows(cx);
+                                                this.apply_active_comfy_workflow_profile();
+                                            }));
+                                        if is_comfy_edit_tab { b.primary() } else { b.outline() }
+                                    })
+                                    .child({
+                                        let b = Button::new("providers-tab-comfy-pose")
+                                            .large().h(px(28.)).px_2()
+                                            .icon(Icon::new(IconName::Focus))
+                                            .label("Pose")
+                                            .tooltip("Studio · ComfyUI Image Pose workflows\ne.g. Qwen-Pose ({SUBJECT}), aspect, MP & defaults")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_current_provider_edit(cx);
+                                                if matches!(
+                                                    this.llm.providers_modal_tab,
+                                                    ProvidersModalTab::ComfyUi
+                                                        | ProvidersModalTab::ComfyEdit
+                                                        | ProvidersModalTab::ComfyUpscale
+                                                ) {
+                                                    this.persist_active_comfy_workflow_profile();
+                                                }
+                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyPose;
+                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                                this.reload_comfy_workflows(cx);
+                                                this.apply_active_comfy_workflow_profile();
+                                            }));
+                                        if is_comfy_pose_tab { b.primary() } else { b.outline() }
+                                    })
+                                    .child({
+                                        let b = Button::new("providers-tab-comfy-upscale")
+                                            .large().h(px(28.)).px_2()
+                                            .icon(Icon::new(IconName::Scaling))
+                                            .label("Upscale")
+                                            .tooltip("Studio · ComfyUI Image Upscale workflows\ne.g. SeedVR2, Hybrid Upscale & scale defaults")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_current_provider_edit(cx);
+                                                if matches!(
+                                                    this.llm.providers_modal_tab,
+                                                    ProvidersModalTab::ComfyUi
+                                                        | ProvidersModalTab::ComfyEdit
+                                                        | ProvidersModalTab::ComfyPose
+                                                ) {
+                                                    this.persist_active_comfy_workflow_profile();
+                                                }
+                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyUpscale;
+                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                                this.reload_comfy_workflows(cx);
+                                                this.apply_active_comfy_workflow_profile();
+                                            }));
+                                        if is_comfy_upscale_tab { b.primary() } else { b.outline() }
+                                    }),
+                            )
                             .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
                             .child({
                                 let b = Button::new("providers-tab-semantic")
@@ -2293,6 +2226,56 @@ impl JinraiApp {
                                 if is_semantic_tab { b.primary() } else { b.outline() }
                             }),
                     )
+                    .child({
+                        let (tab_heading, tab_desc) = match self.llm.providers_modal_tab {
+                            ProvidersModalTab::Llm => (
+                                "Chat · LLM & Vision Providers",
+                                "Conversation, writing, Workspace edits, and Vision",
+                            ),
+                            ProvidersModalTab::ComfyUi => (
+                                "Studio · ComfyUI Server & Create",
+                                "Powers /create-image, /draw-image, and Re-render",
+                            ),
+                            ProvidersModalTab::ComfyEdit => (
+                                "Studio · ComfyUI Edit",
+                                "Powers /edit-image and Image Edit",
+                            ),
+                            ProvidersModalTab::ComfyPose => (
+                                "Studio · ComfyUI Pose",
+                                "Powers /pose-image and Pose Subject",
+                            ),
+                            ProvidersModalTab::ComfyUpscale => (
+                                "Studio · ComfyUI Upscale",
+                                "Powers /upscale-image and Upscale",
+                            ),
+                            ProvidersModalTab::Semantic => (
+                                "Semantic · Offline Local Search",
+                                "0 MB VRAM CPU vector search across sessions & Workspace",
+                            ),
+                        };
+                        div()
+                            .id("providers-modal-tab-subtitle")
+                            .test_support()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_x_2()
+                            .gap_y_0p5()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(tab_heading),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("— {tab_desc}")),
+                            )
+                    })
                     .child(
                         div()
                             .relative()
@@ -6849,23 +6832,11 @@ impl JinraiApp {
                                         cx.listener(move |this, _, window, cx| {
                                             this.overlays.help_modal = None;
                                             this.clear_shortcut_recording_state();
-                                            let cur_prompt = this
-                                                .prompt
-                                                .input
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_string();
-                                            if cur_prompt.is_empty() || cur_prompt.starts_with('/') {
-                                                this.set_prompt_text_at_end(
-                                                    snip.to_string(),
-                                                    true,
-                                                    window,
-                                                    cx,
-                                                );
-                                                this.on_prompt_changed(cx);
+                                            if this.prime_prompt_from_slash_text(
+                                                snip, true, window, cx,
+                                            ) {
                                                 this.status_text = SharedString::from(format!(
-                                                    "Yanked `{}` example into Prompt",
+                                                    "Primed `{}` example in command mode",
                                                     spec.cmd
                                                 ));
                                             } else {
@@ -8418,6 +8389,108 @@ impl JinraiApp {
                                     .label("Delete")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_delete_entry(window, cx);
+                                    })),
+                            ),
+                    )
+                    .test_support(),
+            )
+    }
+
+
+    pub(crate) fn render_fork_turn_modal(
+        &self,
+        entry_num: usize,
+        preview: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("jinrai-fork-turn-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.overlays.pending_fork_turn = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-fork-turn-panel")
+                    .w(px(420.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::GitBranch).small().text_color(theme.primary))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(format!("Fork Session from Entry #{entry_num}?")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .text_base()
+                            .text_color(theme.foreground.opacity(0.84))
+                            .child(format!("\"{preview}\"")),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Creates a new branched session up to this turn and leaves the current session unchanged."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("fork-turn-cancel")
+                                    .outline()
+                                    .large().h(px(28.)).px_2()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.overlays.pending_fork_turn = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("fork-turn-confirm")
+                                    .primary()
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(IconName::GitBranch))
+                                    .label("Fork")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_fork_session(window, cx);
                                     })),
                             ),
                     )
@@ -10058,23 +10131,49 @@ impl JinraiApp {
         let path_restore = menu.path.clone();
         let path_perm_del = menu.path.clone();
 
-        let make_row = |id: &'static str, icon: Icon, label: String, text_col: Hsla| {
+        let make_row_with_hint = |id: &'static str,
+                                  icon: Icon,
+                                  label: String,
+                                  hint: Option<String>,
+                                  text_col: Hsla| {
             div()
                 .id(id)
                 .test_support()
                 .px_2()
-                .py_1p5()
+                .py_0p5()
                 .rounded_sm()
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap_2()
+                .justify_between()
+                .gap_3()
                 .text_base()
+                .line_height(relative(1.25))
                 .whitespace_nowrap()
                 .text_color(text_col)
                 .hover(move |s| s.bg(pop_hover))
-                .child(icon)
-                .child(label)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon)
+                        .child(label),
+                )
+                .when_some(hint, |el, h| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_base()
+                            .line_height(relative(1.25))
+                            .text_color(muted_fg.opacity(0.85))
+                            .child(h),
+                    )
+                })
+        };
+
+        let make_row = |id: &'static str, icon: Icon, label: String, text_col: Hsla| {
+            make_row_with_hint(id, icon, label, None, text_col)
         };
 
         let make_sep = || {
@@ -10083,6 +10182,29 @@ impl JinraiApp {
                 .h(px(1.))
                 .w_full()
                 .bg(border.opacity(0.75))
+        };
+
+        let make_section_sep = |id: &'static str, title: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .pt_1()
+                .pb_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_base()
+                        .line_height(relative(1.15))
+                        .font_medium()
+                        .text_color(muted_fg.opacity(0.85))
+                        .child(title),
+                )
+                .child(div().flex_1().h(px(1.)).bg(border.opacity(0.75)))
         };
 
         let body_h: f32 = self.layout.workspace_body_bounds.get().size.height.into();
@@ -10102,7 +10224,7 @@ impl JinraiApp {
             .p_1()
             .flex()
             .flex_col()
-            .gap_0p5()
+            .gap_0()
             .rounded_md()
             .bg(pop_bg)
             .border_1()
@@ -10234,7 +10356,7 @@ impl JinraiApp {
                 .child(
                     make_row(
                         "img-ctx-set-active",
-                        Icon::new(IconName::Pin).small().text_color(if is_currently_active {
+                        Icon::new(IconName::Compass).small().text_color(if is_currently_active {
                             cx.theme().primary
                         } else {
                             muted_fg
@@ -10287,130 +10409,57 @@ impl JinraiApp {
         let item_wf_opt = (!item.meta.workflow.trim().is_empty()).then_some(item.meta.workflow.as_str());
         let can_rerender_item = has_prompt
             || self.resolve_comfy_rerender_role(None, item_wf_opt, "") == WorkflowRole::Upscale;
-        if can_rerender_item && !in_trash {
-            card = card.child(
-                make_row(
-                    "img-ctx-rerender",
-                    Icon::new(IconName::RefreshCw).small().text_color(muted_fg),
-                    if self.comfy.busy {
-                        "Queue Re-render".to_string()
-                    } else {
-                        "Re-render".to_string()
-                    },
-                    fg,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.overlays.image_context_menu = None;
-                        this.overlays.image_lightbox = None;
-                        this.rerender_deck_item(&item_rerender, cx);
-                        cx.stop_propagation();
-                    }),
-                ),
-            );
-        }
         if !in_trash {
-            let path_vision_img = menu.path.clone();
-            let path_vision_desc = menu.path.clone();
-            let path_vision_crit = menu.path.clone();
-            let path_vision_rev = menu.path.clone();
-            card = card
-                .child(
-                    make_row(
-                        "img-ctx-ask-vision",
-                        Icon::new(IconName::Eye).small().text_color(theme.primary),
-                        "Ask Vision (Attach to Prompt)".to_string(),
+            card = card.child(make_section_sep("img-ctx-sec-studio", "Studio"));
+
+            if can_rerender_item {
+                let rerender_role = self.resolve_comfy_rerender_role(
+                    None,
+                    item_wf_opt,
+                    item.meta.prompt_text.trim(),
+                );
+                let rerender_wf = match rerender_role {
+                    WorkflowRole::Edit => self.active_comfy_edit_workflow_stem(),
+                    WorkflowRole::Pose => self.active_comfy_pose_workflow_stem(),
+                    WorkflowRole::Upscale => self.active_comfy_upscale_workflow_stem(),
+                    WorkflowRole::Create => self.active_comfy_workflow_stem(),
+                };
+                card = card.child(
+                    make_row_with_hint(
+                        "img-ctx-rerender",
+                        Icon::new(IconName::RefreshCw).small().text_color(theme.primary),
+                        if self.comfy.busy {
+                            "Queue Re-render".to_string()
+                        } else {
+                            "Re-render".to_string()
+                        },
+                        rerender_wf,
                         fg,
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        cx.listener(move |this, _, _, cx| {
                             this.overlays.image_context_menu = None;
                             this.overlays.image_lightbox = None;
-                            this.attach_vision_images(&[path_vision_img.clone()], Some(window), cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
-                )
-                .child(
-                    make_row(
-                        "img-ctx-vision-describe",
-                        Icon::new(IconName::FileText).small().text_color(theme.primary),
-                        "Vision: Describe (/describe)".to_string(),
-                        fg,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.overlays.image_context_menu = None;
-                            this.overlays.image_lightbox = None;
-                            this.run_vision_action_on_image(
-                                path_vision_desc.clone(),
-                                VisionActionKind::Describe,
-                                window,
-                                cx,
-                            );
-                            cx.stop_propagation();
-                        }),
-                    ),
-                )
-                .child(
-                    make_row(
-                        "img-ctx-vision-critique",
-                        Icon::new(IconName::ShieldCheck).small().text_color(theme.primary),
-                        "Vision: Critique (/critique)".to_string(),
-                        fg,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.overlays.image_context_menu = None;
-                            this.overlays.image_lightbox = None;
-                            this.run_vision_action_on_image(
-                                path_vision_crit.clone(),
-                                VisionActionKind::Critique,
-                                window,
-                                cx,
-                            );
-                            cx.stop_propagation();
-                        }),
-                    ),
-                )
-                .child(
-                    make_row(
-                        "img-ctx-vision-reverse",
-                        Icon::new(IconName::Wand).small().text_color(theme.primary),
-                        "Vision: Reverse-Prompt (/reverse-prompt)".to_string(),
-                        fg,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.overlays.image_context_menu = None;
-                            this.overlays.image_lightbox = None;
-                            this.run_vision_action_on_image(
-                                path_vision_rev.clone(),
-                                VisionActionKind::ReversePrompt,
-                                window,
-                                cx,
-                            );
+                            this.rerender_deck_item(&item_rerender, cx);
                             cx.stop_propagation();
                         }),
                     ),
                 );
+            }
 
             let path_edit_img = menu.path.clone();
             let active_edit_wf = self.active_comfy_edit_workflow_stem();
-            let edit_lbl = match active_edit_wf {
-                Some(ref w) => format!("Edit Image ({w})"),
-                None => "Edit Image…".to_string(),
-            };
             card = card.child(
-                make_row(
+                make_row_with_hint(
                     "img-ctx-edit-image",
                     Icon::new(IconName::Pencil).small().text_color(theme.primary),
-                    edit_lbl,
+                    if active_edit_wf.is_some() {
+                        "Edit Image".to_string()
+                    } else {
+                        "Edit Image…".to_string()
+                    },
+                    active_edit_wf,
                     fg,
                 )
                 .on_mouse_down(
@@ -10430,15 +10479,16 @@ impl JinraiApp {
                 .iter()
                 .position(|p| p == &menu.path);
             let active_pose_wf = self.active_comfy_pose_workflow_stem();
-            let pose_lbl = match active_pose_wf {
-                Some(ref w) => format!("Pose Subject ({w})"),
-                None => "Pose Subject…".to_string(),
-            };
             card = card.child(
-                make_row(
+                make_row_with_hint(
                     "img-ctx-pose-image",
                     Icon::new(IconName::Focus).small().text_color(theme.primary),
-                    pose_lbl,
+                    if active_pose_wf.is_some() {
+                        "Pose Subject".to_string()
+                    } else {
+                        "Pose Subject…".to_string()
+                    },
+                    active_pose_wf,
                     fg,
                 )
                 .on_mouse_down(
@@ -10492,15 +10542,16 @@ impl JinraiApp {
             let active_up_wf = self.active_comfy_upscale_workflow_stem();
             let path_up_default = menu.path.clone();
             let up_verb = if self.comfy.busy { "Queue Upscale" } else { "Upscale" };
-            let up_lbl = match active_up_wf {
-                Some(ref w) => format!("{up_verb} ({w})"),
-                None => format!("{up_verb}…"),
-            };
             card = card.child(
-                make_row(
+                make_row_with_hint(
                     "img-ctx-upscale-default",
                     Icon::new(IconName::Scaling).small().text_color(theme.primary),
-                    up_lbl,
+                    if active_up_wf.is_some() {
+                        up_verb.to_string()
+                    } else {
+                        format!("{up_verb}…")
+                    },
+                    active_up_wf,
                     fg,
                 )
                 .on_mouse_down(
@@ -10513,9 +10564,100 @@ impl JinraiApp {
                     }),
                 ),
             );
-            card = card.child(make_sep());
+
+            card = card.child(make_section_sep("img-ctx-sec-vision", "Vision"));
+
+            let path_vision_img = menu.path.clone();
+            let path_vision_desc = menu.path.clone();
+            let path_vision_crit = menu.path.clone();
+            let path_vision_rev = menu.path.clone();
+            card = card
+                .child(
+                    make_row(
+                        "img-ctx-ask-vision",
+                        Icon::new(IconName::Eye).small().text_color(theme.primary),
+                        "Attach to Prompt".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.attach_vision_images(&[path_vision_img.clone()], Some(window), cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-vision-describe",
+                        Icon::new(IconName::FileText).small().text_color(theme.primary),
+                        "Describe".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.run_vision_action_on_image(
+                                path_vision_desc.clone(),
+                                VisionActionKind::Describe,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-vision-critique",
+                        Icon::new(IconName::ShieldCheck).small().text_color(theme.primary),
+                        "Critique".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.run_vision_action_on_image(
+                                path_vision_crit.clone(),
+                                VisionActionKind::Critique,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-vision-reverse",
+                        Icon::new(IconName::Wand).small().text_color(theme.primary),
+                        "Reverse-Prompt".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.run_vision_action_on_image(
+                                path_vision_rev.clone(),
+                                VisionActionKind::ReversePrompt,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
         }
         if !in_trash {
+            card = card.child(make_section_sep("img-ctx-sec-compare", "Compare"));
             let has_both_compare = self.deck.compare_a.is_some() && self.deck.compare_b.is_some();
             let has_any_compare = self.deck.compare_a.is_some() || self.deck.compare_b.is_some();
             let show_compare_swap = self.deck.view == DeckViewMode::Compare || has_both_compare;
@@ -10625,7 +10767,7 @@ impl JinraiApp {
             }
         }
 
-        card = card.child(make_sep());
+        card = card.child(make_section_sep("img-ctx-sec-file", "File"));
 
         if has_ws && !in_trash {
             card = card.child(
@@ -10787,7 +10929,7 @@ impl JinraiApp {
                 make_row(
                     "img-ctx-trash",
                     Icon::new(IconName::Trash).small().text_color(danger),
-                    "Move to Deck Trash".to_string(),
+                    "Move to Trash".to_string(),
                     danger,
                 )
                 .on_mouse_down(
@@ -10878,6 +11020,7 @@ impl JinraiApp {
         .with_priority(95)
         .into_any_element()
     }
+
 
     /// Phase 28: Cursor-anchored right-click context menu for Deck Word-Web constellation nodes.
     pub(crate) fn render_word_web_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -11102,6 +11245,7 @@ impl JinraiApp {
         .with_priority(95)
         .into_any_element()
     }
+
 
     /// Phase 28: Cursor-anchored right-click context menu for Deck Spark creative cards.
     pub(crate) fn render_spark_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -11352,6 +11496,7 @@ impl JinraiApp {
         .into_any_element()
     }
 
+
     /// Phase 28B: Cursor-anchored right-click context menu for horizontal Timeline & Queue cards.
     pub(crate) fn render_timeline_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(menu) = self.overlays.timeline_context_menu.as_ref() else {
@@ -11508,8 +11653,8 @@ impl JinraiApp {
                         ),
                     );
                     if self.comfy.diffusion_enabled || is_render {
+                        let tid_rerender = turn_id.clone();
                         let p_rerender = prompt_text.clone();
-                        let wf_rerender = workflow.clone();
                         let lbl = if self.comfy.busy {
                             "Queue Re-render (Keep Original)".to_string()
                         } else {
@@ -11526,19 +11671,12 @@ impl JinraiApp {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
                                     this.overlays.timeline_context_menu = None;
-                                    let ov = RenderOverrides {
-                                        workflow: wf_rerender.clone(),
-                                        ..Default::default()
-                                    };
-                                    this.dispatch_mode_aware_comfy_rerender(
-                                        p_rerender.clone(),
-                                        ov,
-                                        None,
-                                        None,
-                                        None,
+                                    this.prime_rerender_from_turn_id(
+                                        &tid_rerender,
+                                        Some(&p_rerender),
+                                        window,
                                         cx,
                                     );
-                                    this.focus_after_overlay(window, cx);
                                     cx.stop_propagation();
                                 }),
                             ),
@@ -11573,9 +11711,9 @@ impl JinraiApp {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        cx.listener(move |this, _, _window, cx| {
                             this.overlays.timeline_context_menu = None;
-                            this.fork_session_at_turn_by_id(&tid_fork, window, cx);
+                            this.request_fork_session_at_turn_by_id(&tid_fork, None, cx);
                             cx.stop_propagation();
                         }),
                     ),
@@ -11731,6 +11869,542 @@ impl JinraiApp {
                 ),
         )
         .with_priority(95)
+        .into_any_element()
+    }
+
+    /// Cursor-anchored right-click context menu for Workspace files (from Workspace modal rows or
+    /// the active Document header bar), matching the Style #1 categorized image context menu.
+    pub(crate) fn render_workspace_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.overlays.workspace_context_menu.as_ref() else {
+            return div().id("jinrai-ws-ctx-empty").into_any_element();
+        };
+        let theme = cx.theme();
+        let pop_bg = theme.popover;
+        let pop_hover = theme.accent;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let danger = theme.danger;
+
+        let pos = menu.position;
+        let rel = menu.rel_path.clone();
+        let in_trash = menu.trash_path.is_some();
+        let trash_path = menu.trash_path.clone();
+
+        let make_row_with_hint = |id: &'static str,
+                                  icon: Icon,
+                                  label: String,
+                                  hint: Option<&'static str>,
+                                  text_col: Hsla| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .text_base()
+                .line_height(relative(1.25))
+                .whitespace_nowrap()
+                .text_color(text_col)
+                .hover(move |s| s.bg(pop_hover))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon)
+                        .child(label),
+                )
+                .when_some(hint, |el, h| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_base()
+                            .line_height(relative(1.25))
+                            .text_color(muted_fg.opacity(0.85))
+                            .child(h),
+                    )
+                })
+        };
+
+        let make_row = |id: &'static str, icon: Icon, label: String, text_col: Hsla| {
+            make_row_with_hint(id, icon, label, None, text_col)
+        };
+
+        let make_sep = || {
+            div()
+                .my_0p5()
+                .h(px(1.))
+                .w_full()
+                .bg(border.opacity(0.75))
+        };
+
+        let make_section_sep = |id: &'static str, title: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .pt_1()
+                .pb_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_base()
+                        .line_height(relative(1.15))
+                        .font_medium()
+                        .text_color(muted_fg.opacity(0.85))
+                        .child(title),
+                )
+                .child(div().flex_1().h(px(1.)).bg(border.opacity(0.75)))
+        };
+
+        let mut card = div()
+            .id("jinrai-ws-context-menu")
+            .test_support()
+            .occlude()
+            .min_w(self.select_menu_width(236.))
+            .max_w(self.select_menu_width(420.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_0()
+            .rounded_md()
+            .bg(pop_bg)
+            .border_1()
+            .border_color(border)
+            .shadow_xl()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            });
+
+        if in_trash {
+            let tp_restore = trash_path.clone().unwrap_or_default();
+            let tp_del = trash_path.unwrap_or_default();
+            let rel_del = rel.clone();
+            card = card
+                .child(
+                    make_row(
+                        "ws-ctx-restore",
+                        Icon::new(IconName::RotateCcw).small().text_color(muted_fg),
+                        "Restore from Trash".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.restore_workspace_trash_item(&tp_restore, Some(window), cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(make_sep())
+                .child(
+                    make_row(
+                        "ws-ctx-perm-delete",
+                        Icon::new(IconName::Flame).small().text_color(danger),
+                        "Delete Permanently".to_string(),
+                        danger,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.delete_workspace_trash_item(&tp_del, &rel_del, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+        } else {
+            let is_pinned = self
+                .workspace
+                .pinned_context
+                .iter()
+                .any(|p| p.rel_path == rel && p.node_addr.is_none());
+            let is_readonly = is_readonly_doc_path(std::path::Path::new(&rel));
+            let is_binary = is_binary_workspace_path(std::path::Path::new(&rel));
+            let abs_path = self.workspace.dir.as_ref().map(|d| d.join(&rel));
+            let has_backups = self
+                .workspace
+                .dir
+                .as_ref()
+                .is_some_and(|root| !list_file_backups(root, &rel).unwrap_or_default().is_empty());
+
+            let rel_open = rel.clone();
+            let rel_edit = rel.clone();
+            let rel_pin = rel.clone();
+            let rel_tag = rel.clone();
+            let rel_hist = rel.clone();
+            let rel_undo = rel.clone();
+            let rel_copy_content = rel.clone();
+            let rel_copy_path = rel.clone();
+            let rel_trash = rel.clone();
+            let abs_ext = abs_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| rel.clone());
+            let abs_copy_path = abs_ext.clone();
+
+            let is_open_doc = !self.workspace.panel_open
+                && self.workspace.active_doc.as_deref() == Some(rel.as_str());
+            if !is_open_doc {
+                card = card.child(
+                    make_row(
+                        "ws-ctx-open",
+                        Icon::new(IconName::FileText).small().text_color(muted_fg),
+                        "Open Document".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.workspace.panel_open = false;
+                            this.open_workspace_doc(&rel_open, Some(window), cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+
+            if !is_readonly {
+                card = card.child(
+                    make_row_with_hint(
+                        "ws-ctx-edit",
+                        Icon::new(IconName::FilePen).small().text_color(theme.primary),
+                        "Edit in Prompt".to_string(),
+                        Some("Alt+E"),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.workspace.panel_open = false;
+                            this.start_edit_ws_file_in_prompt(Some(rel_edit.clone()), window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+
+            if is_open_doc && !is_binary {
+                let raw_lbl = if self.results.markdown_formatted {
+                    "View Raw Source".to_string()
+                } else {
+                    "View Formatted".to_string()
+                };
+                card = card.child(
+                    make_row_with_hint(
+                        "ws-ctx-toggle-raw",
+                        Icon::new(IconName::Code).small().text_color(muted_fg),
+                        raw_lbl,
+                        Some("Ctrl+Shift+M"),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.toggle_markdown(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+
+            if is_open_doc && !is_readonly && !is_binary {
+                card = card.child(
+                    make_row_with_hint(
+                        "ws-ctx-zen",
+                        Icon::new(IconName::Feather).small().text_color(theme.primary),
+                        "Zen Writing Mode".to_string(),
+                        Some("Ctrl+Shift+Z"),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.toggle_zen_mode(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+
+            card = card
+                .child(make_section_sep("ws-ctx-sec-context", "Context"))
+                .child(
+                    make_row(
+                        "ws-ctx-pin",
+                        Icon::new(if is_pinned {
+                            IconName::PinOff
+                        } else {
+                            IconName::Pin
+                        })
+                        .small()
+                        .text_color(if is_pinned {
+                            theme.primary
+                        } else {
+                            muted_fg
+                        }),
+                        if is_pinned {
+                            "Unpin from Context".to_string()
+                        } else {
+                            "Pin to Context".to_string()
+                        },
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.toggle_workspace_pin(
+                                WorkspacePin::new(rel_pin.clone(), None),
+                                cx,
+                            );
+                            if !this.workspace.panel_open {
+                                this.focus_after_overlay(window, cx);
+                            }
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "ws-ctx-tag",
+                        Icon::new(IconName::AtSign).small().text_color(theme.primary),
+                        "Tag into Prompt".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.workspace.panel_open = false;
+                            this.tag_workspace_file_into_prompt(&rel_tag, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+
+            if has_backups {
+                card = card
+                    .child(make_section_sep("ws-ctx-sec-history", "History"))
+                    .child(
+                        make_row_with_hint(
+                            "ws-ctx-history",
+                            Icon::new(IconName::Clock).small().text_color(muted_fg),
+                            "Backup History".to_string(),
+                            Some("/history"),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.overlays.workspace_context_menu = None;
+                                this.workspace.panel_open = false;
+                                if this.workspace.active_doc.as_deref() != Some(rel_hist.as_str()) {
+                                    this.open_workspace_doc(&rel_hist, Some(window), cx);
+                                }
+                                this.open_doc_history(Some(window), cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    )
+                    .child(
+                        make_row(
+                            "ws-ctx-undo",
+                            Icon::new(IconName::RotateCcw).small().text_color(muted_fg),
+                            "Undo Last Edit".to_string(),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.overlays.workspace_context_menu = None;
+                                this.workspace.panel_open = false;
+                                this.undo_doc_edit_for_rel(&rel_undo, false, Some(window), cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    );
+            }
+
+            card = card
+                .child(make_section_sep("ws-ctx-sec-file", "File"))
+                .child(
+                    make_row(
+                        "ws-ctx-open-ext",
+                        Icon::new(IconName::ExternalLink)
+                            .small()
+                            .text_color(muted_fg),
+                        "Open Externally".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            open_external_target(&abs_ext);
+                            this.status_text = SharedString::from(format!("Opened {abs_ext}"));
+                            this.close_workspace_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+
+            if !is_binary {
+                card = card.child(
+                    make_row(
+                        "ws-ctx-copy-content",
+                        Icon::new(IconName::Copy).small().text_color(muted_fg),
+                        "Copy Content".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if let Some(ref root) = this.workspace.dir
+                                && let Ok((_, content)) =
+                                    read_workspace_file(root, &rel_copy_content)
+                            {
+                                cx.write_to_clipboard(ClipboardItem::new_string(content));
+                                this.status_text = SharedString::from(format!(
+                                    "Copied {rel_copy_content} to clipboard"
+                                ));
+                            }
+                            this.close_workspace_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+
+            card = card
+                .child(
+                    make_row(
+                        "ws-ctx-copy-path",
+                        Icon::new(IconName::FileText).small().text_color(muted_fg),
+                        "Copy Path".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(abs_copy_path.clone()));
+                            this.status_text =
+                                SharedString::from(format!("Copied path for {rel_copy_path}"));
+                            this.close_workspace_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(make_sep())
+                .child(
+                    make_row(
+                        "ws-ctx-trash",
+                        Icon::new(IconName::Trash).small().text_color(danger),
+                        "Move to Trash".to_string(),
+                        danger,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.workspace_context_menu = None;
+                            this.trash_workspace_file_by_rel(&rel_trash, Some(window), cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+        }
+
+        deferred(
+            div()
+                .id("jinrai-ws-ctx-backdrop")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_default()
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.arm_pointer_release_shield(cx);
+                }))
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_workspace_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_workspace_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_workspace_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(pos)
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                ),
+        )
+        .with_priority(98)
         .into_any_element()
     }
 
@@ -12044,6 +12718,612 @@ impl JinraiApp {
                 }),
             )
             .child(card)
+            .into_any_element()
+    }
+
+    /// Phase 1.4B: Cursor-anchored `Ctrl+K` / whitespace-`Ctrl+Space` Command & Parameter Popover.
+    /// - Anchors directly at the editor's live caret (`cursor_bounds()`), never jumping to the top.
+    /// - Empty search shows instructions only (zero unprompted 42-command noise dump).
+    /// - Selecting parameters switches this same cursor popover into single-column parameter rows
+    ///   with razor-thin arrowless dropdowns and single-column choice lists (no extra bars above Prompt).
+    pub(crate) fn render_command_palette_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let bg = theme.popover;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let primary = theme.primary;
+
+        // Use the frozen anchor snapshotted when opened so typing/filtering NEVER moves the input:
+        // - `open_below == true`: `Anchor::TopLeft` just below the active cursor line (input at top, list expands down).
+        // - `open_below == false`: `Anchor::BottomLeft` just above the active cursor line (input pinned at bottom, list expands up).
+        let (anchor_pos, max_body_h, open_below) =
+            self.prompt.command_palette_anchor.unwrap_or_else(|| {
+                let ed = self.prompt.input.read(cx);
+                let lh = (self.config.ui.prompt_font_size * 1.45).max(18.0);
+                if let Some((cb, line_h)) = ed
+                    .prepaint_caret_geometry()
+                    .map(|g| (g.cursor_bounds(), g.line_height()))
+                    .or_else(|| ed.cursor_layout())
+                {
+                    (
+                        point(cb.origin.x, cb.origin.y + line_h + px(2.0)),
+                        lh * 10.0,
+                        true,
+                    )
+                } else {
+                    let ib = ed.input_bounds();
+                    (
+                        point(ib.origin.x + px(8.0), ib.origin.y + px(lh + 4.0)),
+                        lh * 10.0,
+                        true,
+                    )
+                }
+            });
+
+        let query_empty = self
+            .prompt
+            .command_palette_input
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
+
+        let body = if query_empty && !self.prompt.command_palette_browse_all {
+            // Clean instruction-only state: ZERO unprompted 42-command noise dump!
+            div()
+                .id("jinrai-command-palette-hint")
+                .test_support()
+                .w_full()
+                .px_2p5()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_base()
+                        .text_color(fg)
+                        .child("Type a command (e.g. create-image, edit-file, pose-image, export) or press ↓ to browse A–Z."),
+                )
+                .child(
+                    div()
+                        .text_base()
+                        .text_color(muted)
+                        .child("Space autocompletes hyphens · Enter primes command bar · ↓ browse all · Esc cancel"),
+                )
+                .into_any_element()
+        } else {
+            let mut list = div()
+                .id("jinrai-command-palette-list")
+                .test_support()
+                .w_full()
+                .max_h(px(max_body_h))
+                .overflow_y_scroll()
+                .track_scroll(&self.prompt.command_palette_scroll)
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .p_1()
+                .pr_3();
+
+            if self.prompt.command_palette_matches.is_empty() {
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_1p5()
+                        .text_base()
+                        .text_color(muted)
+                        .child("No matching commands"),
+                );
+            } else {
+                for (idx, spec) in self.prompt.command_palette_matches.iter().enumerate() {
+                    let is_sel = idx == self.prompt.command_palette_idx;
+                    let needs_ws = self.workspace.dir.is_none()
+                        && Self::is_workspace_only_command(spec.cmd);
+                    let row_bg = if is_sel {
+                        primary
+                    } else {
+                        gpui_kit::gpui::transparent_black()
+                    };
+                    let cmd_fg = if is_sel {
+                        theme.primary_foreground
+                    } else if needs_ws {
+                        muted
+                    } else {
+                        primary
+                    };
+                    let desc_fg = if is_sel {
+                        theme.primary_foreground.opacity(0.92)
+                    } else if needs_ws {
+                        muted.opacity(0.75)
+                    } else {
+                        fg
+                    };
+                    list = list.child(
+                        div()
+                            .id(("jinrai-palette-row", idx))
+                            .test_support()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(row_bg)
+                            .hover(move |s| {
+                                if is_sel {
+                                    s
+                                } else {
+                                    s.bg(theme.list_hover)
+                                }
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.accept_command_palette_item(idx, true, window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .min_w(rems(10.5))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(cmd_fg)
+                                    .child(spec.cmd),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py(px(0.5))
+                                    .rounded_sm()
+                                    .bg(if is_sel {
+                                        theme.primary_foreground.opacity(0.16)
+                                    } else {
+                                        theme.secondary
+                                    })
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        theme.primary_foreground.opacity(0.35)
+                                    } else {
+                                        border
+                                    })
+                                    .text_base()
+                                    .text_color(if is_sel {
+                                        theme.primary_foreground
+                                    } else {
+                                        muted
+                                    })
+                                    .child(spec.category),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_base()
+                                    .text_color(desc_fg)
+                                    .child(spec.description),
+                            ),
+                    );
+                }
+            }
+            div()
+                .relative()
+                .w_full()
+                .child(list)
+                .child(Scrollbar::vertical(&self.prompt.command_palette_scroll))
+                .into_any_element()
+        };
+
+        let input_bar = div()
+            .w_full()
+            .px_2()
+            .py_1p5()
+            .when(open_below, |d| d.border_b_1().border_color(border.opacity(0.45)))
+            .when(!open_below, |d| d.border_t_1().border_color(border.opacity(0.45)))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .id("jinrai-command-palette-slash-prefix")
+                    .test_support()
+                    .flex_shrink_0()
+                    .px_1()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_base()
+                    .font_bold()
+                    .text_color(primary)
+                    .child("/"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.prompt.command_palette_input)),
+            )
+            .child(
+                Button::new("slash-help-btn")
+                    .outline()
+                    .xsmall()
+                    .icon(Icon::new(IconName::CircleQuestionMark))
+                    .tooltip("Slash Commands Reference & Examples")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prompt.command_palette_opened_by_slash = false;
+                        this.close_command_palette(window, cx);
+                        this.show_slash_commands_help(None, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("command-palette-close-btn")
+                    .outline()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip("Close (Esc)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_command_palette(window, cx);
+                    })),
+            );
+
+        let mut card = div()
+            .id("jinrai-command-palette-modal")
+            .test_support()
+            .w(rems(48.))
+            .max_w(rems(58.))
+            .rounded_md()
+            .bg(bg)
+            .border_1()
+            .border_color(border.opacity(0.85))
+            .shadow_lg()
+            .occlude()
+            .flex()
+            .flex_col()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation());
+        if open_below {
+            card = card.child(input_bar).child(body);
+        } else {
+            card = card.child(body).child(input_bar);
+        }
+
+        // Transparent click-outside dismiss shield + cursor-anchored popover (zero screen dimming, zero jumping!)
+        div()
+            .id("jinrai-command-palette-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
+                    this.close_command_palette(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
+                    this.close_command_palette(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
+                    this.close_command_palette(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                deferred(
+                    anchored()
+                        .position(anchor_pos)
+                        .anchor(if open_below {
+                            Anchor::TopLeft
+                        } else {
+                            Anchor::BottomLeft
+                        })
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(card),
+                )
+                .with_priority(gpui_kit::base::POPUP_PRIORITY + 2),
+            )
+            .into_any_element()
+    }
+
+    /// Ultra-minimalistic vertical single-column choice dropdown anchored directly beneath the
+    /// active parameter slot in the Prompt's docked horizontal function signature bar.
+    pub(crate) fn render_armed_action_dropdown_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ref act) = self.prompt.armed_action else {
+            return div().into_any_element();
+        };
+        if !act.dropdown_open {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        let bg = theme.popover;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let primary = theme.primary;
+        let accent = theme.accent;
+        let mono_font = theme.mono_font_family.clone();
+
+        let slot_bounds = act
+            .focused_slot
+            .and_then(|idx| act.slot_bounds.get(idx))
+            .map(|c| c.get())
+            .unwrap_or_default();
+        let anchor_pos = if f32::from(slot_bounds.size.width) > 1.0 {
+            point(slot_bounds.origin.x, slot_bounds.bottom() + px(4.0))
+        } else {
+            let eb = self.prompt.editor_bounds.get();
+            point(eb.origin.x + px(8.0), eb.origin.y + px(32.0))
+        };
+        let is_image_slot = act
+            .focused_slot
+            .and_then(|idx| act.params.get(idx))
+            .is_some_and(|p| p.kind == ParamKind::ComfyImage);
+
+        let mut choices = div()
+            .id("jinrai-action-dropdown-list")
+            .test_support()
+            .w_full()
+            .max_h(if is_image_slot { rems(18.) } else { rems(13.) })
+            .overflow_y_scroll()
+            .track_scroll(&act.dropdown_scroll)
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_1()
+            .pr_3();
+
+        if act.dropdown_items.is_empty() {
+            choices = choices.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_base()
+                    .text_color(muted)
+                    .child(if is_image_slot {
+                        "No images in this session yet"
+                    } else {
+                        "Type a value and press Enter"
+                    }),
+            );
+        } else {
+            for (i, item) in act.dropdown_items.iter().enumerate() {
+                let is_sel = i == act.dropdown_idx;
+                let is_default_opt = item == "✦ Default";
+                let img_desc = if is_image_slot {
+                    find_session_image_by_hint(item, &self.prompt.session_images)
+                } else {
+                    None
+                };
+
+                let mut row = div()
+                    .id(("jinrai-action-dropdown-item", i))
+                    .test_support()
+                    .w_full()
+                    .px_2()
+                    .py(if is_image_slot { px(4.0) } else { px(2.0) })
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .bg(if is_sel {
+                        accent
+                    } else {
+                        gpui_kit::gpui::transparent_black()
+                    })
+                    .hover(move |s| s.bg(accent.opacity(0.7)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.commit_armed_action_dropdown(Some(i), window, cx);
+                            cx.stop_propagation();
+                        }),
+                    );
+
+                if let Some(desc) = img_desc {
+                    let p = PathBuf::from(&desc.path);
+                    if p.is_file() {
+                        row = row.child(
+                            img(p)
+                                .w(rems(2.75))
+                                .h(rems(2.75))
+                                .flex_shrink_0()
+                                .rounded_sm()
+                                .object_fit(gpui_kit::gpui::ObjectFit::Cover),
+                        );
+                    }
+                    let meta = match desc.time_hhmm.as_deref() {
+                        Some(ts) => format!("{} · {ts}", desc.role),
+                        None => desc.role.clone(),
+                    };
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap_0()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_base()
+                                            .line_height(relative(1.2))
+                                            .font_medium()
+                                            .text_color(if is_sel { primary } else { fg })
+                                            .child(desc.slug.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_base()
+                                            .line_height(relative(1.2))
+                                            .text_color(muted)
+                                            .child(meta),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(("jinrai-action-dropdown-filename", i))
+                                    .test_support()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_base()
+                                    .line_height(relative(1.2))
+                                    .font_family(mono_font.clone())
+                                    .text_color(muted.opacity(0.85))
+                                    .child(desc.filename.clone()),
+                            ),
+                    );
+                } else {
+                    row = row.child(
+                        div()
+                            .w_full()
+                            .whitespace_nowrap()
+                            .text_base()
+                            .text_color(if is_sel {
+                                primary
+                            } else if is_default_opt {
+                                muted
+                            } else {
+                                fg
+                            })
+                            .child(item.clone()),
+                    );
+                }
+
+                choices = choices.child(row);
+            }
+        }
+
+        let dropdown = div()
+            .id("jinrai-action-param-dropdown")
+            .test_support()
+            .min_w(if is_image_slot { rems(24.) } else { rems(15.) })
+            .max_w(rems(32.))
+            .rounded_md()
+            .bg(bg)
+            .border_1()
+            .border_color(border.opacity(0.8))
+            .shadow_lg()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_1p5()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(border.opacity(0.45))
+                    .child(Input::new(&self.prompt.armed_action_dropdown_input)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(choices)
+                    .child(Scrollbar::vertical(&act.dropdown_scroll)),
+            );
+
+        div()
+            .id("jinrai-action-dropdown-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.arm_pointer_release_shield(cx);
+                    if let Some(ref mut act) = this.prompt.armed_action {
+                        act.dropdown_open = false;
+                        act.dropdown_items.clear();
+                        act.dropdown_idx = 0;
+                    }
+                    window.focus(&this.prompt.armed_action_focus, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.disarm_pointer_release_shield(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                deferred(
+                    anchored()
+                        .position(anchor_pos)
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(dropdown),
+                )
+                .with_priority(gpui_kit::base::POPUP_PRIORITY + 2),
+            )
             .into_any_element()
     }
 }

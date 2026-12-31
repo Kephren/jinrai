@@ -113,6 +113,13 @@ pub const TECH_WHITELIST: &[&str] = &[
     "windows",
     "arch",
     "pkgbuild",
+    "docx",
+    "xlsx",
+    "pptx",
+    "sdxl",
+    "ocr",
+    "flux",
+    "moss",
 ];
 
 pub fn default_personal_dictionary_path() -> Result<PathBuf> {
@@ -925,7 +932,12 @@ impl JinraiSpellChecker {
                 continue;
             }
             let tok = &text[tok_start..i];
+            let tok_trimmed_close = tok.trim_end_matches(|c: char| {
+                matches!(c, '"' | '\'' | '”' | '’' | ')' | ']' | ',' | ';' | ':' | '!' | '?')
+            });
             // Skip slash commands, URLs, file paths, flags, emails, formulas, or code with underscores/digits
+            // Note: check `.` on `tok_trimmed_close` so quoted/parenthesized end-of-sentence typos
+            // like `"speling."` or `(recieve.)` are NEVER silently skipped!
             if tok.starts_with('/')
                 || tok.starts_with("http://")
                 || tok.starts_with("https://")
@@ -937,7 +949,9 @@ impl JinraiSpellChecker {
                 || tok.contains('@')
                 || tok.contains('/')
                 || tok.contains('_')
-                || tok.contains('.') && !tok.ends_with('.') && !tok.ends_with("...")
+                || (tok_trimmed_close.contains('.')
+                    && !tok_trimmed_close.ends_with('.')
+                    && !tok_trimmed_close.ends_with("..."))
             {
                 continue;
             }
@@ -1539,5 +1553,30 @@ mod tests {
         assert_eq!(md_bad, vec!["speling"]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase_1_4b_quoted_punctuation_and_tech_whitelist() {
+        let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n";
+        let dic = "8\nHello\nworld\nquoted\nsentence\ninside\nparens\ndoc\ncheck\n";
+        let dict = spellbook::Dictionary::new(aff, dic).unwrap();
+        let checker = JinraiSpellChecker::from_parts(Some(dict), None);
+
+        // Typos immediately before closing quotes/parens at end of sentence must be caught
+        let sample = "Hello \"speling.\" And (recieve.)";
+        let bad: Vec<&str> = checker
+            .check_text(sample)
+            .into_iter()
+            .map(|r| &sample[r])
+            .collect();
+        assert_eq!(bad, vec!["speling", "recieve"]);
+
+        // Newly whitelisted tech/creative terms must never be flagged
+        for ok in ["docx", "xlsx", "pptx", "sdxl", "ocr", "flux", "moss"] {
+            assert!(
+                checker.is_word_correct(ok),
+                "expected {ok:?} to be whitelisted"
+            );
+        }
     }
 }

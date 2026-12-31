@@ -131,10 +131,24 @@ impl JinraiApp {
             Some(ActivePopover::Picker)
         } else if self.overlays.pending_clear_history.is_some()
             || self.overlays.pending_delete_turn.is_some()
+            || self.overlays.pending_fork_turn.is_some()
             || self.overlays.pending_delete_session.is_some()
             || self.overlays.pending_delete_provider.is_some()
         {
             None
+        } else if self
+            .prompt
+            .armed_action
+            .as_ref()
+            .is_some_and(|a| a.dropdown_open)
+        {
+            Some(ActivePopover::ActionRowDropdown)
+        } else if self.prompt.command_palette_open {
+            Some(ActivePopover::CommandPalette)
+        } else if self.prompt.armed_action.is_some()
+            && self.prompt.armed_action_focus.is_focused(window)
+        {
+            Some(ActivePopover::ArmedActionBar)
         } else if self.overlays.help_modal.is_some() {
             Some(ActivePopover::HelpModal)
         } else if self.results.global_search_open {
@@ -203,7 +217,7 @@ impl JinraiApp {
     pub(crate) fn route_popover_nav(
         &mut self,
         down: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(pop) = self.active_keyboard_popover(window, cx) else {
@@ -222,6 +236,56 @@ impl JinraiApp {
                         .picker_scroll
                         .scroll_to_item(self.overlays.picker_selected_idx);
                     cx.notify();
+                }
+                true
+            }
+            ActivePopover::CommandPalette => {
+                if self.prompt.command_palette_matches.is_empty() && down {
+                    self.prompt.command_palette_browse_all = true;
+                    self.recompute_command_palette_matches(cx);
+                    self.prompt.command_palette_idx = 0;
+                    self.prompt.command_palette_scroll.scroll_to_item(0);
+                    cx.notify();
+                    return true;
+                }
+                let len = self.prompt.command_palette_matches.len();
+                if len > 0 {
+                    self.prompt.command_palette_idx = if down {
+                        (self.prompt.command_palette_idx + 1) % len
+                    } else {
+                        (self.prompt.command_palette_idx + len - 1) % len
+                    };
+                    self.prompt
+                        .command_palette_scroll
+                        .scroll_to_item(self.prompt.command_palette_idx);
+                    cx.notify();
+                }
+                true
+            }
+            ActivePopover::ArmedActionBar => {
+                if down
+                    && let Some(slot_idx) = self
+                        .prompt
+                        .armed_action
+                        .as_ref()
+                        .and_then(|a| a.focused_slot.filter(|&i| i < a.params.len()))
+                {
+                    self.open_armed_action_dropdown(slot_idx, "", window, cx);
+                }
+                true
+            }
+            ActivePopover::ActionRowDropdown => {
+                if let Some(ref mut act) = self.prompt.armed_action {
+                    let len = act.dropdown_items.len();
+                    if len > 0 {
+                        act.dropdown_idx = if down {
+                            (act.dropdown_idx + 1) % len
+                        } else {
+                            (act.dropdown_idx + len - 1) % len
+                        };
+                        act.dropdown_scroll.scroll_to_item(act.dropdown_idx);
+                        cx.notify();
+                    }
                 }
                 true
             }
@@ -391,6 +455,25 @@ impl JinraiApp {
                 self.confirm_selected_picker_item(window, cx);
                 true
             }
+            ActivePopover::CommandPalette => {
+                self.accept_command_palette_item(
+                    self.prompt.command_palette_idx,
+                    true,
+                    window,
+                    cx,
+                );
+                true
+            }
+            ActivePopover::ArmedActionBar => {
+                // Enter on the horizontal function bar (dropdown closed) NEVER traps you walking
+                // unused parameters — it immediately drops to Line 1 of Prompt (or runs if no body).
+                self.confirm_armed_action_bar(window, cx);
+                true
+            }
+            ActivePopover::ActionRowDropdown => {
+                self.commit_armed_action_dropdown(None, window, cx);
+                true
+            }
             ActivePopover::HelpModal => false,
             ActivePopover::GlobalSearch => {
                 self.accept_selected_global_search(window, cx);
@@ -476,6 +559,23 @@ impl JinraiApp {
                 self.confirm_selected_picker_item(window, cx);
                 true
             }
+            ActivePopover::CommandPalette => {
+                self.accept_command_palette_item(
+                    self.prompt.command_palette_idx,
+                    true,
+                    window,
+                    cx,
+                );
+                true
+            }
+            ActivePopover::ArmedActionBar => {
+                self.step_armed_action_slot(true, window, cx);
+                true
+            }
+            ActivePopover::ActionRowDropdown => {
+                self.commit_armed_action_dropdown(None, window, cx);
+                true
+            }
             ActivePopover::HelpModal => {
                 if let Some(cur) = self.overlays.help_modal {
                     self.clear_shortcut_recording_state();
@@ -544,6 +644,10 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) -> bool {
         match self.active_keyboard_popover(window, cx) {
+            Some(ActivePopover::ArmedActionBar) => {
+                self.step_armed_action_slot(false, window, cx);
+                true
+            }
             Some(ActivePopover::HelpModal) => {
                 if let Some(cur) = self.overlays.help_modal {
                     self.clear_shortcut_recording_state();
@@ -589,8 +693,8 @@ impl JinraiApp {
             self.prompt.cached_doc_structures.clear();
         }
 
+        let sess_name = self.active_session_name();
         if self.comfy.diffusion_enabled {
-            let sess_name = self.active_session_name();
             let mut merged = extract_session_turn_images(&self.turns, 100);
             let mut seen: std::collections::HashSet<String> =
                 merged.iter().map(|s| s.to_lowercase()).collect();
@@ -603,6 +707,7 @@ impl JinraiApp {
         } else {
             self.prompt.cached_comfy_images.clear();
         }
+        self.refresh_session_image_descriptors(&sess_name);
         self.prompt.cached_file_structures.clear();
         if let Some(active_rel) = self.workspace.active_doc.clone()
             && doc_visible
@@ -619,6 +724,229 @@ impl JinraiApp {
                 self.prompt.cached_file_structures.insert(
                     base.to_ascii_lowercase(),
                     self.prompt.cached_doc_structures.clone(),
+                );
+            }
+        }
+    }
+
+    /// Rebuilds the zero-render-IO session image descriptor index (human slugs, original prompt
+    /// text, workflow/role, `HH:MM` timestamps, and Active/A/B/Favorite slots) for Layer 3
+    /// natural-language image resolution.
+    pub(crate) fn refresh_session_image_descriptors(&mut self, sess_name: &str) {
+        let mut turn_prompts: HashMap<String, String> = HashMap::new();
+        for t in &self.turns {
+            if t.kind != TurnKind::ComfyRender {
+                continue;
+            }
+            let prompt_body = extract_prompt_cards(&t.content)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            if prompt_body.trim().is_empty() {
+                continue;
+            }
+            for p in extract_local_file_paths(&t.content) {
+                if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
+                    turn_prompts
+                        .entry(fname.to_ascii_lowercase())
+                        .or_insert_with(|| prompt_body.clone());
+                }
+            }
+        }
+
+        let mut items = scan_deck_items(
+            &self.config.comfyui.output_dir,
+            sess_name,
+            DeckScope::Session,
+            &self.deck.stars,
+            None,
+            0,
+            &mut self.deck.meta_cache,
+        );
+        // Derive slugs chronologically (oldest -> newest) so the first render owns the base slug
+        // and subsequent iterations receive `-2`, `-3`, etc.
+        items.sort_by(|a, b| {
+            a.mtime_secs
+                .cmp(&b.mtime_secs)
+                .then_with(|| a.filename.cmp(&b.filename))
+        });
+
+        let mut used_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        let mut descs: Vec<SessionImageDescriptor> = Vec::with_capacity(items.len() + 3);
+
+        for item in items {
+            seen_paths.insert(item.path.clone());
+            let prompt_text = if !item.meta.prompt_text.trim().is_empty() {
+                item.meta.prompt_text.clone()
+            } else {
+                turn_prompts
+                    .get(&item.filename.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let workflow = if !item.meta.workflow.trim().is_empty() {
+                item.meta.workflow.clone()
+            } else {
+                extract_workflow_from_filename(&item.filename)
+            };
+            let role = infer_image_role(&workflow, &item.filename);
+            let time_hhmm = extract_image_time_hhmm(&item.filename, item.mtime_secs);
+            let slug = derive_image_slug(
+                &prompt_text,
+                &item.filename,
+                &workflow,
+                time_hhmm.as_deref(),
+                &mut used_slugs,
+            );
+            descs.push(SessionImageDescriptor {
+                path: item.path.to_string_lossy().to_string(),
+                filename: item.filename,
+                slug,
+                prompt_text,
+                workflow,
+                role,
+                time_hhmm,
+                mtime_secs: item.mtime_secs,
+                is_active: false,
+                is_compare_a: false,
+                is_compare_b: false,
+                is_favorite: item.starred,
+            });
+        }
+
+        // Include pinned Active / Compare A / Compare B images if they live outside the session dir
+        for extra_opt in [
+            self.comfy.active_image.clone(),
+            self.deck.compare_a.clone(),
+            self.deck.compare_b.clone(),
+        ] {
+            if let Some(p) = extra_opt
+                && p.is_file()
+                && seen_paths.insert(p.clone())
+            {
+                let filename = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image")
+                    .to_string();
+                let mtime_secs = std::fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let prompt_text = turn_prompts
+                    .get(&filename.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_default();
+                let workflow = extract_workflow_from_filename(&filename);
+                let role = infer_image_role(&workflow, &filename);
+                let time_hhmm = extract_image_time_hhmm(&filename, mtime_secs);
+                let slug = derive_image_slug(
+                    &prompt_text,
+                    &filename,
+                    &workflow,
+                    time_hhmm.as_deref(),
+                    &mut used_slugs,
+                );
+                descs.push(SessionImageDescriptor {
+                    path: p.to_string_lossy().to_string(),
+                    filename,
+                    slug,
+                    prompt_text,
+                    workflow,
+                    role,
+                    time_hhmm,
+                    mtime_secs,
+                    is_active: false,
+                    is_compare_a: false,
+                    is_compare_b: false,
+                    is_favorite: false,
+                });
+            }
+        }
+
+        // Store newest-first for recency lookups
+        descs.sort_by(|a, b| {
+            b.mtime_secs
+                .cmp(&a.mtime_secs)
+                .then_with(|| b.filename.cmp(&a.filename))
+        });
+        self.prompt.session_images = descs;
+        self.sync_session_image_slots();
+    }
+
+    /// O(N) zero-disk-IO sync of `is_active` / `is_compare_a` / `is_compare_b` slot flags.
+    pub(crate) fn sync_session_image_slots(&mut self) {
+        let active_s = self
+            .comfy
+            .active_image
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        let cmp_a_s = self
+            .deck
+            .compare_a
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        let cmp_b_s = self
+            .deck
+            .compare_b
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+
+        for desc in &mut self.prompt.session_images {
+            desc.is_active = active_s.as_deref() == Some(desc.path.as_str());
+            desc.is_compare_a = cmp_a_s.as_deref() == Some(desc.path.as_str());
+            desc.is_compare_b = cmp_b_s.as_deref() == Some(desc.path.as_str());
+        }
+        // If an external file was just pinned/assigned and isn't in the list yet, append cleanly
+        for (slot_path, is_act, is_a, is_b) in [
+            (active_s, true, false, false),
+            (cmp_a_s, false, true, false),
+            (cmp_b_s, false, false, true),
+        ] {
+            if let Some(p_str) = slot_path
+                && !self.prompt.session_images.iter().any(|d| d.path == p_str)
+            {
+                let p = PathBuf::from(&p_str);
+                let filename = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&p_str)
+                    .to_string();
+                let workflow = extract_workflow_from_filename(&filename);
+                let role = infer_image_role(&workflow, &filename);
+                let time_hhmm = extract_image_time_hhmm(&filename, 0);
+                let mut used: std::collections::HashSet<String> = self
+                    .prompt
+                    .session_images
+                    .iter()
+                    .map(|d| d.slug.clone())
+                    .collect();
+                let slug = derive_image_slug(
+                    "",
+                    &filename,
+                    &workflow,
+                    time_hhmm.as_deref(),
+                    &mut used,
+                );
+                self.prompt.session_images.insert(
+                    0,
+                    SessionImageDescriptor {
+                        path: p_str,
+                        filename,
+                        slug,
+                        prompt_text: String::new(),
+                        workflow,
+                        role,
+                        time_hhmm,
+                        mtime_secs: 0,
+                        is_active: is_act,
+                        is_compare_a: is_a,
+                        is_compare_b: is_b,
+                        is_favorite: false,
+                    },
                 );
             }
         }
@@ -1251,14 +1579,35 @@ impl JinraiApp {
             self.prompt.ghost_suggestion = None;
             if self.workspace.editing_snippet.is_none() {
                 self.doc.content = SharedString::from(prompt);
-                self.sync_doc_views(None, cx);
+                self.prompt.doc_preview_debounce_seq =
+                    self.prompt.doc_preview_debounce_seq.wrapping_add(1);
+                let seq = self.prompt.doc_preview_debounce_seq;
+                if cfg!(test) {
+                    self.sync_doc_views(None, cx);
+                } else {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(120))
+                            .await;
+                        let _ = this.update(cx, |app, cx| {
+                            if app.prompt.doc_preview_debounce_seq == seq
+                                && app.workspace.editing_file.is_some()
+                                && app.workspace.editing_snippet.is_none()
+                            {
+                                app.sync_doc_views(None, cx);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
             cx.notify();
             return;
         }
-        self.prompt.slash_matches = filter_slash_commands(&prompt);
+        // Unified `/` + `Ctrl+K` command popover replaces the legacy main-prompt SlashPopup.
+        self.prompt.slash_matches.clear();
         self.prompt.slash_selected_idx = 0;
-        self.prompt.slash_scroll.scroll_to_item(0);
         self.prompt.active_signature_help = self.inspect_active_command_signature(&prompt, cursor);
 
         let spell_suggs = if self.prompt.predictive_popup_open {
@@ -1287,47 +1636,51 @@ impl JinraiApp {
             spell_suggestions: &spell_suggs,
             dict_completions: &dict_suggs,
         };
-        let typed_ghost = if cursor >= prompt.len() {
-            self.prompt
-                .active_signature_help
-                .as_ref()
-                .and_then(|sig| {
-                    sig.completions
-                        .iter()
-                        .find(|c| !c.ghost_suffix.is_empty())
-                        .cloned()
-                })
-        } else {
+        let on_multiline_slash_header = self
+            .prompt
+            .active_signature_help
+            .as_ref()
+            .is_some_and(|sig| {
+                find_command_schema(sig.cmd).is_some_and(jinrai_core::CommandSchema::body_on_newline)
+            })
+            && !prompt[..cursor.min(prompt.len())].contains('\n');
+        let in_slash_cmd_token = prompt.trim_start().starts_with('/')
+            && !prompt.trim_start().contains(char::is_whitespace);
+        self.prompt.ghost_suggestion = if on_multiline_slash_header || in_slash_cmd_token {
+            // Slash command discovery routes exclusively through the unified `/` + `Ctrl+K`
+            // popover and docked `/cmd` header — never legacy inline `/command` ghost text.
             None
-        };
-        self.prompt.ghost_suggestion = if let Some(tg) = typed_ghost {
-            Some(tg)
         } else if cursor >= prompt.len() {
             compute_ghost_suggestion(&pctx)
+                .filter(|g| g.source != SuggestionSource::SlashCommand)
         } else {
             None
         };
         if self.prompt.predictive_popup_open {
-            let mut merged = self
-                .prompt
-                .active_signature_help
-                .as_ref()
-                .map(|s| s.completions.clone())
-                .unwrap_or_default();
-            for item in suggest_completions(&pctx, 10) {
-                if !merged.iter().any(|m| m.full_text == item.full_text) {
-                    merged.push(item);
-                }
-            }
-            merged.truncate(12);
-            self.prompt.predictive_items = merged;
-            if self.prompt.predictive_items.is_empty() {
+            if prompt.trim_start().starts_with('/') {
                 self.prompt.predictive_popup_open = false;
+                self.prompt.predictive_items.clear();
                 self.prompt.predictive_selected_idx = 0;
             } else {
-                self.prompt.predictive_selected_idx = self
-                    .prompt.predictive_selected_idx
-                    .min(self.prompt.predictive_items.len() - 1);
+                let mut merged: Vec<CompletionItem> = Vec::new();
+                for item in suggest_completions(&pctx, 10) {
+                    if item.source == SuggestionSource::SlashCommand {
+                        continue;
+                    }
+                    if !merged.iter().any(|m| m.full_text == item.full_text) {
+                        merged.push(item);
+                    }
+                }
+                merged.truncate(12);
+                self.prompt.predictive_items = merged;
+                if self.prompt.predictive_items.is_empty() {
+                    self.prompt.predictive_popup_open = false;
+                    self.prompt.predictive_selected_idx = 0;
+                } else {
+                    self.prompt.predictive_selected_idx = self
+                        .prompt.predictive_selected_idx
+                        .min(self.prompt.predictive_items.len() - 1);
+                }
             }
         }
         cx.notify();
@@ -1422,6 +1775,13 @@ impl JinraiApp {
         if let Some(chosen) = self.prompt.history_matches.get(idx).cloned() {
             self.prompt.history_popup_open = false;
             self.prompt.history_cursor = None;
+            if chosen.trim_start().starts_with('/')
+                && self.prime_prompt_from_slash_text(&chosen, true, window, cx)
+            {
+                self.status_text = SharedString::from("Loaded command from history");
+                cx.notify();
+                return;
+            }
             self.set_prompt_text_at_end(chosen, true, window, cx);
             self.on_prompt_changed(cx);
             self.sync_vim_cursor(cx);
@@ -1573,7 +1933,43 @@ impl JinraiApp {
     }
 
 
+    /// Returns true when the Prompt caret sits at a standalone command-trigger boundary:
+    /// empty/whitespace before AND empty/whitespace after (shared by `/` and `Ctrl+Space` so
+    /// mid-word slashes like `and/or`, `2026/12/31`, or URLs stay untouched plain text).
+    pub(crate) fn is_prompt_command_trigger_boundary(&self, cx: &Context<Self>) -> bool {
+        let vim_normal = self.prompt.vim_enabled && self.prompt.vim.mode != VimMode::Insert;
+        if vim_normal
+            || self.workspace.editing_file.is_some()
+            || self.doc.active_table_editor.is_some()
+        {
+            return false;
+        }
+        let ed = self.prompt.input.read(cx);
+        if !ed.selected_range().is_empty() {
+            return false;
+        }
+        let prompt = ed.value().to_string();
+        let cur = ed.cursor().min(prompt.len());
+        let prev_ws = cur == 0
+            || prompt[..cur]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        let next_ws = cur >= prompt.len()
+            || prompt[cur..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace);
+        prev_ws && next_ws
+    }
+
     pub(crate) fn open_floating_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Strict separation (Option A): `Ctrl+Space` is exclusively for text/spelling/grammar/doc/image
+        // completions — never opening the Command Popover or legacy slash-command autocomplete
+        // (commands are triggered exclusively via `/`, `Ctrl+K`, or Vim `:`).
+        if self.prompt.command_palette_open {
+            return;
+        }
         self.prompt.history_popup_open = false;
         self.prompt.slash_matches.clear();
         self.refresh_predictive_sources();
@@ -1603,19 +1999,10 @@ impl JinraiApp {
             spell_suggestions: &spell_suggs,
             dict_completions: &dict_suggs,
         };
-        let mut items = suggest_completions(&pctx, 10);
-        if let Some(sig) = self.inspect_active_command_signature(&prompt, cursor)
-            && !sig.completions.is_empty()
-        {
-            let mut typed_first = sig.completions;
-            for item in items {
-                if !typed_first.iter().any(|t| t.full_text == item.full_text) {
-                    typed_first.push(item);
-                }
-            }
-            typed_first.truncate(12);
-            items = typed_first;
-        }
+        let mut items: Vec<CompletionItem> = suggest_completions(&pctx, 10)
+            .into_iter()
+            .filter(|i| i.source != SuggestionSource::SlashCommand)
+            .collect();
         let mut learned_target_word: Option<String> = None;
         if !spell_suggs.is_empty() {
             let (_, _, raw_tok) = token_at_cursor(&prompt, cursor);
@@ -1785,6 +2172,16 @@ impl JinraiApp {
                 self.ignore_grammar_rule(rule, cx);
                 self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                 cx.notify();
+                return;
+            }
+            if item.source == SuggestionSource::SlashCommand
+                && let Some((spec, _)) = parse_slash_command(&item.full_text)
+            {
+                self.prompt.input.update(cx, |ed, cx| {
+                    ed.set_value("", window, cx);
+                    ed.set_selections(vec![(0..0, false)], cx);
+                });
+                self.arm_command_in_action_row(spec.cmd, true, window, cx);
                 return;
             }
             if item.source == SuggestionSource::Spelling {
@@ -2021,7 +2418,8 @@ impl JinraiApp {
             (ed.value().to_string(), ed.cursor())
         };
         let trimmed = text.trim_start();
-        let skip_spell = trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':');
+        let skip_spell = trimmed.is_empty()
+            || (!trimmed.contains('\n') && (trimmed.starts_with('/') || trimmed.starts_with(':')));
         let typing_in_insert = !self.prompt.vim_enabled || self.prompt.vim.mode == VimMode::Insert;
         let actively_typing_word = typing_in_insert
             && cursor > 0
@@ -2075,6 +2473,7 @@ impl JinraiApp {
             .unwrap_or(self.prompt.last_personal_word_count);
         let theme_changed = self.prompt.last_underline_dark_mode != self.layout.dark_mode;
         self.prompt.last_underline_text = text;
+        self.prompt.last_underline_cursor = cursor;
         self.prompt.last_personal_word_count = personal_cnt;
         self.prompt.last_underline_count = spell_ranges.len() + grammar_ranges.len();
         self.prompt.last_underline_dark_mode = self.layout.dark_mode;
@@ -2146,7 +2545,6 @@ impl JinraiApp {
         let dy: f32 = (ev.position.y - start_pos.y).into();
         let (min_w, max_w, min_h, max_h) = match kind {
             PopoverResizeKind::History => (380.0, 1080.0, 200.0, 680.0),
-            PopoverResizeKind::Slash => (380.0, 1080.0, 200.0, 680.0),
             PopoverResizeKind::Predictive => (320.0, 920.0, 180.0, 640.0),
             PopoverResizeKind::Picker(_) => (260.0, 1080.0, 180.0, 680.0),
         };
@@ -2167,7 +2565,6 @@ impl JinraiApp {
         };
         match kind {
             PopoverResizeKind::History => self.prompt.history_size = (new_w, new_h),
-            PopoverResizeKind::Slash => self.prompt.slash_size = (new_w, new_h),
             PopoverResizeKind::Predictive => self.prompt.predictive_size = (new_w, new_h),
             PopoverResizeKind::Picker(pk) => {
                 self.overlays.picker_custom_sizes.insert(pk, (new_w, new_h));
@@ -2371,21 +2768,39 @@ impl JinraiApp {
     }
 
     pub(crate) fn comfy_lint_active_for_text(&self, text: &str) -> bool {
-        !extract_comfy_lint_segments(text, self.comfy.diffusion_enabled).is_empty()
+        let armed_is_comfy = self.prompt.armed_action.as_ref().is_some_and(|a| {
+            matches!(
+                a.cmd,
+                "/create-image" | "/pose-image" | "/edit-image" | "/draw-image" | "/draft-prompt"
+            )
+        });
+        !extract_comfy_lint_segments(text, self.comfy.diffusion_enabled || armed_is_comfy)
+            .is_empty()
     }
 
     fn merge_comfy_lint_issues(&self, text: &str, issues: &mut Vec<GrammarIssue>) {
         let (profile, has_neg) = self.active_comfy_lint_profile();
+        let armed_is_comfy = self.prompt.armed_action.as_ref().is_some_and(|a| {
+            matches!(
+                a.cmd,
+                "/create-image" | "/pose-image" | "/edit-image" | "/draw-image" | "/draft-prompt"
+            )
+        });
+        let armed_is_pose = self
+            .prompt
+            .armed_action
+            .as_ref()
+            .is_some_and(|a| a.cmd == "/pose-image");
         let mut comfy_issues = lint_comfy_prompt_draft(
             text,
-            self.comfy.diffusion_enabled,
+            self.comfy.diffusion_enabled || armed_is_comfy,
             profile,
             has_neg,
             &self.prompt.grammar_ignored_rules,
         );
         if let Some(pose_issue) = lint_comfy_pose_subject(
             text,
-            !self.comfy.posing_source_images.is_empty(),
+            !self.comfy.posing_source_images.is_empty() || armed_is_pose,
             &self.prompt.grammar_ignored_rules,
         ) {
             comfy_issues.push(pose_issue);
@@ -2424,13 +2839,151 @@ impl JinraiApp {
             cx.background_executor()
                 .timer(Duration::from_millis(450))
                 .await;
-            let _ = this.update(cx, |app, cx| {
-                let cur_text = app.prompt.input.read(cx).value().to_string();
-                if (app.prompt.grammar_enabled || app.comfy_lint_active_for_text(&cur_text))
-                    && app.prompt.grammar_debounce_seq == seq
+            // Snapshot immutable inputs on the UI thread, then run Hunspell + Harper + Editorial +
+            // SQLite Lexicon synonym lookups on the background blocking pool (zero UI stalls!).
+            let job = this.update(cx, |app, cx| {
+                let (cur_text, cur_cursor) = {
+                    let ed = app.prompt.input.read(cx);
+                    (ed.value().to_string(), ed.cursor())
+                };
+                let cur_comfy = app.comfy_lint_active_for_text(&cur_text);
+                if (!app.prompt.grammar_enabled && !cur_comfy)
+                    || app.prompt.grammar_debounce_seq != seq
                 {
-                    app.run_grammar_check_now(false, cx);
+                    return None;
                 }
+                Some((
+                    app.rt.clone(),
+                    cur_text,
+                    cur_cursor,
+                    app.prompt.grammar_enabled,
+                    cur_comfy,
+                    app.workspace.editing_file.clone(),
+                    app.prompt.grammar_mode,
+                    app.prompt.grammar_dialect,
+                    app.prompt.grammar_ignored_rules.clone(),
+                    app.prompt.workspace_style_baseline.clone(),
+                    app.prompt.style_guide_rules.clone(),
+                    app.prompt.spell_checker.clone(),
+                    app.prompt.grammar_checker.clone(),
+                    app.lexicon.db_path.clone(),
+                    app.lexicon.store.is_some(),
+                    app.lexicon.register,
+                    app.workspace.dir.clone(),
+                ))
+            });
+            let Ok(Some((
+                rt,
+                cur_text,
+                cur_cursor,
+                grammar_enabled,
+                cur_comfy,
+                file_ctx,
+                mode,
+                dialect,
+                ignored_rules,
+                ws_baseline,
+                style_rules,
+                spell_arc,
+                grammar_arc,
+                lex_db_path,
+                has_lexicon,
+                lex_register,
+                ws_dir,
+            ))) = job
+            else {
+                return;
+            };
+            let bg_issues = rt
+                .spawn_blocking(move || {
+                    if !grammar_enabled {
+                        return Vec::new();
+                    }
+                    let (personal, spell_ranges, spell_hints, project_typo_map) = spell_arc
+                        .lock()
+                        .map(|c| {
+                            let ranges = c.check_text_for_file(&cur_text, file_ctx.as_deref());
+                            let mut pt_map: HashMap<String, ProjectTerm> = HashMap::new();
+                            for r in &ranges {
+                                if let Some(w) = cur_text.get(r.clone())
+                                    && !pt_map.contains_key(w)
+                                    && let Some(pt) = c.find_project_typo_match(w)
+                                {
+                                    pt_map.insert(w.to_string(), pt);
+                                }
+                            }
+                            (c.personal_words(), ranges, c.spell_hints(&cur_text, 32), pt_map)
+                        })
+                        .unwrap_or_default();
+                    let bg_lex = if has_lexicon {
+                        LexiconStore::open_readonly(&lex_db_path).ok()
+                    } else {
+                        None
+                    };
+                    let lookup_syns = |word: &str| -> Vec<String> {
+                        let Some(ref store) = bg_lex else {
+                            return Vec::new();
+                        };
+                        let entry = store.lookup(word, lex_register, ws_dir.as_deref());
+                        let mut out: Vec<String> = Vec::new();
+                        for sense in &entry.senses {
+                            for syn in &sense.synonyms {
+                                if !syn.word.eq_ignore_ascii_case(word)
+                                    && !out.iter().any(|w| w.eq_ignore_ascii_case(&syn.word))
+                                {
+                                    out.push(syn.word.clone());
+                                    if out.len() >= 3 {
+                                        return out;
+                                    }
+                                }
+                            }
+                        }
+                        for syn in &entry.related_synonyms {
+                            if !syn.word.eq_ignore_ascii_case(word)
+                                && !out.iter().any(|w| w.eq_ignore_ascii_case(&syn.word))
+                            {
+                                out.push(syn.word.clone());
+                                if out.len() >= 3 {
+                                    return out;
+                                }
+                            }
+                        }
+                        out
+                    };
+                    if let Ok(mut checker) = grammar_arc.lock() {
+                        checker.set_dialect(dialect);
+                        checker.sync_personal_words(personal);
+                        checker.check_text_with_editorial_full(
+                            &cur_text,
+                            mode,
+                            &ignored_rules,
+                            true,
+                            Some(cur_cursor),
+                            &spell_hints,
+                            ws_baseline.as_ref(),
+                            style_rules.as_ref(),
+                            file_ctx.as_deref(),
+                            &spell_ranges,
+                            lookup_syns,
+                            |w| project_typo_map.get(w).cloned(),
+                        )
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |app, cx| {
+                if app.prompt.grammar_debounce_seq != seq {
+                    return;
+                }
+                let live_text = app.prompt.input.read(cx).value().to_string();
+                let mut issues = bg_issues;
+                if cur_comfy {
+                    app.merge_comfy_lint_issues(&live_text, &mut issues);
+                }
+                app.apply_computed_grammar_issues(issues, cx);
             });
         })
         .detach();
@@ -2577,7 +3130,14 @@ impl JinraiApp {
         if comfy_active {
             self.merge_comfy_lint_issues(&text, &mut issues);
         }
+        self.apply_computed_grammar_issues(issues, cx);
+    }
 
+    pub(crate) fn apply_computed_grammar_issues(
+        &mut self,
+        issues: Vec<GrammarIssue>,
+        cx: &mut Context<Self>,
+    ) {
         self.prompt.grammar_issues = issues.clone();
         // Preserve any open hover card across background debounce refreshes so reading/clicking
         // never gets interrupted mid-hover!
@@ -2713,7 +3273,30 @@ impl JinraiApp {
             }
         }
 
-        // 2. Hit-test both Grammar/Style issues AND Spelling misspellings at `pos`.
+        // Fast O(1) early-exit: never clone editor text or hit-test when no checks are enabled
+        // or when the pointer is outside the prompt editor bounds (e.g. hovering Results/Deck/Doc).
+        if self.prompt.grammar_hover.is_none() {
+            if !self.prompt.grammar_enabled
+                && self.prompt.grammar_issues.is_empty()
+                && !self.prompt.spell_enabled
+            {
+                return;
+            }
+            let ed_b = self.prompt.editor_bounds.get();
+            if ed_b.size.width > px(0.) && ed_b.size.height > px(0.) {
+                let pad = px(16.);
+                if pos.x < ed_b.origin.x - pad
+                    || pos.x > ed_b.right() + pad
+                    || pos.y < ed_b.origin.y - pad
+                    || pos.y > ed_b.bottom() + pad
+                {
+                    return;
+                }
+            }
+        }
+
+        // 2. Hit-test both Grammar/Style issues AND cached Spelling misspellings at `pos`
+        //    (NEVER runs a full-buffer Hunspell pass on mouse movement!).
         let next_hover: Option<EditorHoverIssue> = {
             let ed = self.prompt.input.read(cx);
             let text = ed.value().to_string();
@@ -2749,32 +3332,31 @@ impl JinraiApp {
                 if !self.prompt.spell_enabled {
                     return None;
                 }
+                let range_match = self
+                    .prompt
+                    .last_spell_ranges
+                    .iter()
+                    .find(|r| offset >= r.start && offset <= r.end && r.end <= text.len())
+                    .cloned()?;
+                let b = ed.range_to_bounds(&range_match)?;
+                let hit = pos.x >= b.origin.x - tol
+                    && pos.x <= b.right() + tol
+                    && pos.y >= b.origin.y - tol
+                    && pos.y <= b.bottom() + tol;
+                if !hit {
+                    return None;
+                }
+                let word = text.get(range_match.clone())?.to_string();
                 let checker = self.prompt.spell_checker.lock().ok()?;
                 if !checker.has_dictionary() {
                     return None;
                 }
-                let file_ctx = self.workspace.editing_file.as_deref();
-                let bad_ranges = checker.check_text_for_file(&text, file_ctx);
-                bad_ranges.into_iter().find_map(|r| {
-                    if offset < r.start || offset > r.end {
-                        return None;
-                    }
-                    let b = ed.range_to_bounds(&r)?;
-                    let hit = pos.x >= b.origin.x - tol
-                        && pos.x <= b.right() + tol
-                        && pos.y >= b.origin.y - tol
-                        && pos.y <= b.bottom() + tol;
-                    if !hit {
-                        return None;
-                    }
-                    let word = text.get(r.clone())?.to_string();
-                    let suggestions = checker.suggest(&word, 4);
-                    Some(EditorHoverIssue::Spelling {
-                        byte_range: r,
-                        word,
-                        suggestions,
-                        anchor_bounds: b,
-                    })
+                let suggestions = checker.suggest(&word, 4);
+                Some(EditorHoverIssue::Spelling {
+                    byte_range: range_match,
+                    word,
+                    suggestions,
+                    anchor_bounds: b,
                 })
             })
         };
@@ -3696,8 +4278,71 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn clear_vim_cmd_tab_state(&mut self) {
+        self.prompt.vim_cmd_tab_seed = None;
+        self.prompt.vim_cmd_tab_matches.clear();
+        self.prompt.vim_cmd_tab_idx = 0;
+        self.prompt.vim_cmd_tab_applying = false;
+    }
+
+    /// Vim `:` Ex-command Tab / Shift+Tab autocomplete across built-in Ex commands (`w`, `wq`,
+    /// `set ...`) and all Jinr.ai slash commands (`edit-image`, `create-image`, `pose-image`, etc.).
+    pub(crate) fn step_vim_ex_completion(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.prompt.vim_enabled || self.prompt.vim.mode != VimMode::Command {
+            return false;
+        }
+        if self.prompt.vim_cmd_tab_seed.is_none() {
+            let cur = self.prompt.vim_cmd_input.read(cx).value().to_string();
+            let matches = complete_vim_ex_commands(&cur);
+            if matches.is_empty() {
+                return true;
+            }
+            self.prompt.vim_cmd_tab_seed = Some(cur);
+            self.prompt.vim_cmd_tab_matches = matches;
+            self.prompt.vim_cmd_tab_idx = if forward {
+                0
+            } else {
+                self.prompt.vim_cmd_tab_matches.len() - 1
+            };
+        } else {
+            let len = self.prompt.vim_cmd_tab_matches.len();
+            if len == 0 {
+                return true;
+            }
+            self.prompt.vim_cmd_tab_idx = if forward {
+                (self.prompt.vim_cmd_tab_idx + 1) % len
+            } else {
+                (self.prompt.vim_cmd_tab_idx + len - 1) % len
+            };
+        }
+        if let Some(chosen) = self
+            .prompt
+            .vim_cmd_tab_matches
+            .get(self.prompt.vim_cmd_tab_idx)
+            .cloned()
+        {
+            self.prompt.vim_cmd_tab_applying = true;
+            self.prompt.vim.cmdline = chosen.clone();
+            let end = chosen.len();
+            self.prompt.vim_cmd_input.update(cx, |inp, cx| {
+                inp.set_value(chosen, window, cx);
+                inp.set_selections(vec![(end..end, false)], cx);
+                inp.focus(window, cx);
+            });
+            self.prompt.vim_cmd_tab_applying = false;
+        }
+        cx.notify();
+        true
+    }
+
     pub(crate) fn commit_vim_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cmd = self.prompt.vim_cmd_input.read(cx).value().to_string();
+        self.clear_vim_cmd_tab_state();
         self.prompt.vim.mode = VimMode::Normal;
         self.prompt.vim.cmdline.clear();
         self.prompt.vim.reset_pending();
@@ -3710,8 +4355,14 @@ impl JinraiApp {
         };
         let effects = self.prompt.vim.execute_ex_command(&cmd, &text, cursor);
         self.apply_vim_effects(effects, &text, cursor, window, cx);
-        // Return focus straight back to the Prompt editor (unless `:help` opened a modal).
-        if self.overlays.help_modal.is_none() {
+        // Return focus straight back to the Prompt editor (unless `:help` opened a modal
+        // or a delegated command like `:edit-image` focused the docked `/cmd` header bar).
+        let armed_bar_focused = self
+            .prompt
+            .armed_action
+            .as_ref()
+            .is_some_and(|a| a.focused_slot.is_some() || a.dropdown_open);
+        if self.overlays.help_modal.is_none() && !armed_bar_focused {
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         }
         cx.notify();
@@ -3862,15 +4513,44 @@ impl JinraiApp {
                         }
                     }
                     VimExAction::DelegateSlash(cmd, arg) => {
-                        let full = if arg.is_empty() {
-                            cmd
+                        let schema_opt = find_command_schema(&cmd);
+                        let is_multiline_body = schema_opt
+                            .is_some_and(jinrai_core::CommandSchema::body_on_newline);
+                        let should_prime_header = if let Some(schema) = schema_opt {
+                            if arg.is_empty() {
+                                !schema.params.is_empty()
+                            } else {
+                                is_multiline_body
+                            }
                         } else {
-                            format!("{cmd} {arg}")
+                            false
                         };
-                        self.prompt.input.update(cx, |ed, cx| {
-                            ed.set_value(full, window, cx);
-                        });
-                        self.send_prompt(window, cx);
+                        if should_prime_header
+                            && let Some(schema) = schema_opt
+                        {
+                            let prefill_tokens: Vec<String> = arg
+                                .split_whitespace()
+                                .map(ToString::to_string)
+                                .collect();
+                            self.arm_command_in_action_row(schema.cmd, true, window, cx);
+                            if let Some(ref mut act) = self.prompt.armed_action {
+                                for (slot, tok) in act.params.iter_mut().zip(prefill_tokens.iter()) {
+                                    if slot.value.is_none() {
+                                        slot.value = Some(tok.clone());
+                                    }
+                                }
+                                if act.focused_slot.is_none() && self.prompt.vim_enabled {
+                                    self.prompt.vim.mode = VimMode::Insert;
+                                }
+                            }
+                        } else {
+                            let full = if arg.is_empty() {
+                                cmd
+                            } else {
+                                format!("{cmd} {arg}")
+                            };
+                            self.send_prompt_from_text(full, false, window, cx);
+                        }
                     }
                 },
             }
@@ -8248,6 +8928,7 @@ impl JinraiApp {
                 num_ctx: ctx_override,
                 temperature: Some(0.3),
                 repeat_penalty: Some(fam_rep),
+                ..Default::default()
             };
             stream_provider_chat(
                 &prov,
@@ -8381,6 +9062,7 @@ impl JinraiApp {
                 num_ctx: ctx_override,
                 temperature: Some(0.25),
                 repeat_penalty: Some(fam_rep),
+                ..Default::default()
             };
             stream_provider_chat(
                 &prov,
@@ -8492,6 +9174,7 @@ impl JinraiApp {
                 num_ctx: ctx_override,
                 temperature: Some(fam_temp),
                 repeat_penalty: Some(fam_rep),
+                ..Default::default()
             };
             stream_provider_chat(
                 &prov,
@@ -9682,7 +10365,7 @@ impl JinraiApp {
         let is_editorial_slash = parse_slash_command(&raw).is_some_and(|(cmd, _)| {
             matches!(
                 cmd.cmd,
-                "/proofread" | "/grammar" | "/preflight" | "/radar" | "/write"
+                "/proofread" | "/grammar" | "/preflight" | "/radar" | "/write-file" | "/write"
             )
         });
         let is_prompt_edit_sidechannel = is_editorial_slash
@@ -9803,6 +10486,27 @@ impl JinraiApp {
                         );
                         return;
                     };
+                    if arg.trim().eq_ignore_ascii_case("init") {
+                        let md = match scaffold_manuscript_workspace(&root) {
+                            Ok(created) => {
+                                self.refresh_workspace_files();
+                                self.open_workspace_doc("chapters/01-opening.md", Some(window), cx);
+                                if created.is_empty() {
+                                    "Manuscript structure already exists (`bible/`, `outline/`, `chapters/`).".to_string()
+                                } else {
+                                    let list = created
+                                        .iter()
+                                        .map(|p| format!("- `{p}`"))
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    format!("### Manuscript Workspace Initialized\n\nCreated:\n{list}")
+                                }
+                            }
+                            Err(err) => format!("Failed to scaffold manuscript: {err}"),
+                        };
+                        self.set_ai_drawer_reply(md, cx);
+                        return;
+                    }
                     let st = analyze_manuscript(&root);
                     let mut md = format!(
                         "### Manuscript Dashboard\n\n- **Total words:** {} across {} docs\n- **Chapters:** {} ({} words) • **Bible files:** {} • **Style Guide:** {} • **Summaries:** {}\n",
@@ -9855,8 +10559,37 @@ impl JinraiApp {
                     return;
                 }
                 "/format" => {
-                    self.format_active_structured_doc(cx);
-                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    let sub = arg.trim();
+                    if sub.eq_ignore_ascii_case("check") || sub.eq_ignore_ascii_case("validate") {
+                        let md = if let Some(doc) = self.doc.active_structured.as_ref().cloned() {
+                            match &doc.validation {
+                                StructuredValidation::Valid {
+                                    nodes,
+                                    max_depth,
+                                    lines,
+                                } => format!(
+                                    "### Valid {} ✓ (`{}`)\n\n- **Lines:** {lines}\n- **Nodes:** {nodes} • **Max depth:** {max_depth} • **{:.2} ms**",
+                                    doc.format.label(),
+                                    doc.rel_path,
+                                    doc.parse_ms
+                                ),
+                                StructuredValidation::Invalid { line, col, message } => {
+                                    self.jump_to_structured_line(*line, cx);
+                                    format!(
+                                        "### {} Syntax Error at L{line}:{col} (`{}`)\n\n> {message}",
+                                        doc.format.label(),
+                                        doc.rel_path
+                                    )
+                                }
+                            }
+                        } else {
+                            "*Open a `.json`, `.yaml`/`.yml`, `.toml`, or `.xml` file first (`Ctrl+P`).*".to_string()
+                        };
+                        self.set_ai_drawer_reply(md, cx);
+                    } else {
+                        self.format_active_structured_doc(cx);
+                        self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    }
                     return;
                 }
                 "/go" => {
@@ -9951,7 +10684,41 @@ impl JinraiApp {
                         GrammarCommand::AiProofread(focus) => {
                             proofread_focus = Some(focus);
                         }
-                        GrammarCommand::CheckDefault | GrammarCommand::CheckFile(_) => {
+                        GrammarCommand::CheckFile(file_opt) => {
+                            let target_rel = file_opt
+                                .or_else(|| self.workspace.active_doc.clone());
+                            let (Some(root), Some(file_rel)) = (self.workspace.dir.as_ref(), target_rel) else {
+                                self.set_ai_drawer_reply(
+                                    "*Attach a Workspace folder (`Alt+W`) and open or name a file to run `/grammar doc`.*".to_string(),
+                                    cx,
+                                );
+                                return;
+                            };
+                            match read_workspace_file(root, &file_rel) {
+                                Ok((rel, content)) => {
+                                    let issues = self.check_text_grammar_snapshot(&content);
+                                    let md = format_grammar_report_markdown(
+                                        &rel,
+                                        self.prompt.grammar_mode,
+                                        self.prompt.grammar_dialect,
+                                        &issues,
+                                        false,
+                                    );
+                                    self.set_ai_drawer_reply(md, cx);
+                                    self.status_text = SharedString::from(format!(
+                                        "Grammar ({rel}): {} note(s)",
+                                        issues.len()
+                                    ));
+                                }
+                                Err(err) => {
+                                    self.set_ai_drawer_reply(
+                                        format!("Could not read `{file_rel}`: {err}"),
+                                        cx,
+                                    );
+                                }
+                            }
+                        }
+                        GrammarCommand::CheckDefault => {
                             let issues = self.check_text_grammar_snapshot(&target_text);
                             let md = format_grammar_report_markdown(
                                 &target_label,
@@ -9980,7 +10747,11 @@ impl JinraiApp {
                     proofread_focus = Some(arg.clone());
                 }
                 "/history" => {
-                    self.open_doc_history(Some(window), cx);
+                    if arg.trim().eq_ignore_ascii_case("undo") {
+                        self.undo_last_doc_edit(Some(window), cx);
+                    } else {
+                        self.open_doc_history(Some(window), cx);
+                    }
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                     return;
                 }
@@ -10107,7 +10878,7 @@ impl JinraiApp {
             };
             (can_propose, instr)
         } else if let Some((cmd, arg)) = parse_slash_command(&raw)
-            && cmd.cmd == "/write"
+            && matches!(cmd.cmd, "/write-file" | "/write")
         {
             (true, arg)
         } else {
@@ -10294,6 +11065,7 @@ impl JinraiApp {
                     sys_parts.push(build_deck_context_for_llm(&deck, &raw_cmd, slide_idx));
                 } else {
                     let ws_sys = build_workspace_system_prompt(
+                        Some(root),
                         Some(rel.as_str()),
                         active_doc_text.as_deref(),
                         &files,
@@ -10766,6 +11538,1325 @@ impl JinraiApp {
         self.run_ai_drawer_command(raw, window, cx);
     }
 
+    // ── Phase 1.4B: Experimental Ctrl+K Command Palette & Unified Hairline Action Row ─────────
+
+    /// Snapshots a stable anchor just below the active cursor line (using live font `line_h`,
+    /// never hardcoded pixel assumptions) so the popover and its input never jump as results grow
+    /// or shrink. Flips cleanly above the active line with bottom-pinned input only when the cursor
+    /// is too close to the bottom edge of the viewport to fit below.
+    fn snapshot_command_palette_anchor(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> (Point<Pixels>, f32, bool) {
+        let vp_h: f32 = window.viewport_size().height.into();
+        let ed = self.prompt.input.read(cx);
+        let (cb, line_h_px) = if let Some((cb, lh)) = ed
+            .prepaint_caret_geometry()
+            .map(|g| (g.cursor_bounds(), g.line_height()))
+            .or_else(|| ed.cursor_layout())
+        {
+            let lh_f: f32 = lh.into();
+            (cb, lh_f.max(16.0))
+        } else {
+            let ib = ed.input_bounds();
+            let lh_f = (self.config.ui.prompt_font_size * 1.45).max(18.0);
+            (
+                Bounds::new(
+                    point(ib.origin.x + px(8.0), ib.origin.y + px(4.0)),
+                    size(px(2.0), px(lh_f)),
+                ),
+                lh_f,
+            )
+        };
+        let top_y: f32 = cb.origin.y.into();
+        let bottom_y = top_y + line_h_px + 2.0;
+        let margin = (line_h_px * 0.4).max(6.0);
+        let remaining_below = (vp_h - bottom_y - margin).max(0.0);
+        // Prefer opening just below the active cursor line whenever at least ~6 lines fit below.
+        if remaining_below >= line_h_px * 6.0 {
+            let max_body_h = (remaining_below - line_h_px * 3.0)
+                .clamp(line_h_px * 3.0, line_h_px * 14.0);
+            (point(cb.origin.x, px(bottom_y)), max_body_h, true)
+        } else {
+            let anchor_y = (top_y - 2.0).max(margin);
+            let max_body_h = (anchor_y - line_h_px * 3.5)
+                .clamp(line_h_px * 3.5, line_h_px * 14.0);
+            (point(cb.origin.x, px(anchor_y)), max_body_h, false)
+        }
+    }
+
+    pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_command_palette_with_slash(false, window, cx);
+    }
+
+    pub(crate) fn open_command_palette_with_slash(
+        &mut self,
+        opened_by_slash: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt.history_popup_open = false;
+        self.prompt.predictive_popup_open = false;
+        self.prompt.predictive_items.clear();
+        self.prompt.slash_matches.clear();
+        if let Some(ref mut act) = self.prompt.armed_action {
+            act.dropdown_open = false;
+            act.focused_slot = None;
+        }
+        if !self.prompt.command_palette_open || self.prompt.command_palette_anchor.is_none() {
+            self.prompt.command_palette_anchor =
+                Some(self.snapshot_command_palette_anchor(window, cx));
+        }
+        self.prompt.command_palette_open = true;
+        self.prompt.command_palette_browse_all = false;
+        self.prompt.command_palette_opened_by_slash = opened_by_slash;
+        self.prompt.command_palette_in_params = false;
+        self.prompt.command_palette_idx = 0;
+        self.prompt.command_palette_matches.clear();
+        self.prompt.command_palette_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        self.prompt.command_palette_scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    pub(crate) fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prompt.command_palette_open {
+            return;
+        }
+        let insert_literal_slash = self.prompt.command_palette_opened_by_slash
+            && self
+                .prompt
+                .command_palette_input
+                .read(cx)
+                .value()
+                .is_empty();
+        self.prompt.command_palette_open = false;
+        self.prompt.command_palette_browse_all = false;
+        self.prompt.command_palette_opened_by_slash = false;
+        self.prompt.command_palette_in_params = false;
+        self.prompt.command_palette_anchor = None;
+        self.prompt.command_palette_matches.clear();
+        self.prompt.command_palette_idx = 0;
+        if let Some(ref mut act) = self.prompt.armed_action {
+            act.dropdown_open = false;
+            act.focused_slot = None;
+        }
+        self.prompt.input.update(cx, |ed, cx| {
+            if insert_literal_slash {
+                let cur_val = ed.value().to_string();
+                let pos = clamp_char_boundary(&cur_val, ed.cursor());
+                let mut next = String::with_capacity(cur_val.len() + 1);
+                next.push_str(&cur_val[..pos]);
+                next.push('/');
+                next.push_str(&cur_val[pos..]);
+                let new_cur = pos + 1;
+                ed.set_value(next, window, cx);
+                ed.set_selections(vec![(new_cur..new_cur, false)], cx);
+            }
+            ed.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn is_workspace_only_command(cmd: &str) -> bool {
+        matches!(
+            cmd,
+            "/edit-file"
+                | "/edit"
+                | "/open-file"
+                | "/open"
+                | "/go"
+                | "/save-file"
+                | "/save"
+                | "/write-file"
+                | "/write"
+                | "/new-file"
+                | "/new"
+                | "/scaffold"
+                | "/yank"
+                | "/pin"
+                | "/unpin"
+                | "/format"
+                | "/table"
+                | "/chart"
+                | "/filter"
+                | "/history"
+                | "/export"
+                | "/undo-edit"
+                | "/validate"
+                | "/continuity"
+                | "/summarize"
+                | "/radar"
+                | "/read"
+        )
+    }
+
+    /// Handles typing in the unified `/ [search]` input:
+    /// - Strips redundant leading `/` (since `/` is already pinned to the left of the box).
+    /// - Auto-completes hyphens visibly when the user hits Space after a hyphenated command
+    ///   prefix (e.g. `create ` -> `create-`, `edit ` -> `edit-`, `pose ` -> `pose-`) without
+    ///   breaking multi-word description searches like `web search`.
+    pub(crate) fn on_command_palette_input_changed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.prompt.command_palette_input.read(cx).value().to_string();
+        if let Some(stripped) = raw.strip_prefix('/') {
+            let next = stripped.to_string();
+            let end = next.len();
+            self.prompt.command_palette_input.update(cx, |inp, cx| {
+                inp.set_value(next, window, cx);
+                inp.set_selections(vec![(end..end, false)], cx);
+            });
+            return;
+        }
+        if raw.ends_with(' ') && !raw.trim().is_empty() {
+            let stem = raw.trim_end_matches(' ').to_ascii_lowercase();
+            let hyphen_prefix = format!("/{stem}-");
+            if SLASH_COMMANDS
+                .iter()
+                .any(|s| s.cmd.starts_with(&hyphen_prefix))
+            {
+                let next = format!("{stem}-");
+                let end = next.len();
+                self.prompt.command_palette_input.update(cx, |inp, cx| {
+                    inp.set_value(next, window, cx);
+                    inp.set_selections(vec![(end..end, false)], cx);
+                });
+                return;
+            }
+        }
+        self.recompute_command_palette_matches(cx);
+    }
+
+    pub(crate) fn recompute_command_palette_matches(&mut self, cx: &mut Context<Self>) {
+        let q = self
+            .prompt
+            .command_palette_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches('/')
+            .to_ascii_lowercase();
+        if q.is_empty() && !self.prompt.command_palette_browse_all {
+            self.prompt.command_palette_matches.clear();
+            self.prompt.command_palette_idx = 0;
+            cx.notify();
+            return;
+        }
+        let q_hyphen = q.replace(' ', "-");
+        let q_flat = q_hyphen.replace('-', "");
+        // Pure deterministic sort: exact match (0) -> prefix (1) -> substring (2) -> category (3)
+        // -> description (4) -> fuzzy (5), strictly flat alphabetical A -> Z by `/cmd` within each tier.
+        let mut scored: Vec<(u8, &'static str, &'static SlashCommandSpec)> = SLASH_COMMANDS
+            .iter()
+            .filter_map(|spec| {
+                if q.is_empty() {
+                    return Some((0, spec.cmd, spec));
+                }
+                let bare = spec.cmd.trim_start_matches('/');
+                let bare_flat = bare.replace('-', "");
+                let bare_space = bare.replace('-', " ");
+                let cat = spec.category.to_ascii_lowercase();
+                let desc = spec.description.to_ascii_lowercase();
+                let rank = if bare == q_hyphen || bare == q || bare_flat == q_flat {
+                    0
+                } else if bare.starts_with(&q_hyphen)
+                    || bare.starts_with(&q)
+                    || bare_flat.starts_with(&q_flat)
+                    || bare_space.starts_with(&q)
+                {
+                    1
+                } else if bare.contains(&q_hyphen)
+                    || bare.contains(&q)
+                    || bare_flat.contains(&q_flat)
+                {
+                    2
+                } else if cat.contains(&q) {
+                    3
+                } else if desc.contains(&q) {
+                    4
+                } else if is_fuzzy_cmd_subseq(&q_flat, &bare_flat) {
+                    5
+                } else {
+                    return None;
+                };
+                Some((rank, spec.cmd, spec))
+            })
+            .collect();
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        self.prompt.command_palette_matches = scored.into_iter().map(|(_, _, s)| s).collect();
+        if self.prompt.command_palette_idx >= self.prompt.command_palette_matches.len() {
+            self.prompt.command_palette_idx = 0;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn accept_command_palette_item(
+        &mut self,
+        idx: usize,
+        focus_first_param: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = self.prompt.command_palette_matches.get(idx).copied() else {
+            return;
+        };
+        self.prompt.command_palette_matches.clear();
+        self.prompt.command_palette_idx = 0;
+        self.prompt.command_palette_browse_all = false;
+        self.arm_command_in_action_row(spec.cmd, focus_first_param, window, cx);
+    }
+
+    pub(crate) fn arm_command_in_action_row(
+        &mut self,
+        cmd: &'static str,
+        focus_first_param: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(schema) = find_command_schema(cmd) else {
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            return;
+        };
+        // Guard: never trap the user in an empty required `target:` / `file:` dropdown when no
+        // Workspace is attached — tell them clearly and return focus cleanly to Prompt!
+        if self.workspace.dir.is_none()
+            && Self::is_workspace_only_command(schema.cmd)
+            && schema.params.iter().any(|p| {
+                p.required
+                    && matches!(p.kind, ParamKind::WorkspaceFile | ParamKind::DataspaceAddress)
+            })
+        {
+            let lbl = schema.cmd;
+            self.prompt.command_palette_opened_by_slash = false;
+            self.close_command_palette(window, cx);
+            self.status_text = SharedString::from(format!(
+                "Attach a Workspace (Alt+W) to use {lbl}"
+            ));
+            cx.notify();
+            return;
+        }
+        let body_on_newline = schema.body_on_newline();
+        let last_is_prose_body = schema
+            .params
+            .last()
+            .is_some_and(|p| matches!(p.kind, ParamKind::FreeText))
+            && (body_on_newline
+                || matches!(
+                    schema.cmd,
+                    "/search-web"
+                        | "/search-picture"
+                        | "/write-file"
+                        | "/write"
+                        | "/new-file"
+                        | "/new"
+                        | "/describe"
+                        | "/critique"
+                        | "/reverse-prompt"
+                        | "/compare"
+                        | "/diverge"
+                        | "/storyboard"
+                        | "/continuity"
+                        | "/proofread"
+                        | "/guide"
+                ));
+
+        let param_slice = if last_is_prose_body {
+            &schema.params[..schema.params.len().saturating_sub(1)]
+        } else {
+            schema.params
+        };
+
+        // Zero-arg non-prose commands execute immediately on Enter!
+        if !last_is_prose_body && param_slice.is_empty() {
+            self.prompt.command_palette_open = false;
+            self.prompt.command_palette_in_params = false;
+            self.prompt.armed_action = None;
+            self.send_prompt_from_text(schema.cmd.to_string(), false, window, cx);
+            return;
+        }
+
+        let mut params: Vec<ArmedActionParam> = Vec::new();
+        // For Edit / Pose / Upscale, expose the target image as a REAL, readable first parameter
+        // slot (`image: henry-cavill-2`) pre-filled from Active Image and pickable from any session image!
+        if matches!(schema.cmd, "/edit-image" | "/pose-image" | "/upscale-image") {
+            let active_slug = self.resolve_target_active_image().map(|p| {
+                let p_str = p.to_string_lossy().to_string();
+                self.prompt
+                    .session_images
+                    .iter()
+                    .find(|d| d.path == p_str)
+                    .map(|d| d.slug.clone())
+                    .unwrap_or_else(|| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("active")
+                            .to_string()
+                    })
+            });
+            params.push(ArmedActionParam {
+                name: "image",
+                kind: ParamKind::ComfyImage,
+                required: true,
+                hint: "Target session image (pick from dropdown or use Active Image)",
+                value: active_slug,
+            });
+        }
+        for p in param_slice {
+            params.push(ArmedActionParam {
+                name: p.name,
+                kind: p.kind,
+                required: p.required,
+                hint: p.hint,
+                value: None,
+            });
+        }
+
+        let should_focus_slot =
+            !params.is_empty() && (focus_first_param || !last_is_prose_body);
+        // Canonical lowercase `/kebab-case` name in the docked command header (matches `/` list & history 1:1).
+        let label = schema.cmd.to_string();
+        let slot_bounds: Vec<Rc<Cell<Bounds<Pixels>>>> = (0..params.len())
+            .map(|_| Rc::new(Cell::new(Bounds::default())))
+            .collect();
+        let armed = ArmedActionState {
+            cmd: schema.cmd,
+            label: label.clone(),
+            takes_prompt_body: last_is_prose_body,
+            body_on_newline,
+            params,
+            focused_slot: should_focus_slot.then_some(0),
+            dropdown_open: false,
+            dropdown_items: Vec::new(),
+            dropdown_idx: 0,
+            dropdown_scroll: ScrollHandle::new(),
+            slot_bounds,
+        };
+        // Option A: Search popover closes immediately and hands off directly to the Horizontal
+        // Function Signature Bar docked inside the top of Prompt (never vanishes while armed!).
+        self.prompt.command_palette_open = false;
+        self.prompt.command_palette_in_params = false;
+        self.prompt.command_palette_browse_all = false;
+        self.prompt.command_palette_opened_by_slash = false;
+        self.prompt.command_palette_anchor = None;
+        self.prompt.armed_action = Some(armed);
+        if should_focus_slot {
+            self.status_text = SharedString::from(format!(
+                "{label} — Space/↓/type pick · ←/→/Tab move · Enter {} · Esc cancel",
+                if last_is_prose_body { "prompt" } else { "run" }
+            ));
+            window.focus(&self.prompt.armed_action_focus, cx);
+        } else {
+            self.status_text = SharedString::from(format!(
+                "Primed {label} — type plain text below · Ctrl+Enter runs · Esc cancels"
+            ));
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+        self.sync_prompt_placeholder(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_armed_action_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((label, takes_prompt_body)) = self
+            .prompt
+            .armed_action
+            .as_ref()
+            .map(|a| (a.label.clone(), a.takes_prompt_body))
+        else {
+            self.close_command_palette(window, cx);
+            return;
+        };
+        if takes_prompt_body {
+            if let Some(ref mut act) = self.prompt.armed_action {
+                act.dropdown_open = false;
+                act.focused_slot = None;
+            }
+            if self.prompt.vim_enabled {
+                self.prompt.vim.mode = VimMode::Insert;
+                self.sync_vim_cursor(cx);
+            }
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from(format!(
+                "Primed {label} — type your prompt below and press Ctrl+Enter (Shift+Tab edits params · Esc cancels)"
+            ));
+            cx.notify();
+        } else {
+            self.execute_armed_action(window, cx);
+        }
+    }
+
+    pub(crate) fn compute_prompt_placeholder(&self) -> String {
+        if let Some(ref act) = self.prompt.armed_action {
+            let body_hint = match act.cmd {
+                "/create-image" => {
+                    "Describe the image to render directly in ComfyUI… (Ctrl+Enter to run · Shift+Tab params · Esc cancels)"
+                        .to_string()
+                }
+                "/edit-image" => {
+                    "Describe the visual edit to apply… (Ctrl+Enter to run · Shift+Tab params · Esc cancels)"
+                        .to_string()
+                }
+                "/pose-image" => {
+                    "Describe the scene — write SUBJECT in ALL CAPS where the reference belongs… (Ctrl+Enter to run · Esc cancels)"
+                        .to_string()
+                }
+                "/draw-image" => {
+                    "Describe what you want crafted and rendered… (Ctrl+Enter to run · Shift+Tab params · Esc cancels)"
+                        .to_string()
+                }
+                "/draft-prompt" => {
+                    "Describe or refine an image prompt (drafts without rendering)… (Ctrl+Enter to run · Esc cancels)"
+                        .to_string()
+                }
+                "/search-web" => {
+                    "Enter a live web search query… (Ctrl+Enter to search · Esc cancels)".to_string()
+                }
+                "/search-picture" => {
+                    "Describe the reference photo to search on Wikimedia… (Ctrl+Enter to search · Esc cancels)"
+                        .to_string()
+                }
+                "/describe" | "/critique" | "/compare" | "/reverse-prompt" => {
+                    "Optional focus — or press Ctrl+Enter directly… (Esc cancels)".to_string()
+                }
+                _ if act.takes_prompt_body => {
+                    let schema_hint = find_command_schema(act.cmd)
+                        .and_then(|s| s.params.last())
+                        .map(|p| p.hint)
+                        .unwrap_or("Enter text");
+                    format!("{schema_hint}… (Ctrl+Enter to run · Esc cancels)")
+                }
+                _ => format!(
+                    "Configure {} above, then press Enter or Ctrl+Enter to run… (Esc cancels)",
+                    act.label
+                ),
+            };
+            sc_hint(&body_hint)
+        } else if !self.comfy.posing_source_images.is_empty() {
+            sc_hint(
+                "Describe the scene — write SUBJECT in ALL CAPS where the reference belongs… (Ctrl+Enter to run · Esc cancels)",
+            )
+        } else if self.comfy.editing_source_image.is_some() {
+            sc_hint("Describe the visual edit to apply… (Ctrl+Enter to run · Esc cancels)")
+        } else {
+            sc_hint("Type a prompt… (Ctrl+Enter to send · Ctrl+K commands · Tab accepts ghost predict)")
+        }
+    }
+
+    pub(crate) fn sync_prompt_placeholder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hint = self.compute_prompt_placeholder();
+        self.prompt.input.update(cx, |ed, cx| {
+            ed.set_placeholder(hint, window, cx);
+        });
+    }
+
+    pub(crate) fn disarm_action_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt.command_palette_open = false;
+        self.prompt.command_palette_in_params = false;
+        self.prompt.command_palette_browse_all = false;
+        self.prompt.command_palette_anchor = None;
+        let had_edit = self.prompt.editing_turn.is_some();
+        if let Some(act) = self.prompt.armed_action.take() {
+            if had_edit {
+                self.prompt.editing_turn = None;
+                let restored = std::mem::take(&mut self.prompt.edit_saved_draft);
+                self.set_prompt_text_at_end(restored, true, window, cx);
+                self.status_text = SharedString::from(format!("Cancelled {} edit", act.label));
+            } else {
+                self.status_text = SharedString::from(format!("Cancelled {}", act.label));
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+            self.sync_prompt_placeholder(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Resolves a human-readable session image slug (or filename fallback) for an image path.
+    pub(crate) fn image_slug_for_path(&self, path: &std::path::Path) -> String {
+        let p_str = path.to_string_lossy().to_string();
+        self.prompt
+            .session_images
+            .iter()
+            .find(|d| d.path == p_str)
+            .map(|d| d.slug.clone())
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("active")
+                    .to_string()
+            })
+    }
+
+    /// Enters command mode (docked `/cmd` header + typed parameter slots + clean plain-text body
+    /// in Prompt) for a known slash command. Used by Edit, Re-render, Timeline, History, Guide,
+    /// and Commands yanks so UI triggers NEVER dump raw inline `/cmd` syntax into Prompt.
+    pub(crate) fn prime_command_mode(
+        &mut self,
+        cmd: &'static str,
+        slot_values: &[(&str, String)],
+        body: String,
+        focus_body: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(schema) = find_command_schema(cmd) else {
+            return false;
+        };
+        let body_on_newline = schema.body_on_newline();
+        let last_is_prose_body = schema
+            .params
+            .last()
+            .is_some_and(|p| matches!(p.kind, ParamKind::FreeText))
+            && (body_on_newline
+                || matches!(
+                    schema.cmd,
+                    "/search-web"
+                        | "/search-picture"
+                        | "/write-file"
+                        | "/write"
+                        | "/new-file"
+                        | "/new"
+                        | "/describe"
+                        | "/critique"
+                        | "/reverse-prompt"
+                        | "/compare"
+                        | "/diverge"
+                        | "/storyboard"
+                        | "/continuity"
+                        | "/proofread"
+                        | "/guide"
+                ));
+        let param_slice = if last_is_prose_body {
+            &schema.params[..schema.params.len().saturating_sub(1)]
+        } else {
+            schema.params
+        };
+        // Zero-arg non-prose commands (e.g. `/workflows`, `/clear`): arm a 0-param command header
+        // instead of auto-executing immediately so Edit / History / Yank always lets the user
+        // review and press Ctrl+Enter (or Esc to cancel).
+        if !last_is_prose_body && param_slice.is_empty() {
+            self.prompt.command_palette_open = false;
+            self.prompt.command_palette_in_params = false;
+            self.prompt.command_palette_browse_all = false;
+            self.prompt.command_palette_opened_by_slash = false;
+            self.prompt.command_palette_anchor = None;
+            let label = schema.cmd.to_string();
+            self.prompt.armed_action = Some(ArmedActionState {
+                cmd: schema.cmd,
+                label: label.clone(),
+                takes_prompt_body: false,
+                body_on_newline: false,
+                params: Vec::new(),
+                focused_slot: None,
+                dropdown_open: false,
+                dropdown_items: Vec::new(),
+                dropdown_idx: 0,
+                dropdown_scroll: ScrollHandle::new(),
+                slot_bounds: Vec::new(),
+            });
+            self.set_prompt_text_at_end(String::new(), true, window, cx);
+            self.on_prompt_changed(cx);
+            self.sync_prompt_placeholder(window, cx);
+            self.status_text = SharedString::from(format!(
+                "Primed {label} — press Ctrl+Enter to run · Esc cancels"
+            ));
+            cx.notify();
+            return true;
+        }
+
+        // Standard parameterized/body commands go through `arm_command_in_action_row` so
+        // workspace guards, Active Image default slot, and slot_bounds stay single-sourced.
+        self.arm_command_in_action_row(schema.cmd, !focus_body, window, cx);
+        let Some(ref mut act) = self.prompt.armed_action else {
+            return false;
+        };
+        for (slot_name, val) in slot_values {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(slot) = act.params.iter_mut().find(|p| p.name == *slot_name) {
+                slot.value = Some(trimmed.to_string());
+            }
+        }
+        let takes_body = act.takes_prompt_body;
+        let label = act.label.clone();
+        let has_missing_required = act
+            .params
+            .iter()
+            .position(|p| p.required && p.value.as_deref().map(str::trim).unwrap_or("").is_empty());
+
+        if takes_body {
+            if focus_body && has_missing_required.is_none() {
+                act.focused_slot = None;
+                act.dropdown_open = false;
+            } else if let Some(req_idx) = has_missing_required {
+                act.focused_slot = Some(req_idx);
+                act.dropdown_open = false;
+            }
+        } else {
+            act.focused_slot = (!act.params.is_empty()).then_some(0);
+            act.dropdown_open = false;
+        }
+        let should_focus_bar = act.focused_slot.is_some();
+
+        if takes_body {
+            self.set_prompt_text_at_end(body, !should_focus_bar, window, cx);
+        } else {
+            self.set_prompt_text_at_end(String::new(), false, window, cx);
+        }
+        if should_focus_bar {
+            window.focus(&self.prompt.armed_action_focus, cx);
+        } else {
+            if self.prompt.vim_enabled {
+                self.prompt.vim.mode = VimMode::Insert;
+                self.sync_vim_cursor(cx);
+            }
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+        self.on_prompt_changed(cx);
+        self.sync_prompt_placeholder(window, cx);
+        self.status_text = SharedString::from(if takes_body {
+            format!(
+                "Primed {label} — Ctrl+Enter runs · Shift+Tab edits params · Esc cancels"
+            )
+        } else {
+            format!("Primed {label} — Enter or Ctrl+Enter runs · Esc cancels")
+        });
+        cx.notify();
+        true
+    }
+
+    /// Parses a raw slash-command string (from History, Edit Entry, F1 Commands, Guide yank, or
+    /// Timeline) into the docked `/cmd` header + typed parameter slots + clean plain-text Prompt
+    /// body. Returns `false` if `raw` does not start with a known slash command.
+    pub(crate) fn prime_prompt_from_slash_text(
+        &mut self,
+        raw: &str,
+        focus_body: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let trimmed = raw.trim_start();
+        let Some((spec, rest)) = parse_slash_command(trimmed) else {
+            return false;
+        };
+        let Some(schema) = find_command_schema(spec.cmd) else {
+            return false;
+        };
+        let mut slots: Vec<(&'static str, String)> = Vec::new();
+        let body: String;
+
+        if matches!(
+            schema.cmd,
+            "/create-image" | "/edit-image" | "/pose-image" | "/draw-image" | "/draft-prompt"
+        ) {
+            let normalized = trimmed
+                .replace("\r\n", "\n")
+                .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+            let (first_line, body_raw) = match normalized.split_once('\n') {
+                Some((l1, b)) => (l1, b),
+                None => (normalized.as_str(), ""),
+            };
+            match parse_comfy_multiline_command(&normalized, schema.cmd, &self.comfy.workflows) {
+                Ok(parsed) => {
+                    if let Some(img) = parsed.source_image_hint {
+                        slots.push(("image", img));
+                    }
+                    if let Some(wf) = parsed.overrides.workflow {
+                        slots.push(("workflow", wf));
+                    }
+                    if let Some(ar) = parsed.overrides.aspect_ratio {
+                        slots.push(("aspect", ar));
+                    }
+                    if let Some(mp) = parsed.overrides.megapixels {
+                        slots.push(("mp", format_mp_slot_value(mp)));
+                    }
+                    if let Some(px) = parsed.edit_resolution {
+                        slots.push(("mp", format_edit_res_slot_value(px)));
+                    }
+                    if let Some(n) = parsed.overrides.batch_count {
+                        slots.push(("batch", format!("x{n}")));
+                    }
+                    body = parsed.body;
+                }
+                Err(_) => {
+                    // Best-effort extraction when recalling an incomplete example (e.g. header-only
+                    // snippet from F1 Commands or legacy single-line history entry).
+                    let header_args_raw = first_line
+                        .split_once(char::is_whitespace)
+                        .map(|(_, r)| r.trim())
+                        .unwrap_or("");
+                    let (img_hint, header_args) =
+                        if matches!(schema.cmd, "/edit-image" | "/pose-image")
+                            && header_args_raw.starts_with('(')
+                            && let Some(close_idx) = header_args_raw.find(')')
+                        {
+                            let h = header_args_raw[1..close_idx].trim();
+                            let r = header_args_raw[close_idx + 1..].trim();
+                            ((!h.is_empty()).then(|| h.to_string()), r)
+                        } else {
+                            (None, header_args_raw)
+                        };
+                    if let Some(img) = img_hint {
+                        slots.push(("image", img));
+                    }
+                    let ov = parse_render_overrides(header_args, &self.comfy.workflows);
+                    if let Some(wf) = ov.workflow {
+                        slots.push(("workflow", wf));
+                    }
+                    if let Some(ar) = ov.aspect_ratio {
+                        slots.push(("aspect", ar));
+                    }
+                    if let Some(mp) = ov.megapixels {
+                        slots.push(("mp", format_mp_slot_value(mp)));
+                    }
+                    if let Some(n) = ov.batch_count {
+                        slots.push(("batch", format!("x{n}")));
+                    }
+                    body = if !body_raw.trim().is_empty() {
+                        body_raw.trim().to_string()
+                    } else {
+                        ov.leftover_text.trim().to_string()
+                    };
+                }
+            }
+        } else if schema.cmd == "/upscale-image" {
+            let mut rem = rest.trim();
+            if rem.starts_with('(')
+                && let Some(close_idx) = rem.find(')')
+            {
+                let h = rem[1..close_idx].trim();
+                if !h.is_empty() {
+                    slots.push(("image", h.to_string()));
+                }
+                rem = rem[close_idx + 1..].trim();
+            }
+            let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
+            for tok in rem.split_whitespace() {
+                let clean = tok.trim_matches(',');
+                if let Some(w) = up_wfs.iter().find(|w| w.stem.eq_ignore_ascii_case(clean)) {
+                    slots.push(("workflow", w.stem.clone()));
+                } else {
+                    let low = clean.to_ascii_lowercase();
+                    if let Some(num) = low.strip_suffix('x')
+                        && num.parse::<f64>().is_ok()
+                    {
+                        slots.push(("scale", low));
+                    }
+                }
+            }
+            body = String::new();
+        } else {
+            let body_on_newline = schema.body_on_newline();
+            let last_is_prose_body = schema
+                .params
+                .last()
+                .is_some_and(|p| matches!(p.kind, ParamKind::FreeText))
+                && (body_on_newline
+                    || matches!(
+                        schema.cmd,
+                        "/search-web"
+                            | "/search-picture"
+                            | "/write-file"
+                            | "/write"
+                            | "/new-file"
+                            | "/new"
+                            | "/describe"
+                            | "/critique"
+                            | "/reverse-prompt"
+                            | "/compare"
+                            | "/diverge"
+                            | "/storyboard"
+                            | "/continuity"
+                            | "/proofread"
+                            | "/guide"
+                    ));
+            let param_slice = if last_is_prose_body {
+                &schema.params[..schema.params.len().saturating_sub(1)]
+            } else {
+                schema.params
+            };
+            let mut rem = rest.trim_start();
+            for p in param_slice {
+                if rem.is_empty() {
+                    break;
+                }
+                let (tok, after) = match rem.find(char::is_whitespace) {
+                    Some(idx) => (&rem[..idx], rem[idx..].trim_start()),
+                    None => (rem, ""),
+                };
+                if !tok.is_empty() {
+                    slots.push((p.name, tok.to_string()));
+                }
+                rem = after;
+            }
+            body = if last_is_prose_body {
+                rem.trim().to_string()
+            } else {
+                String::new()
+            };
+        }
+
+        self.prime_command_mode(schema.cmd, &slots, body, focus_body, window, cx)
+    }
+
+    pub(crate) fn focus_armed_action_row(
+        &mut self,
+        slot_idx: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ref mut act) = self.prompt.armed_action else {
+            return false;
+        };
+        if act.params.is_empty() {
+            return false;
+        }
+        let target = slot_idx
+            .unwrap_or(0)
+            .min(act.params.len().saturating_sub(1));
+        act.focused_slot = Some(target);
+        act.dropdown_open = false;
+        self.prompt.command_palette_open = false;
+        self.prompt.command_palette_in_params = false;
+        window.focus(&self.prompt.armed_action_focus, cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn handle_armed_action_shift_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ref act) = self.prompt.armed_action else {
+            return false;
+        };
+        if act.params.is_empty() {
+            return false;
+        }
+        if self.prompt.armed_action_focus.is_focused(window) {
+            self.step_armed_action_slot(false, window, cx);
+            true
+        } else if self.prompt.input.read(cx).focus_handle(cx).is_focused(window) {
+            self.focus_armed_action_row(Some(0), window, cx)
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn handle_armed_action_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ref act) = self.prompt.armed_action else {
+            return false;
+        };
+        if act.dropdown_open || !self.prompt.armed_action_focus.is_focused(window) {
+            return false;
+        }
+        self.step_armed_action_slot(true, window, cx);
+        true
+    }
+
+    pub(crate) fn step_armed_action_slot(
+        &mut self,
+        forward: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut act) = self.prompt.armed_action {
+            // Slots are `0..params.len()` (parameters) plus `params.len()` (explicit `[Prompt ↵]` / `[Run ↵]` button).
+            let total = act.params.len() + 1;
+            let cur = act.focused_slot.unwrap_or(0).min(total - 1);
+            let next = if forward {
+                (cur + 1) % total
+            } else {
+                (cur + total - 1) % total
+            };
+            act.focused_slot = Some(next);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_armed_action_dropdown(
+        &mut self,
+        slot_idx: usize,
+        seed_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let valid = self
+            .prompt
+            .armed_action
+            .as_ref()
+            .is_some_and(|a| slot_idx < a.params.len());
+        if !valid {
+            return;
+        }
+        if let Some(ref mut act) = self.prompt.armed_action {
+            act.focused_slot = Some(slot_idx);
+            act.dropdown_open = true;
+            act.dropdown_idx = 0;
+        }
+        let seed = seed_text.to_string();
+        let end = seed.len();
+        self.prompt.armed_action_dropdown_input.update(cx, |inp, cx| {
+            inp.set_value(seed, window, cx);
+            inp.set_selections(vec![(end..end, false)], cx);
+            inp.focus(window, cx);
+        });
+        self.recompute_armed_action_dropdown(cx);
+        if let Some(ref act) = self.prompt.armed_action {
+            act.dropdown_scroll.scroll_to_item(0);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn recompute_armed_action_dropdown(&mut self, cx: &mut Context<Self>) {
+        let Some((cmd, slot_idx, kind, has_override, prior_values)) =
+            self.prompt.armed_action.as_ref().and_then(|act| {
+                let idx = act.focused_slot?;
+                let p = act.params.get(idx)?;
+                let priors: Vec<Option<String>> =
+                    act.params.iter().map(|pp| pp.value.clone()).collect();
+                Some((act.cmd, idx, p.kind, p.value.is_some(), priors))
+            })
+        else {
+            return;
+        };
+        let q = self
+            .prompt
+            .armed_action_dropdown_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let q_low = q.to_ascii_lowercase();
+        let mut items: Vec<String> = Vec::new();
+        if kind == ParamKind::ComfyImage {
+            // Live session image descriptors: Active Image first, then newest-first, matching slug/filename/prompt/time!
+            let mut ordered: Vec<&SessionImageDescriptor> =
+                self.prompt.session_images.iter().collect();
+            ordered.sort_by(|a, b| {
+                b.is_active
+                    .cmp(&a.is_active)
+                    .then_with(|| b.mtime_secs.cmp(&a.mtime_secs))
+            });
+            for img in ordered {
+                let matches = q_low.is_empty()
+                    || img.slug.to_ascii_lowercase().contains(&q_low)
+                    || img.filename.to_ascii_lowercase().contains(&q_low)
+                    || img.prompt_text.to_ascii_lowercase().contains(&q_low)
+                    || img.workflow.to_ascii_lowercase().contains(&q_low)
+                    || img
+                        .time_hhmm
+                        .as_deref()
+                        .is_some_and(|t| t.contains(&q_low));
+                if matches && !items.iter().any(|x| x.eq_ignore_ascii_case(&img.slug)) {
+                    items.push(img.slug.clone());
+                }
+            }
+        } else {
+            let base_cands = self.with_command_runtime_context(|rt| {
+                candidates_for_command_slot(cmd, slot_idx, kind, &prior_values, rt)
+            });
+            if has_override && q_low.is_empty() {
+                items.push("✦ Default".to_string());
+            }
+            for c in base_cands {
+                if q_low.is_empty() || c.to_ascii_lowercase().contains(&q_low) {
+                    items.push(c);
+                }
+            }
+            if !q_low.is_empty() {
+                items.sort_by_key(|it| {
+                    let l = it.to_ascii_lowercase();
+                    (u8::from(!l.starts_with(&q_low)), l.len())
+                });
+                if !items.iter().any(|it| it.eq_ignore_ascii_case(&q)) {
+                    items.push(q);
+                }
+            }
+        }
+        if let Some(ref mut act) = self.prompt.armed_action {
+            act.dropdown_items = items;
+            if act.dropdown_idx >= act.dropdown_items.len() {
+                act.dropdown_idx = 0;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn commit_armed_action_dropdown(
+        &mut self,
+        explicit_idx: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = self
+            .prompt
+            .armed_action_dropdown_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let mut should_refocus_row = false;
+        if let Some(ref mut act) = self.prompt.armed_action {
+            if let Some(slot_idx) = act.focused_slot {
+                let pick = explicit_idx
+                    .or(Some(act.dropdown_idx))
+                    .and_then(|i| act.dropdown_items.get(i).cloned())
+                    .or_else(|| (!typed.is_empty()).then_some(typed));
+                if let Some(val) = pick {
+                    if let Some(param) = act.params.get_mut(slot_idx) {
+                        if val == "✦ Default" {
+                            param.value = None;
+                        } else {
+                            param.value = Some(val);
+                        }
+                    }
+                    // If `/table` subcmd changed, clear dependent slot 1 value so stale values don't linger
+                    if act.cmd == "/table" && slot_idx == 0 {
+                        if let Some(p1) = act.params.get_mut(1) {
+                            p1.value = None;
+                        }
+                    }
+                }
+            }
+            act.dropdown_open = false;
+            act.dropdown_items.clear();
+            act.dropdown_idx = 0;
+            // Advance smoothly to the next horizontal slot (or `[Prompt ↵]`/`[Run ↵]` after the last param)
+            // so the user can move through the entire command with Enter + arrows alone!
+            if let Some(slot_idx) = act.focused_slot {
+                act.focused_slot = Some((slot_idx + 1).min(act.params.len()));
+            }
+            should_refocus_row = true;
+        }
+        if should_refocus_row {
+            window.focus(&self.prompt.armed_action_focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_armed_action_slot(&mut self, slot_idx: usize, cx: &mut Context<Self>) {
+        if let Some(ref mut act) = self.prompt.armed_action
+            && let Some(p) = act.params.get_mut(slot_idx)
+        {
+            p.value = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_armed_action_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &ev.keystroke;
+        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+            return;
+        }
+        if !self.prompt.armed_action_focus.is_focused(window) {
+            return;
+        }
+        let Some((slot_idx, param_len, dropdown_open)) = self
+            .prompt
+            .armed_action
+            .as_ref()
+            .map(|a| (a.focused_slot.unwrap_or(0), a.params.len(), a.dropdown_open))
+        else {
+            return;
+        };
+        if dropdown_open {
+            return;
+        }
+        let on_confirm_slot = slot_idx >= param_len;
+        match ks.key.as_str() {
+            "left" => {
+                self.step_armed_action_slot(false, window, cx);
+                cx.stop_propagation();
+            }
+            "right" => {
+                self.step_armed_action_slot(true, window, cx);
+                cx.stop_propagation();
+            }
+            "down" => {
+                if !on_confirm_slot {
+                    self.open_armed_action_dropdown(slot_idx, "", window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "up" => {
+                cx.stop_propagation();
+            }
+            "space" => {
+                if on_confirm_slot {
+                    self.confirm_armed_action_bar(window, cx);
+                } else {
+                    self.open_armed_action_dropdown(slot_idx, "", window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "enter" => {
+                // Enter on the horizontal function bar (when dropdown is closed) immediately moves
+                // down to Line 1 of Prompt (or runs for non-prose commands) — never traps you!
+                self.confirm_armed_action_bar(window, cx);
+                cx.stop_propagation();
+            }
+            "backspace" | "delete" => {
+                if !on_confirm_slot {
+                    self.clear_armed_action_slot(slot_idx, cx);
+                }
+                cx.stop_propagation();
+            }
+            _ => {
+                if !on_confirm_slot
+                    && let Some(ref key_char) = ks.key_char
+                    && !key_char.is_empty()
+                    && !key_char.chars().all(char::is_control)
+                {
+                    self.open_armed_action_dropdown(slot_idx, key_char, window, cx);
+                    cx.stop_propagation();
+                }
+            }
+        }
+    }
+
+    /// Synthesizes the canonical slash command invocation from the armed Hairline Action Row +
+    /// plain unquoted Prompt prose so 100% of existing execution, ComfyUI, and validation logic
+    /// runs through one unified pipeline.
+    pub(crate) fn synthesize_armed_action_command(
+        act: &ArmedActionState,
+        prompt_body: &str,
+    ) -> String {
+        let body = prompt_body.trim();
+        // Defensive guard: if the prompt body already starts with the exact same `/cmd` prefix
+        // (e.g. pasted verbatim), never double-prefix `/cmd\n/cmd\n...`.
+        if let Some(after) = body.strip_prefix(act.cmd)
+            && (after.is_empty() || after.starts_with(char::is_whitespace))
+            && act.params.iter().all(|p| p.value.as_deref().map(str::trim).unwrap_or("").is_empty())
+        {
+            return body.to_string();
+        }
+        let mut head = String::from(act.cmd);
+        for p in &act.params {
+            if let Some(ref v) = p.value {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    if p.kind == ParamKind::ComfyImage {
+                        if matches!(act.cmd, "/edit-image" | "/pose-image") {
+                            head.push_str(&format!(" ({trimmed})"));
+                        }
+                    } else {
+                        head.push(' ');
+                        head.push_str(trimmed);
+                    }
+                }
+            }
+        }
+        if act.takes_prompt_body && !body.is_empty() {
+            if act.body_on_newline {
+                format!("{head}\n{body}")
+            } else {
+                format!("{head} {body}")
+            }
+        } else {
+            head
+        }
+    }
+
+    pub(crate) fn execute_armed_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(act) = self.prompt.armed_action.clone() else {
+            return;
+        };
+        let prompt_body = self.prompt.input.read(cx).value().trim().to_string();
+        if act.takes_prompt_body && prompt_body.is_empty() {
+            let body_required = find_command_schema(act.cmd)
+                .and_then(|s| s.params.last())
+                .is_some_and(|p| p.required);
+            if body_required {
+                self.status_text = SharedString::from(format!(
+                    "{}: enter {} in Prompt before running",
+                    act.label,
+                    find_command_schema(act.cmd)
+                        .and_then(|s| s.params.last())
+                        .map(|p| p.name)
+                        .unwrap_or("text")
+                ));
+                self.close_command_palette(window, cx);
+                return;
+            }
+        }
+        for (i, p) in act.params.iter().enumerate() {
+            if p.required && p.value.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "{}: set required parameter `{}`",
+                    act.label, p.name
+                ));
+                self.open_armed_action_dropdown(i, "", window, cx);
+                return;
+            }
+        }
+        // If an explicit `image:` target was chosen (e.g. for `/upscale-image`, `/edit-image`, `/pose-image`),
+        // pin that resolved file cleanly so `/upscale-image` (and any fallback) targets the exact image!
+        if let Some(img_hint) = act
+            .params
+            .iter()
+            .find(|p| p.kind == ParamKind::ComfyImage)
+            .and_then(|p| p.value.as_deref())
+            && let Some(desc) = find_session_image_by_hint(img_hint, &self.prompt.session_images)
+        {
+            let p = PathBuf::from(&desc.path);
+            if p.is_file() {
+                self.set_active_comfy_image(Some(p), cx);
+            }
+        }
+        let cmd_text = Self::synthesize_armed_action_command(&act, &prompt_body);
+        self.prompt.command_palette_open = false;
+        self.prompt.command_palette_in_params = false;
+        self.prompt.command_palette_browse_all = false;
+        self.prompt.armed_action = None;
+        self.sync_prompt_placeholder(window, cx);
+        self.send_prompt_from_text(cmd_text, act.takes_prompt_body, window, cx);
+    }
+}
+
+fn is_fuzzy_cmd_subseq(needle: &str, haystack: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let mut n_chars = needle.chars();
+    let Some(mut cur) = n_chars.next() else {
+        return true;
+    };
+    for h in haystack.chars() {
+        if h == cur {
+            if let Some(next) = n_chars.next() {
+                cur = next;
+            } else {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn clamp_char_boundary(text: &str, mut byte_offset: usize) -> usize {
@@ -10816,4 +12907,25 @@ pub(crate) fn is_prompt_rewrite_intent(raw: &str, target: DrawerTarget) -> bool 
         "clarify this",
     ];
     PREFIXES.iter().any(|p| low == *p || low.starts_with(p))
+}
+
+pub(crate) fn format_mp_slot_value(mp: f64) -> String {
+    if (mp - mp.round()).abs() < 0.01 {
+        format!("{}mp", mp.round() as u32)
+    } else {
+        format!("{:.1}mp", mp)
+    }
+}
+
+pub(crate) fn format_edit_res_slot_value(px: u32) -> String {
+    match px {
+        0 => "native".to_string(),
+        704 => "0.5mp".to_string(),
+        1024 => "1mp".to_string(),
+        1216 => "1.5mp".to_string(),
+        1408 => "2mp".to_string(),
+        1728 => "3mp".to_string(),
+        2048 => "4mp".to_string(),
+        other => format!("{other}px"),
+    }
 }

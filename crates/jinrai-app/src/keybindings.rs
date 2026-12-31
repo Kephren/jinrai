@@ -70,7 +70,7 @@ pub(crate) struct CustomizableActionSpec {
 
 const CTX_GLOBAL: &[Option<&str>] = &[None];
 const CTX_INPUT: &[Option<&str>] = &[Some("Input")];
-const CTX_ALL_INPUTS: &[Option<&str>] = &[None, Some("Editor"), Some("Input")];
+const CTX_ALL_INPUTS: &[Option<&str>] = &[None, Some("Editor"), Some("Input"), Some("TextView")];
 
 macro_rules! action_spec {
     ($id:expr, $label:expr, $act:expr, $lw:expr, $mac:expr, $ctxs:expr) => {
@@ -109,8 +109,8 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("send_direct_search", "Direct web search", SendDirectSearch, &["ctrl-shift-enter"], &["cmd-shift-enter", "ctrl-shift-enter"], CTX_GLOBAL),
     action_spec!("send_direct_comfy", "Direct ComfyUI render / Lexicon Smart Lookup", SendDirectComfy, &["alt-enter"], &["alt-enter"], CTX_GLOBAL),
     action_spec!("render_latest_prompt", "Render latest snippet", RenderLatestPrompt, &["alt-shift-enter"], &["alt-shift-enter"], CTX_GLOBAL),
-    action_spec!("stop_generation", "Stop generation", StopGeneration, &["ctrl-."], &["cmd-.", "ctrl-."], CTX_GLOBAL),
-    action_spec!("close_overlay_alt", "Close overlay / Vim Normal (alias)", CloseOverlay, &["ctrl-["], &["ctrl-["], CTX_GLOBAL),
+    action_spec!("stop_generation", "Stop generation", StopGeneration, &["ctrl-."], &["cmd-.", "ctrl-."], CTX_ALL_INPUTS),
+    action_spec!("close_overlay_alt", "Close overlay / Vim Normal (alias)", CloseOverlay, &["ctrl-["], &["ctrl-["], CTX_ALL_INPUTS),
     action_spec!("clear_prompt", "Clear prompt", ClearPrompt, &["ctrl-l"], &["cmd-l", "ctrl-l"], CTX_GLOBAL),
     action_spec!("delete_word_backward", "Delete previous word", DeleteWordBackward, &["ctrl-w"], &["ctrl-w"], CTX_GLOBAL),
     action_spec!("delete_line_start", "Delete to start of line", DeleteLineStart, &["ctrl-u"], &["ctrl-u"], CTX_GLOBAL),
@@ -120,8 +120,8 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("open_predictive", "Autocomplete & Quick-Fix", OpenPredictive, &["ctrl-space"], &["cmd-shift-space", "ctrl-space", "alt-escape"], CTX_ALL_INPUTS),
     action_spec!("next_writing_issue", "Next spelling/grammar note (Triage)", NextWritingIssue, &["f8"], &["f8"], CTX_GLOBAL),
     action_spec!("prev_writing_issue", "Previous spelling/grammar note", PrevWritingIssue, &["shift-f8"], &["shift-f8"], CTX_GLOBAL),
-    action_spec!("popup_nav_down", "Next item in popup / search", PopupNavDown, &["ctrl-j"], &["ctrl-j"], CTX_GLOBAL),
-    action_spec!("popup_nav_up", "Previous item in popup / search", PopupNavUp, &["ctrl-k"], &["ctrl-k"], CTX_GLOBAL),
+    action_spec!("popup_nav_down", "Next item in popup / search", PopupNavDown, &["ctrl-j"], &["ctrl-j"], CTX_ALL_INPUTS),
+    action_spec!("popup_nav_up", "Command Palette (idle) / Prev item in popup", PopupNavUp, &["ctrl-k"], &["cmd-k", "ctrl-k"], CTX_ALL_INPUTS),
     action_spec!("paste_input", "Paste into Prompt / input", InputPaste, &["ctrl-shift-v"], &["cmd-v", "cmd-shift-v"], CTX_INPUT),
     action_spec!("undo_input", "Undo in Prompt / input", InputUndo, &["ctrl-z"], &["cmd-z"], CTX_INPUT),
     action_spec!("redo_input", "Redo in Prompt / input", InputRedo, &["ctrl-shift-z", "ctrl-y"], &["cmd-shift-z"], CTX_INPUT),
@@ -137,9 +137,9 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("focus_prev_region", "Cycle UI regions backward", FocusPrevRegion, &["ctrl-shift-tab", "shift-f6"], &["ctrl-shift-tab", "shift-f6"], CTX_ALL_INPUTS),
     action_spec!("quit", "Quit Jinr.ai", Quit, &["ctrl-q"], &["cmd-q", "ctrl-q"], CTX_GLOBAL),
     // Search, Sessions & Toggles
-    action_spec!("open_find_bar", "Find in current session", OpenFindBar, &["ctrl-f"], &["cmd-f", "ctrl-f"], CTX_GLOBAL),
-    action_spec!("open_global_search", "Global Search", OpenGlobalSearch, &["ctrl-shift-f"], &["cmd-shift-f", "ctrl-shift-f"], CTX_GLOBAL),
-    action_spec!("toggle_sidebar", "Toggle Sessions sidebar", ToggleSidebar, &["ctrl-b"], &["cmd-b", "ctrl-b"], CTX_GLOBAL),
+    action_spec!("open_find_bar", "Find in current session", OpenFindBar, &["ctrl-f"], &["cmd-f", "ctrl-f"], CTX_ALL_INPUTS),
+    action_spec!("open_global_search", "Global Search", OpenGlobalSearch, &["ctrl-shift-f"], &["cmd-shift-f", "ctrl-shift-f"], CTX_ALL_INPUTS),
+    action_spec!("toggle_sidebar", "Toggle Sessions sidebar", ToggleSidebar, &["ctrl-b"], &["cmd-b", "ctrl-b"], CTX_ALL_INPUTS),
     action_spec!("toggle_timeline", "Toggle Timeline strip", ToggleTimeline, &["ctrl-shift-b"], &["cmd-shift-b", "ctrl-shift-b"], CTX_GLOBAL),
     action_spec!("new_session", "New session", NewSession, &["ctrl-shift-n"], &["cmd-shift-n"], CTX_GLOBAL),
     action_spec!("duplicate_session", "Duplicate session", DuplicateSession, &["ctrl-shift-d"], &["cmd-shift-d"], CTX_GLOBAL),
@@ -147,15 +147,15 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("rename_session", "Rename session", RenameSession, &["f2"], &["f2"], CTX_GLOBAL),
     action_spec!("prev_session", "Previous session", PrevSession, &["ctrl-shift-[", "ctrl-shift-{", "ctrl-{", "ctrl-pageup"], &["cmd-shift-[", "cmd-shift-{", "cmd-{", "ctrl-pageup"], CTX_GLOBAL),
     action_spec!("next_session", "Next session", NextSession, &["ctrl-shift-]", "ctrl-shift-}", "ctrl-}", "ctrl-pagedown"], &["cmd-shift-]", "cmd-shift-}", "cmd-}", "ctrl-pagedown"], CTX_GLOBAL),
-    action_spec!("move_session_up", "Move session up", MoveSessionUp, &["alt-shift-up"], &["cmd-alt-shift-up"], CTX_GLOBAL),
-    action_spec!("move_session_down", "Move session down", MoveSessionDown, &["alt-shift-down"], &["cmd-alt-shift-down"], CTX_GLOBAL),
+    action_spec!("move_session_up", "Move session up", MoveSessionUp, &["alt-shift-up"], &["cmd-alt-shift-up"], CTX_ALL_INPUTS),
+    action_spec!("move_session_down", "Move session down", MoveSessionDown, &["alt-shift-down"], &["cmd-alt-shift-down"], CTX_ALL_INPUTS),
     action_spec!("toggle_theme_mode", "Toggle Dark / Light theme", ToggleThemeMode, &["ctrl-shift-l"], &["ctrl-shift-l"], CTX_GLOBAL),
     action_spec!("toggle_markdown_mode", "Toggle Formatted / Raw Markdown", ToggleMarkdownMode, &["ctrl-shift-r"], &["cmd-shift-r", "ctrl-shift-r"], CTX_GLOBAL),
     action_spec!("toggle_brief_mode", "Toggle Brief Mode", ToggleBriefMode, &["ctrl-shift-h"], &["cmd-shift-h", "ctrl-shift-h"], CTX_GLOBAL),
     action_spec!("toggle_images_mode", "Toggle Inline Images", ToggleImagesMode, &["ctrl-shift-i"], &["cmd-shift-i", "ctrl-shift-i"], CTX_GLOBAL),
     action_spec!("toggle_thinking", "Toggle Thinking", ToggleThinking, &["ctrl-shift-t"], &["cmd-shift-t", "ctrl-shift-t"], CTX_GLOBAL),
     action_spec!("toggle_diffusion", "Toggle Diffusion", ToggleDiffusion, &["ctrl-shift-g"], &["cmd-shift-g", "ctrl-shift-g"], CTX_GLOBAL),
-    action_spec!("toggle_online", "Toggle Search (/web)", ToggleOnline, &["ctrl-shift-w"], &["cmd-shift-w", "ctrl-shift-w"], CTX_GLOBAL),
+    action_spec!("toggle_online", "Toggle Search (/search-web)", ToggleOnline, &["ctrl-shift-w"], &["cmd-shift-w", "ctrl-shift-w"], CTX_GLOBAL),
     // Results & Context
     action_spec!("edit_last_entry", "Edit last prompt", EditLastEntry, &["ctrl-shift-e"], &["cmd-shift-e", "ctrl-shift-e"], CTX_GLOBAL),
     action_spec!("copy_last_reply", "Copy last reply", CopyLastReply, &["ctrl-shift-c"], &["cmd-shift-c", "ctrl-shift-c"], CTX_GLOBAL),
@@ -163,11 +163,11 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("pull_last_result", "Pull last result into prompt", PullLastResult, &["ctrl-shift-up"], &["ctrl-shift-up"], CTX_GLOBAL),
     action_spec!("jump_results_bottom", "Jump to bottom of results", JumpResultsBottom, &["ctrl-shift-down"], &["ctrl-shift-down"], CTX_GLOBAL),
     action_spec!("compact_session", "Compact conversation", CompactSession, &["ctrl-shift-k"], &["cmd-shift-k", "ctrl-shift-k"], CTX_GLOBAL),
-    // Model Bar, ComfyUI & Modals
-    action_spec!("toggle_config_bar_mode", "Swap LLM / ComfyUI bar", ToggleConfigBarMode, &["alt-x"], &["cmd-alt-x"], CTX_ALL_INPUTS),
+    // Model Bar, Studio & Modals
+    action_spec!("toggle_config_bar_mode", "Swap Chat / Studio bar", ToggleConfigBarMode, &["alt-x"], &["cmd-alt-x"], CTX_ALL_INPUTS),
     action_spec!("toggle_negative_prompt", "Negative Prompt popover", ToggleNegativePromptPopover, &["alt-shift-n"], &["cmd-alt-shift-n"], CTX_ALL_INPUTS),
-    action_spec!("focus_api_input", "Providers modal (LLM)", FocusApiInput, &["alt-a"], &["cmd-alt-a"], CTX_GLOBAL),
-    action_spec!("toggle_comfy_modal", "Providers modal (ComfyUI)", ToggleComfyModal, &["alt-g"], &["cmd-alt-g"], CTX_GLOBAL),
+    action_spec!("focus_api_input", "Providers modal (Chat)", FocusApiInput, &["alt-a"], &["cmd-alt-a"], CTX_GLOBAL),
+    action_spec!("toggle_comfy_modal", "Providers modal (Studio / ComfyUI)", ToggleComfyModal, &["alt-g"], &["cmd-alt-g"], CTX_GLOBAL),
     action_spec!("focus_model_select", "Model dropdown", FocusModelSelect, &["alt-m"], &["cmd-alt-m"], CTX_GLOBAL),
     action_spec!("preload_model", "Preload model into VRAM", PreloadModel, &["alt-p"], &["cmd-alt-p"], CTX_GLOBAL),
     action_spec!("refresh_models", "Refresh models & VRAM", RefreshModels, &["f5"], &["f5"], CTX_GLOBAL),
@@ -1074,10 +1074,10 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Ctrl + U", "Delete to start of line (Insert mode)"),
                 ("Ctrl + R", "History search (Insert • macOS: ⌘R) / Redo (Vim Normal)"),
                 ("Ctrl + ↑ / ↓", "Recall previous / next prompt in history (macOS: ⌃⇧P/N)"),
-                ("Ctrl + Space", "Typed command/Dataspace autocomplete & Quick-Fix in Prompt & Alt+I (macOS: ⌘⇧Space)"),
+                ("Ctrl + Space", "Text, spelling, grammar, doc & image autocomplete (never opens commands; macOS: ⌘⇧Space)"),
                 ("F8 / Shift + F8", "Open Triage Walk Bar & step next / previous Spelling or Grammar note"),
-                ("Ctrl + J / K", "Next / prev item in active popup or search"),
-                ("Tab / →", "Accept ghost, slash, or completion (Tab/Shift+Tab cycles Global Search scope tabs)"),
+                ("Ctrl + J / K", "Step popup items (Ctrl+K idle or / opens Command Popover)"),
+                ("Tab / →", "Accept ghost, completion, or Vim : Ex-command completion"),
                 ("Ctrl + Z", "Undo in Prompt / input"),
                 ("Ctrl + Shift + Z / Ctrl + Y", "Redo in Prompt / input"),
                 ("Ctrl + Shift + V", "Paste into Prompt or input"),
@@ -1117,7 +1117,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Ctrl + Shift + I", "Toggle Inline Images"),
                 ("Ctrl + Shift + T", "Toggle Thinking"),
                 ("Ctrl + Shift + G", "Toggle Diffusion"),
-                ("Ctrl + Shift + W", "Toggle Search (/web)"),
+                ("Ctrl + Shift + W", "Toggle Search (/search-web)"),
                 ("Alt + S", "Open Session dropdown"),
             ],
         ),
@@ -1135,12 +1135,12 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
     ],
     &[
         (
-            "Model Bar, ComfyUI & Modals",
+            "Model Bar, Studio & Modals",
             &[
-                ("Alt + X", "Swap top bar: LLM Model ⇄ ComfyUI controls"),
+                ("Alt + X", "Cycle top bar: Chat → Create → Edit → Pose → Upscale"),
                 ("Alt + Shift + N", "Open Negative Prompt popover (Workflow / Session)"),
-                ("Alt + A", "Open Providers modal (LLM / Semantic Search)"),
-                ("Alt + G", "Open Providers modal (ComfyUI / Diffusion tab)"),
+                ("Alt + A", "Open Providers modal (Chat / Semantic)"),
+                ("Alt + G", "Open Providers modal (Studio / ComfyUI)"),
                 ("Alt + M", "Open Model dropdown"),
                 ("Alt + P", "Preload selected model into VRAM"),
                 ("F5", "Refresh models & live VRAM"),
@@ -1176,7 +1176,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Alt + . / Alt + Shift + .", "Insert focused node / full file::node address"),
                 ("Alt + Y / Alt + Shift + Y", "Approve inline Workspace diff / Approve all"),
                 ("Alt + N", "Reject inline Workspace diff"),
-                ("/", "Open categorized slash-command menu (/go, /yank, /edit, /export…)"),
+                ("/", "Open cursor Command Popover (/create, /edit-file, /edit-image, /search-web…)"),
             ],
         ),
     ],
@@ -1299,7 +1299,7 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
             ("Alt + F", "Expand / Restore active pane to full workspace"),
             ("Deck: ← / →", "Step previous / next render in Gallery, Inspect & Lightbox"),
             ("Deck: Enter / i / f", "Open Lightbox • Toggle Inspect • Toggle Favorite"),
-            ("Deck: y / p / c / r", "Yank Prompt • Set Active Prompt • Copy Image • Re-render"),
+            ("Deck: y / p / c / r", "Yank Prompt • Set Active Directive • Copy Image • Re-render"),
             ("Deck: a / b / x / Del", "Assign Compare A / B • Swap Compare A ↔ B • Trash / Restore"),
             ("Deck: + / - / 0", "Zoom in / out / Fit to frame (Inspect & Lightbox)"),
             ("Spark: r / y", "Reroll unpinned Spark cards • Yank Spark selection"),
@@ -1358,8 +1358,10 @@ pub(crate) fn bind_keys_with_overrides(overrides: &BTreeMap<String, String>, cx:
     let mut bindings: Vec<KeyBinding> = vec![
         KeyBinding::new("tab", AcceptSuggestion, None),
         KeyBinding::new("tab", AcceptSuggestion, Some("HelpModal")),
+        KeyBinding::new("tab", AcceptSuggestion, Some("Input")),
         KeyBinding::new("shift-tab", HelpPrevTab, None),
         KeyBinding::new("shift-tab", HelpPrevTab, Some("HelpModal")),
+        KeyBinding::new("shift-tab", HelpPrevTab, Some("Input")),
         KeyBinding::new("escape", CloseOverlay, None),
     ];
 

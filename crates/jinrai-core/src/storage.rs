@@ -730,6 +730,61 @@ impl JinraiStore {
              WHERE last_accessed_at = 0 AND updated_at IS NOT NULL AND length(updated_at) >= 19",
             [],
         );
+        // Idempotently rewrite renamed legacy slash commands in `prompt_history`, `turns`, and
+        // `turns_fts` (e.g. `/web` -> `/search-web`, `/find-picture` -> `/search-picture`,
+        // `/edit` -> `/edit-file`, etc.) so `Ctrl+R` history and editable turns stay current.
+        let _ = self.migrate_legacy_slash_command_history();
+        Ok(())
+    }
+
+    fn migrate_legacy_slash_command_history(&self) -> Result<()> {
+        let mut hist_updates: Vec<(i64, String)> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, prompt FROM prompt_history WHERE prompt LIKE '/%'")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows.flatten() {
+                if let Some(updated) = rewrite_legacy_slash_command_prefix(&row.1) {
+                    hist_updates.push((row.0, updated));
+                }
+            }
+        }
+        for (id, new_prompt) in hist_updates {
+            let _ = self.conn.execute(
+                "UPDATE prompt_history SET prompt = ?1 WHERE id = ?2",
+                params![new_prompt, id],
+            );
+        }
+
+        let mut turn_updates: Vec<(String, String, String)> = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, content, thinking FROM turns WHERE role = 'user' AND content LIKE '/%'",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for (id, content, thinking) in rows.flatten() {
+                if let Some(updated) = rewrite_legacy_slash_command_prefix(&content) {
+                    turn_updates.push((id, updated, thinking));
+                }
+            }
+        }
+        for (turn_id, new_content, thinking) in turn_updates {
+            let _ = self.conn.execute(
+                "UPDATE turns SET content = ?1 WHERE id = ?2",
+                params![new_content, turn_id],
+            );
+            let _ = self.conn.execute(
+                "UPDATE turns_fts SET content = ?1, thinking = ?2 WHERE turn_id = ?3",
+                params![new_content, thinking, turn_id],
+            );
+        }
         Ok(())
     }
 
@@ -2422,13 +2477,22 @@ impl JinraiStore {
              )",
             params![workspace_root, rel_path],
         )?;
-        self.conn.execute(
+        let deleted_fts = self.conn.execute(
             "DELETE FROM workspace_chunks_fts
-             WHERE workspace_root = ?1 AND chunk_id IN (
+             WHERE rowid IN (
                  SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
              )",
             params![workspace_root, rel_path],
         )?;
+        if deleted_fts == 0 {
+            self.conn.execute(
+                "DELETE FROM workspace_chunks_fts
+                 WHERE workspace_root = ?1 AND chunk_id IN (
+                     SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
+                 )",
+                params![workspace_root, rel_path],
+            )?;
+        }
         self.conn.execute(
             "DELETE FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2",
             params![workspace_root, rel_path],
@@ -2457,13 +2521,22 @@ impl JinraiStore {
                  )",
                 params![workspace_root, rel_path],
             )?;
-            self.conn.execute(
+            let deleted_fts = self.conn.execute(
                 "DELETE FROM workspace_chunks_fts
-                 WHERE workspace_root = ?1 AND chunk_id IN (
+                 WHERE rowid IN (
                      SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
                  )",
                 params![workspace_root, rel_path],
             )?;
+            if deleted_fts == 0 {
+                self.conn.execute(
+                    "DELETE FROM workspace_chunks_fts
+                     WHERE workspace_root = ?1 AND chunk_id IN (
+                         SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
+                     )",
+                    params![workspace_root, rel_path],
+                )?;
+            }
             self.conn.execute(
                 "DELETE FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2",
                 params![workspace_root, rel_path],
@@ -2484,8 +2557,8 @@ impl JinraiStore {
                 )?;
                 let chunk_id = self.conn.last_insert_rowid();
                 self.conn.execute(
-                    "INSERT INTO workspace_chunks_fts (chunk_id, workspace_root, rel_path, node_addr, title, body)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO workspace_chunks_fts (rowid, chunk_id, workspace_root, rel_path, node_addr, title, body)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)",
                     params![
                         chunk_id,
                         workspace_root,
@@ -4393,4 +4466,106 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn migrates_legacy_slash_commands_in_prompt_history_and_turns_idempotently() {
+        let tmp = std::env::temp_dir().join(format!(
+            "jinrai_legacy_cmd_mig_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("jinrai.db");
+
+        {
+            let store = JinraiStore::open(&db_path).unwrap();
+            let sess = store
+                .create_session("Migration", "http://localhost:11434", "gemma4:latest")
+                .unwrap();
+            store
+                .push_prompt_history(&sess.id, "/web rust gpui")
+                .unwrap();
+            store
+                .push_prompt_history(&sess.id, "/find-picture snow leopard")
+                .unwrap();
+            store
+                .push_prompt_history(&sess.id, "/edit notes.md")
+                .unwrap();
+            store
+                .push_prompt_history(&sess.id, "/edit-image\nMake it brighter")
+                .unwrap();
+            store
+                .append_turn(&sess.id, "user", "/web latest news", "", "")
+                .unwrap();
+            store
+                .append_turn(&sess.id, "user", "/find-picture red panda", "", "")
+                .unwrap();
+            store
+                .append_turn(&sess.id, "assistant", "/web should not be rewritten in assistant replies", "", "gemma4:latest")
+                .unwrap();
+        }
+
+        // Re-opening runs `init_schema()` -> `migrate_legacy_slash_command_history()` automatically!
+        let reopened = JinraiStore::open(&db_path).unwrap();
+        let sess = reopened.list_sessions().unwrap().into_iter().next().unwrap();
+        let hist = reopened.list_prompt_history(&sess.id, 20).unwrap();
+        assert!(hist.contains(&"/search-web rust gpui".to_string()));
+        assert!(hist.contains(&"/search-picture snow leopard".to_string()));
+        assert!(hist.contains(&"/edit-file notes.md".to_string()));
+        assert!(hist.contains(&"/edit-image\nMake it brighter".to_string()));
+        assert!(!hist.iter().any(|h| h.starts_with("/web ")));
+        assert!(!hist.iter().any(|h| h.starts_with("/find-picture ")));
+
+        let turns = reopened.list_turns(&sess.id).unwrap();
+        assert_eq!(turns[0].content, "/search-web latest news");
+        assert_eq!(turns[1].content, "/search-picture red panda");
+        assert_eq!(
+            turns[2].content,
+            "/web should not be rewritten in assistant replies"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Rewrites a leading legacy/renamed slash command to its canonical Phase 1.4 name when followed
+/// by end-of-string or whitespace (never colliding with longer commands like `/edit-image`).
+fn rewrite_legacy_slash_command_prefix(raw: &str) -> Option<String> {
+    const LEGACY_RENAMES: &[(&str, &str)] = &[
+        ("/web", "/search-web"),
+        ("/find-picture", "/search-picture"),
+        ("/pic", "/search-picture"),
+        ("/edit", "/edit-file"),
+        ("/new", "/new-file"),
+        ("/open", "/open-file"),
+        ("/save", "/save-file"),
+        ("/write", "/write-file"),
+        ("/comfy", "/create-image"),
+        ("/draw", "/draw-image"),
+        ("/draft", "/draft-prompt"),
+        ("/pose", "/pose-image"),
+        ("/upscale", "/upscale-image"),
+        ("/mood", "/storyboard"),
+        ("/board", "/moodboard"),
+    ];
+    let trimmed = raw.trim_start();
+    let lead_len = raw.len() - trimmed.len();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let tok_end = trimmed
+        .find(char::is_whitespace)
+        .unwrap_or(trimmed.len());
+    let head = &trimmed[..tok_end];
+    let head_low = head.to_ascii_lowercase();
+    for &(old_cmd, new_cmd) in LEGACY_RENAMES {
+        if head_low == old_cmd {
+            let mut out = String::with_capacity(raw.len() + new_cmd.len());
+            out.push_str(&raw[..lead_len]);
+            out.push_str(new_cmd);
+            out.push_str(&trimmed[tok_end..]);
+            return Some(out);
+        }
+    }
+    None
 }

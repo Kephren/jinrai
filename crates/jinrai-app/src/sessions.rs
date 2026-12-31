@@ -4,13 +4,31 @@ impl JinraiApp {
     /// Rebuilds the cached transcript text and updates ONLY the currently visible view.
     /// Alternate views (Raw, Images OFF) stay dirty and sync lazily on first toggle (0 ms idle cost!).
     pub(crate) fn sync_results_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let raw_md = self.build_transcript_markdown();
+        self.sync_results_views_inner(window, false, cx);
+    }
+
+    /// Streaming fast path: reuses cached static turn prefix `0..N-1`, skips per-token thumbnail
+    /// `stat()` storms, and only parses diagrams if a diagram fence is actually present.
+    pub(crate) fn sync_results_views_streaming(&mut self, cx: &mut Context<Self>) {
+        self.sync_results_views_inner(None, true, cx);
+    }
+
+    fn sync_results_views_inner(
+        &mut self,
+        window: Option<&mut Window>,
+        is_streaming_chunk: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let raw_md = self.build_transcript_markdown_cached();
         self.results.cached_transcript_raw = raw_md;
         self.results.images_dirty = true;
         self.results.links_dirty = true;
         self.results.raw_dirty = true;
         self.ensure_active_results_view_synced(window, cx);
-        if self.results.markdown_formatted && self.results.images_enabled {
+        if !is_streaming_chunk
+            && self.results.markdown_formatted
+            && self.results.images_enabled
+        {
             let md_snapshot = self.results.cached_transcript_raw.clone();
             self.prewarm_session_thumbnails(&md_snapshot, cx);
         }
@@ -36,14 +54,24 @@ impl JinraiApp {
         }
         if self.results.images_enabled {
             if self.results.images_dirty {
-                let raw = self.results.cached_transcript_raw.clone();
-                let rendered = materialize_markdown_diagrams(
-                    &raw,
-                    &default_diagrams_cache_dir(),
-                    &diagram_palette_from_theme(cx.theme()),
-                );
+                let raw = &self.results.cached_transcript_raw;
+                let has_diagrams = raw.contains("```mermaid")
+                    || raw.contains("```chart")
+                    || raw.contains("~~~mermaid")
+                    || raw.contains("~~~chart");
+                let rendered_owned;
+                let text_to_render: &str = if has_diagrams {
+                    rendered_owned = materialize_markdown_diagrams(
+                        raw,
+                        &default_diagrams_cache_dir(),
+                        &diagram_palette_from_theme(cx.theme()),
+                    );
+                    &rendered_owned
+                } else {
+                    raw
+                };
                 self.results.md_images.update(cx, |st, cx| {
-                    st.set_text(&rendered, cx);
+                    st.set_text(text_to_render, cx);
                 });
                 self.results.images_dirty = false;
             }
@@ -331,13 +359,24 @@ impl JinraiApp {
             self.prompt.edit_saved_draft = self.prompt.input.read(cx).value().to_string();
         }
         self.prompt.editing_turn = Some((target.id.clone(), target.seq, entry_num));
-        self.set_prompt_text_at_end(target.content.clone(), true, window, cx);
-        if self.prompt.vim_enabled {
-            self.prompt.vim.mode = VimMode::Insert;
-            self.sync_vim_cursor(cx);
+        let primed_cmd = target.content.trim_start().starts_with('/')
+            && self.prime_prompt_from_slash_text(&target.content, true, window, cx);
+        if !primed_cmd {
+            self.prompt.armed_action = None;
+            self.set_prompt_text_at_end(target.content.clone(), true, window, cx);
+            self.sync_prompt_placeholder(window, cx);
+            if self.prompt.vim_enabled {
+                self.prompt.vim.mode = VimMode::Insert;
+                self.sync_vim_cursor(cx);
+            }
         }
         let is_comfy_entry = parse_slash_command(&target.content)
-            .map(|(s, _)| matches!(s.cmd, "/create-image" | "/render"))
+            .map(|(s, _)| {
+                matches!(
+                    s.cmd,
+                    "/create-image" | "/render" | "/edit-image" | "/pose-image" | "/upscale-image"
+                )
+            })
             .unwrap_or(false)
             || self
                 .turns
@@ -502,8 +541,10 @@ impl JinraiApp {
             return;
         }
         self.prompt.editing_turn = None;
+        self.prompt.armed_action = None;
         let restored = std::mem::take(&mut self.prompt.edit_saved_draft);
         self.set_prompt_text_at_end(restored, false, window, cx);
+        self.sync_prompt_placeholder(window, cx);
         self.status_text = SharedString::from("Entry edit cancelled");
         cx.notify();
     }
@@ -616,6 +657,15 @@ impl JinraiApp {
             let r = ed.selected_range();
             (ed.value().to_string(), r.start, r.end)
         };
+        if cur_text.trim().is_empty()
+            && pulled.trim_start().starts_with('/')
+            && self.prime_prompt_from_slash_text(&pulled, true, window, cx)
+        {
+            self.prompt.history_cursor = None;
+            self.status_text = status.into();
+            cx.notify();
+            return;
+        }
         let (next_text, next_cursor) = if cur_text.trim().is_empty() {
             let end = pulled.len();
             (pulled, end)
@@ -759,7 +809,7 @@ impl JinraiApp {
             return;
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://fork-turn/") {
-            self.fork_session_at_turn_by_id(turn_id, window, cx);
+            self.request_fork_session_at_turn_by_id(turn_id, None, cx);
             return;
         }
         if let Some(cat_slug) = url.strip_prefix("jinrai://spark-reroll/") {
@@ -794,11 +844,12 @@ impl JinraiApp {
                 && let Some(card) = self.find_diverge_card(tid, idx)
             {
                 let seed = card.prompt_text();
-                self.fork_session_at_turn_by_id(tid, window, cx);
-                self.pull_text_into_prompt(
-                    format!("Let's explore this direction further:\n\n{seed}"),
-                    format!("Branched session for angle #{idx}"),
-                    window,
+                self.request_fork_session_at_turn_by_id(
+                    tid,
+                    Some((
+                        format!("Let's explore this direction further:\n\n{seed}"),
+                        format!("Branched session for angle #{idx}"),
+                    )),
                     cx,
                 );
             }
@@ -815,9 +866,7 @@ impl JinraiApp {
                     return;
                 }
                 let clean_visual = strip_markdown_to_plain_text(&card.prompt_text());
-                let draw_cmd = format!("/draw-image\n{clean_visual}");
-                self.prompt.input.update(cx, |ed, cx| ed.set_value(draw_cmd, window, cx));
-                self.send_prompt(window, cx);
+                self.prime_command_mode("/draw-image", &[], clean_visual, true, window, cx);
             }
             return;
         }
@@ -861,7 +910,7 @@ impl JinraiApp {
                     cx.notify();
                     return;
                 }
-                self.render_in_comfy(frame.prompt, RenderOverrides::default(), None, cx);
+                self.prime_command_mode("/create-image", &[], frame.prompt, true, window, cx);
             }
             return;
         }
@@ -950,37 +999,7 @@ impl JinraiApp {
             return;
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://render-card/") {
-            if let Some(turn) = self.turns.iter().find(|t| t.id == turn_id).cloned() {
-                let (explicit_role, turn_wf) =
-                    Self::parse_comfy_turn_role_and_workflow(&turn.model);
-                let fallback_img = jinrai_core::extract_local_file_paths(&turn.content)
-                    .into_iter()
-                    .find(|p| p.is_file());
-                let cards = extract_structured_prompt_cards(&turn.content, &self.comfy.workflows);
-                let mut explicit_ov = RenderOverrides::default();
-                if let Some(wf) = turn_wf {
-                    explicit_ov.workflow = Some(wf);
-                }
-                if explicit_role == Some(WorkflowRole::Upscale) {
-                    self.dispatch_mode_aware_comfy_rerender(
-                        String::new(),
-                        explicit_ov,
-                        Some(WorkflowRole::Upscale),
-                        fallback_img,
-                        None,
-                        cx,
-                    );
-                } else if !cards.is_empty() {
-                    self.render_prompt_cards_mode_aware(
-                        cards,
-                        explicit_ov,
-                        explicit_role,
-                        fallback_img,
-                        None,
-                        cx,
-                    );
-                }
-            }
+            self.prime_rerender_from_turn_id(turn_id, None, window, cx);
             return;
         }
         if let Some(id_str) = url.strip_prefix("jinrai://comfy-queue-drop/") {
@@ -1001,6 +1020,13 @@ impl JinraiApp {
         }
         if let Some(encoded) = url.strip_prefix("jinrai://guide-yank/") {
             let cmd = decode_guide_uri_component(encoded);
+            if cmd.trim_start().starts_with('/')
+                && self.prime_prompt_from_slash_text(&cmd, true, window, cx)
+            {
+                self.status_text = SharedString::from("Primed guide command");
+                cx.notify();
+                return;
+            }
             self.pull_text_into_prompt(cmd, "Yanked guide command into Prompt", window, cx);
             return;
         }
@@ -1069,7 +1095,7 @@ impl JinraiApp {
             if let Some(prompt_text) = prompt_opt {
                 self.set_active_comfy_prompt(Some(prompt_text), ActivePromptSource::User, cx);
                 self.status_text =
-                    SharedString::from("Set as Active Image Prompt — added to LLM context");
+                    SharedString::from("Set as Active Directive — added to Chat context");
                 cx.notify();
             }
             return;
@@ -1554,7 +1580,7 @@ impl JinraiApp {
                     ActivePromptSource::User,
                     cx,
                 );
-                self.status_text = SharedString::from("Set render as Active Image Prompt");
+                self.status_text = SharedString::from("Set render as Active Directive");
                 cx.notify();
             }
             return true;
@@ -2202,7 +2228,7 @@ impl JinraiApp {
         self.llm.online_enabled = !self.llm.online_enabled;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.llm.online_enabled {
-            "Search ON — /web & /find-picture enabled for this session (independent of Global Online)"
+            "Search ON — /search-web & /search-picture enabled for this session (independent of Global Online)"
         } else {
             "Search OFF — web & photo search disabled for this session"
         });
@@ -2276,11 +2302,17 @@ impl JinraiApp {
     }
 
 
-    pub(crate) fn open_find_bar(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_find_bar(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.results.find_bar_open = !self.results.find_bar_open;
         if self.results.find_bar_open {
             self.recompute_find_matches(cx);
+            if let Some(w) = window {
+                self.results.find_input.update(cx, |inp, cx| inp.focus(w, cx));
+            }
         } else {
+            if let Some(w) = window {
+                self.focus_after_overlay(w, cx);
+            }
             cx.notify();
         }
     }
@@ -2745,9 +2777,9 @@ impl JinraiApp {
             "providers" => self.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx),
             "comfy" => self.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx),
             "semantic" => self.open_providers_modal(ProvidersModalTab::Semantic, Some(window), cx),
-            "workspace" => self.toggle_workspace_panel(cx),
+            "workspace" => self.toggle_workspace_panel(Some(window), cx),
             "skills" => self.toggle_skills_modal_in_window(Some(window), cx),
-            "font" => self.toggle_font_modal(cx),
+            "font" => self.toggle_font_modal(Some(window), cx),
             "history" => self.open_doc_history(Some(window), cx),
             "chart" => {
                 if self.doc.active_table.is_some() {
@@ -2781,7 +2813,7 @@ impl JinraiApp {
             "zen" => self.toggle_zen_mode(window, cx),
             "lexicon" => self.open_lexicon_at_cursor(window, cx),
             "ai_drawer" => self.toggle_ai_drawer(window, cx),
-            "find" => self.open_find_bar(cx),
+            "find" => self.open_find_bar(Some(window), cx),
             "compact" => self.compact_session(cx),
             "sidebar" => self.toggle_sidebar(cx),
             "timeline" => {
@@ -2920,6 +2952,29 @@ impl JinraiApp {
         if self.overlays.active_picker.is_some() {
             self.close_picker(window, cx);
             return;
+        } else if self
+            .prompt
+            .armed_action
+            .as_ref()
+            .is_some_and(|a| a.dropdown_open)
+        {
+            if let Some(ref mut act) = self.prompt.armed_action {
+                act.dropdown_open = false;
+                act.dropdown_items.clear();
+                act.dropdown_idx = 0;
+            }
+            window.focus(&self.prompt.armed_action_focus, cx);
+            cx.notify();
+            return;
+        } else if self.prompt.command_palette_open {
+            self.close_command_palette(window, cx);
+            return;
+        } else if self.prompt.armed_action.is_some()
+            && self.prompt.armed_action_focus.is_focused(window)
+        {
+            // Esc while focused on the docked horizontal function bar unambiguously cancels & disarms.
+            self.disarm_action_row(window, cx);
+            return;
         } else if self.overlays.image_context_menu.is_some() {
             self.close_image_context_menu(window, cx);
             return;
@@ -2931,6 +2986,9 @@ impl JinraiApp {
             return;
         } else if self.overlays.timeline_context_menu.is_some() {
             self.close_timeline_context_menu(window, cx);
+            return;
+        } else if self.overlays.workspace_context_menu.is_some() {
+            self.close_workspace_context_menu(window, cx);
             return;
         } else if self.overlays.image_lightbox.is_some() {
             self.close_image_lightbox(window, cx);
@@ -2970,6 +3028,9 @@ impl JinraiApp {
             }
             changed = true;
         } else if self.overlays.pending_delete_turn.take().is_some() {
+            self.focus_after_overlay(window, cx);
+            changed = true;
+        } else if self.overlays.pending_fork_turn.take().is_some() {
             self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.lexicon.open && self.lexicon.help_open {
@@ -3128,6 +3189,17 @@ impl JinraiApp {
         } else if self.overlays.kbd_focus.is_some() {
             self.kbd_focus_clear_to_prompt(window, cx);
             return;
+        } else if self.prompt.armed_action.is_some() {
+            if self.prompt.armed_action_focus.is_focused(window) {
+                if let Some(ref mut act) = self.prompt.armed_action {
+                    act.focused_slot = None;
+                }
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                changed = true;
+            } else {
+                self.disarm_action_row(window, cx);
+                return;
+            }
         } else if self.comfy.editing_source_image.is_some() {
             self.comfy.editing_source_image = None;
             self.comfy.edit_override_workflow = None;
@@ -3156,6 +3228,7 @@ impl JinraiApp {
             self.prompt.vim.cmdline.clear();
             self.prompt.vim.reset_pending();
             if was_command {
+                self.clear_vim_cmd_tab_state();
                 self.prompt.vim_cmd_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -3175,6 +3248,11 @@ impl JinraiApp {
             }
             self.sync_vim_cursor(cx);
             self.status_text = SharedString::from("-- NORMAL --");
+            changed = true;
+        } else if self.deck.focus_handle.is_focused(window)
+            || self.layout.timeline_focus.is_focused(window)
+        {
+            self.focus_pane(ActivePane::Prompt, window, cx);
             changed = true;
         } else if self.llm.busy || self.comfy.busy || !self.comfy.queue.is_empty() {
             self.stop_generation(cx);
@@ -3585,6 +3663,7 @@ impl JinraiApp {
             || self.overlays.font_modal_open
             || self.overlays.global_online_confirm_open
             || self.overlays.pending_delete_turn.is_some()
+            || self.overlays.pending_fork_turn.is_some()
             || self.overlays.pending_delete_session.is_some()
             || self.overlays.pending_delete_provider.is_some()
             || self.overlays.pending_clear_history.is_some()
@@ -3601,6 +3680,7 @@ impl JinraiApp {
             || self.overlays.word_web_context_menu.is_some()
             || self.overlays.spark_context_menu.is_some()
             || self.overlays.timeline_context_menu.is_some()
+            || self.overlays.workspace_context_menu.is_some()
             || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
     }
 
@@ -3610,6 +3690,7 @@ impl JinraiApp {
             || self.overlays.word_web_context_menu.is_some()
             || self.overlays.spark_context_menu.is_some()
             || self.overlays.timeline_context_menu.is_some()
+            || self.overlays.workspace_context_menu.is_some()
     }
 
     /// Arms the full-window pointer-release shield on `MouseDown` inside any dropdown/menu/popover
@@ -3869,7 +3950,11 @@ impl JinraiApp {
     }
 
 
-    pub(crate) fn toggle_font_modal(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_font_modal(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.overlays.font_modal_open = !self.overlays.font_modal_open;
         if self.overlays.font_modal_open {
             self.workspace.panel_open = false;
@@ -3879,6 +3964,11 @@ impl JinraiApp {
             if self.overlays.installed_fonts.is_empty() {
                 self.overlays.installed_fonts = cx.text_system().all_font_names();
             }
+            if let Some(w) = window {
+                self.root_focus_handle.focus(w, cx);
+            }
+        } else if let Some(w) = window {
+            self.focus_after_overlay(w, cx);
         }
         cx.notify();
     }
@@ -3919,6 +4009,16 @@ impl JinraiApp {
         } else if self.overlays.skills_modal_open {
             self.overlays
                 .skills_filter_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.workspace.panel_open {
+            self.workspace
+                .dir_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.overlays.font_modal_open {
+            self.root_focus_handle.focus(window, cx);
+        } else if self.results.find_bar_open {
+            self.results
+                .find_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
         } else if self.ai_drawer.open && !self.layout.zen_mode {
             self.ai_drawer
@@ -4109,10 +4209,14 @@ impl JinraiApp {
             }
             self.clear_pending_ws_approvals();
             self.workspace.editing_file = None;
-            self.refresh_workspace_files();
-            self.refresh_pinned_context_cache();
+            if self.workspace.dir.is_none() {
+                self.ensure_session_workspace_dir(Some(window), cx);
+            } else {
+                self.refresh_workspace_files();
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
+            }
             self.reset_deck_for_session_switch(cx);
-            self.trigger_workspace_index_sync(cx);
             if let Some(rel) = self.workspace.active_doc.clone() {
                 self.restore_workspace_doc(&rel, Some(window), cx);
             } else {
@@ -4212,7 +4316,7 @@ impl JinraiApp {
             }
             self.clear_pending_ws_approvals();
             self.workspace.editing_file = None;
-            self.refresh_workspace_files();
+            self.ensure_session_workspace_dir(Some(window), cx);
             self.clear_doc_panel(true, Some(window), cx);
             self.reset_deck_for_session_switch(cx);
             self.prompt.editing_turn = None;
@@ -4276,6 +4380,122 @@ impl JinraiApp {
                 cx.notify();
             }
         }
+    }
+
+    /// Opens the non-destructive Fork confirmation modal before creating a branched session.
+    pub(crate) fn request_fork_session_at_turn_by_id(
+        &mut self,
+        turn_id: &str,
+        seed_prompt: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before branching");
+            cx.notify();
+            return;
+        }
+        let mut entry_num = 0usize;
+        for t in &self.turns {
+            if t.role == "user" {
+                entry_num += 1;
+            }
+            if t.id == turn_id {
+                let display_num = entry_num.max(1);
+                let preview: String = if t.kind == TurnKind::ComfyRender || t.model.starts_with("ComfyUI") {
+                    format!(
+                        "{} image",
+                        if t.model.is_empty() { "ComfyUI" } else { t.model.as_str() }
+                    )
+                } else {
+                    let clean = t.content.trim().replace('\n', " ");
+                    let chars: Vec<char> = clean.chars().collect();
+                    if chars.len() > 72 {
+                        format!("{}…", chars[..72].iter().collect::<String>())
+                    } else {
+                        clean
+                    }
+                };
+                self.overlays.pending_fork_turn =
+                    Some((turn_id.to_string(), display_num, preview, seed_prompt));
+                cx.notify();
+                return;
+            }
+        }
+        self.status_text = SharedString::from("Entry not found in this session");
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_fork_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((turn_id, _, _, seed_prompt)) = self.overlays.pending_fork_turn.take() else {
+            return;
+        };
+        self.fork_session_at_turn_by_id(&turn_id, window, cx);
+        if let Some((seed_text, seed_status)) = seed_prompt {
+            self.pull_text_into_prompt(seed_text, seed_status, window, cx);
+        }
+    }
+
+    /// Primes the docked command header (`/create-image`, `/edit-image`, `/pose-image`, or
+    /// `/upscale-image`) from a Results or Timeline turn so the user can review/tweak the prompt
+    /// in command mode and press `Ctrl+Enter` to run using the current top-row settings.
+    pub(crate) fn prime_rerender_from_turn_id(
+        &mut self,
+        turn_id: &str,
+        fallback_prompt: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let turn = self.turns.iter().find(|t| t.id == turn_id).cloned();
+        let (explicit_role, _) = turn
+            .as_ref()
+            .map(|t| Self::parse_comfy_turn_role_and_workflow(&t.model))
+            .unwrap_or((None, None));
+        let fallback_img = turn.as_ref().and_then(|t| {
+            jinrai_core::extract_local_file_paths(&t.content)
+                .into_iter()
+                .find(|p| p.is_file())
+        });
+        let first_card = turn
+            .as_ref()
+            .and_then(|t| {
+                extract_structured_prompt_cards(&t.content, &self.comfy.workflows)
+                    .into_iter()
+                    .next()
+            });
+
+        let cmd = match explicit_role {
+            Some(WorkflowRole::Pose) => "/pose-image",
+            Some(WorkflowRole::Edit) => "/edit-image",
+            Some(WorkflowRole::Upscale) => "/upscale-image",
+            _ => "/create-image",
+        };
+        if matches!(cmd, "/pose-image" | "/edit-image" | "/upscale-image")
+            && let Some(ref img_p) = fallback_img
+            && self.resolve_target_active_image().is_none()
+        {
+            self.set_active_comfy_image(Some(img_p.clone()), cx);
+        }
+        // Leave optional workflow/aspect/mp/batch/scale slots unset so Re-render inherits the
+        // current top-row settings (user can still optionally override any slot before running).
+        let mut slots: Vec<(&'static str, String)> = Vec::new();
+        if matches!(cmd, "/pose-image" | "/edit-image" | "/upscale-image")
+            && let Some(ref img_p) = self.resolve_target_active_image().or(fallback_img)
+        {
+            slots.push(("image", self.image_slug_for_path(img_p)));
+        }
+        let body = if cmd == "/upscale-image" {
+            String::new()
+        } else {
+            first_card
+                .map(|c| c.prompt)
+                .or_else(|| fallback_prompt.map(|s| s.trim().to_string()))
+                .unwrap_or_default()
+        };
+        if cmd != "/upscale-image" && body.trim().is_empty() {
+            return;
+        }
+        let focus_body = cmd != "/upscale-image";
+        self.prime_command_mode(cmd, &slots, body, focus_body, window, cx);
     }
 
     pub(crate) fn fork_session_at_turn_by_id(
@@ -4391,7 +4611,11 @@ impl JinraiApp {
         });
         self.clear_pending_ws_approvals();
         self.workspace.editing_file = None;
-        self.refresh_workspace_files();
+        if self.workspace.dir.is_none() {
+            self.ensure_session_workspace_dir(Some(window), cx);
+        } else {
+            self.refresh_workspace_files();
+        }
         self.reset_deck_for_session_switch(cx);
         if let Some(rel) = self.workspace.active_doc.clone() {
             self.restore_workspace_doc(&rel, Some(window), cx);
@@ -4490,6 +4714,26 @@ impl JinraiApp {
                     remap_path(&mut self.deck.compare_b);
                     self.sync_results_views(Some(window), cx);
                 }
+                if let Some(cur_ws) = self.workspace.dir.clone() {
+                    let ws_root = self.resolved_workspaces_root();
+                    if let Ok(Some(new_ws)) =
+                        rename_session_workspace_folder(&ws_root, &cur_ws, &old_name, &new_name)
+                    {
+                        let new_ws_str = new_ws.to_string_lossy().to_string();
+                        self.workspace.dir = Some(new_ws);
+                        self.workspace.dir_input.update(cx, |inp, cx| {
+                            inp.set_value(new_ws_str.clone(), window, cx);
+                        });
+                        let _ = self.store.update_session_workspace(
+                            &self.active_session_id,
+                            Some(&new_ws_str),
+                            self.layout.doc_col_open,
+                            self.workspace.active_doc.as_deref(),
+                        );
+                        self.refresh_workspace_files();
+                        self.trigger_workspace_index_sync(cx);
+                    }
+                }
                 self.reload_sessions_sorted();
                 self.refresh_deck_items_async(cx);
                 self.renaming_session = false;
@@ -4570,7 +4814,87 @@ impl JinraiApp {
         out
     }
 
+    fn transcript_static_prefix_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.active_session_id.hash(&mut h);
+        self.turns.len().hash(&mut h);
+        for t in &self.turns {
+            t.id.hash(&mut h);
+            t.content.len().hash(&mut h);
+            t.thinking.len().hash(&mut h);
+        }
+        self.results.brief_mode.hash(&mut h);
+        self.results.thinking_overrides.len().hash(&mut h);
+        for (k, v) in &self.results.thinking_overrides {
+            k.hash(&mut h);
+            v.hash(&mut h);
+        }
+        self.results.error_details_expanded.len().hash(&mut h);
+        self.results.render_prompt_expanded.len().hash(&mut h);
+        self.results.edit_blocks_expanded.len().hash(&mut h);
+        self.results.pending_validator_repairs.len().hash(&mut h);
+        self.comfy.active_prompt.hash(&mut h);
+        self.comfy.active_image.hash(&mut h);
+        self.comfy.diffusion_enabled.hash(&mut h);
+        self.comfy.progress.as_ref().map(|p| (&p.workflow, &p.stage, p.step, p.max_steps)).hash(&mut h);
+        self.comfy.queue.len().hash(&mut h);
+        self.comfy.queue_paused.hash(&mut h);
+        self.workspace.files.len().hash(&mut h);
+        self.llm.selected_model.hash(&mut h);
+        self.prompt.in_place_streaming_turn_id.hash(&mut h);
+        h.finish()
+    }
+
+    /// Cached transcript builder: when streaming a new assistant reply at the end of the session,
+    /// reuses the formatted prefix for turns `0..N-1` in O(1) and only formats the live tail!
+    pub(crate) fn build_transcript_markdown_cached(&mut self) -> String {
+        let can_use_prefix = !self.turns.is_empty()
+            && self.prompt.in_place_streaming_turn_id.is_none()
+            && self.comfy.progress.is_none();
+        if !can_use_prefix {
+            return self.build_transcript_markdown();
+        }
+        let sig = self.transcript_static_prefix_signature();
+        let prefix = if sig == self.results.cached_static_prefix_sig
+            && !self.results.cached_static_prefix_md.is_empty()
+        {
+            self.results.cached_static_prefix_md.clone()
+        } else {
+            let built = self.build_transcript_static_prefix();
+            self.results.cached_static_prefix_sig = sig;
+            self.results.cached_static_prefix_md = built.clone();
+            built
+        };
+        let mut md = prefix;
+        if self.llm.busy
+            && !self.llm.compacting
+            && (self.llm.thinking_started_at.is_some()
+                || self.llm.thinking_enabled
+                || !self.llm.streaming_thinking.is_empty()
+                || !self.llm.streaming_content.is_empty())
+        {
+            let mlabel = if self.llm.selected_model.is_empty() {
+                "assistant"
+            } else {
+                self.llm.selected_model.as_str()
+            };
+            md.push_str(&self.format_live_streaming_assistant(mlabel));
+            md.push('\n');
+        }
+        md
+    }
+
+    fn build_transcript_static_prefix(&self) -> String {
+        // Temporarily build turns `0..N` without the live streaming assistant tail.
+        self.build_transcript_markdown_inner(false)
+    }
+
     pub(crate) fn build_transcript_markdown(&self) -> String {
+        self.build_transcript_markdown_inner(true)
+    }
+
+    fn build_transcript_markdown_inner(&self, include_live_tail: bool) -> String {
         if self.turns.is_empty()
             && !self.llm.busy
             && self.llm.streaming_content.is_empty()
@@ -4580,7 +4904,7 @@ impl JinraiApp {
             let cfg_display = display_config_subpath("config.toml");
             let db_display = display_data_subpath("jinrai.db");
             let quick_hints = sc_hint(
-                "- **Quick Start:** Press **`Ctrl+Enter`** to send • Type **`/`** for commands (`/new`, `/scaffold`, `/draw-image`, `/web`, `/guide`)\n- **Providers & Privacy:** Local/LAN servers work immediately; for cloud APIs toggle **Global `Online`** ON (top-left) and open **Providers (`Alt+A`)** (with per-provider **Timeout**)\n- **Docs, Images & Help:** Workspace **`Alt+W`** • ComfyUI **`Alt+G`** • Offline Dictionary **`Alt+L`** • Interactive Guides **`F1`** • Shortcuts **`Ctrl+/`**",
+                "- **Quick Start:** Press **`Ctrl+Enter`** to send • Type **`/`** for commands (`/new-file`, `/scaffold`, `/draw-image`, `/search-web`, `/guide`)\n- **Providers & Privacy:** Local/LAN servers work immediately; for cloud APIs toggle **Global `Online`** ON (top-left) and open **Providers (`Alt+A`)** (with per-provider **Timeout**)\n- **Docs, Images & Help:** Workspace **`Alt+W`** • ComfyUI **`Alt+G`** • Offline Dictionary **`Alt+L`** • Interactive Guides **`F1`** • Shortcuts **`Ctrl+/`**",
             );
             return format!(
                 "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`) • **Model:** `{}`\n- **Config:** `{cfg_display}` • **Sessions:** `{db_display}`\n{quick_hints}\n",
@@ -4624,7 +4948,7 @@ impl JinraiApp {
                         let active_badge = if is_active_comfy {
                             "**● Active** *(in LLM context)*".to_string()
                         } else {
-                            format!("[● Set Active](jinrai://set-active-prompt/{})", t.id)
+                            format!("[● Set Directive](jinrai://set-active-prompt/{})", t.id)
                         };
                         md.push_str(&format!(
                             "`[prompt]`{ts_seg} · {active_badge} · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
@@ -4851,7 +5175,7 @@ impl JinraiApp {
                     if is_active_card {
                         actions.push("**● Active**".to_string());
                     } else if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
-                        actions.push(format!("[● Set Active](jinrai://set-active-prompt/{})", t.id));
+                        actions.push(format!("[● Set Directive](jinrai://set-active-prompt/{})", t.id));
                     }
                     if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
                         actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
@@ -4877,7 +5201,7 @@ impl JinraiApp {
                             .is_some_and(|ap| ap.trim() == p.trim())
                     });
                     if is_active_render {
-                        actions.push("*(in LLM context as Active Prompt)*".to_string());
+                        actions.push("*(in Chat context as Active Directive)*".to_string());
                     } else {
                         actions.push("*(excluded from LLM context)*".to_string());
                     }
@@ -5057,7 +5381,8 @@ impl JinraiApp {
                 parts.join(" • ")
             ));
         }
-        if self.llm.busy
+        if include_live_tail
+            && self.llm.busy
             && !self.llm.compacting
             && streaming_in_place_id.is_none()
             && (self.llm.thinking_started_at.is_some()

@@ -232,10 +232,80 @@ pub const VIM_HELP_MARKDOWN: &str = r#"# Prompt Vim Reference
 | `:set nogrammar` | Disable live Grammar check |
 | `:set novim` | Disable Prompt Vim mode |
 | `:help` | Open this Prompt Vim Reference |
-| `:copy` | Delegate to `/copy` slash command |
-| `:compact` | Delegate to `/compact` slash command |
-| `:ws` | Delegate to `/ws` slash command |
+| `:<cmd>` | Prime or run any slash command (e.g. `:edit-image`, `:create-image`, `:pose-image`, `:write-file`, `:export`, `:compact`, `:copy`) |
+| `Tab` / `Shift+Tab` (in `:`) | Autocomplete & cycle Vim Ex + slash commands (e.g. `:edit-i` + `Tab` → `:edit-image`) |
 "#;
+
+/// Built-in Vim Ex commands included in `:` Tab completion alongside all Jinr.ai slash commands.
+pub const VIM_EX_BUILTINS: &[&str] = &[
+    "help",
+    "noh",
+    "q",
+    "q!",
+    "set grammar",
+    "set nogrammar",
+    "set nospell",
+    "set novim",
+    "set spell",
+    "w",
+    "wq",
+    "x",
+];
+
+/// Returns sorted Vim `:` command completions combining built-in Ex commands (`w`, `wq`, `set ...`)
+/// and all canonical Jinr.ai slash commands (without leading `/`, e.g. `edit-file`, `edit-image`,
+/// `create-image`, `pose-image`).
+///
+/// Ranking matches the unified `/` + `Ctrl+K` popover: exact (0) → prefix (1) → substring (2),
+/// strictly flat alphabetical A → Z within every tier.
+pub fn complete_vim_ex_commands(query: &str) -> Vec<String> {
+    let q_raw = query.trim_start().trim_start_matches(':');
+    let q = q_raw.to_ascii_lowercase();
+    let q_trim = q.trim_end();
+    let q_hyphen = q_trim.replace(' ', "-");
+
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut all: Vec<String> = Vec::with_capacity(
+        VIM_EX_BUILTINS.len() + crate::prompt_engine::SLASH_COMMANDS.len(),
+    );
+    for &b in VIM_EX_BUILTINS {
+        if seen.insert(b.to_string()) {
+            all.push(b.to_string());
+        }
+    }
+    for spec in crate::prompt_engine::SLASH_COMMANDS {
+        let bare = spec.cmd.trim_start_matches('/').to_string();
+        if !bare.is_empty() && seen.insert(bare.clone()) {
+            all.push(bare);
+        }
+    }
+
+    if q_trim.is_empty() {
+        all.sort();
+        return all;
+    }
+
+    let mut scored: Vec<(u8, String)> = all
+        .into_iter()
+        .filter_map(|cand| {
+            let rank = if cand == q_trim || cand == q_hyphen {
+                0
+            } else if cand.starts_with(&q)
+                || cand.starts_with(q_trim)
+                || (!q.ends_with(' ') && cand.starts_with(&q_hyphen))
+            {
+                1
+            } else if cand.contains(q_trim) || cand.contains(&q_hyphen) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, cand))
+        })
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, c)| c).collect()
+}
 
 impl VimEngine {
     pub fn pending_display(&self) -> String {
@@ -1897,5 +1967,30 @@ mod tests {
         vim.handle_key("z", Some("z"), text, 2, None);
         let (_, e5) = vim.handle_key("g", Some("g"), text, 2, None);
         assert_eq!(e5, vec![VimEffect::LearnWordAtCursor]);
+    }
+
+    #[test]
+    fn complete_vim_ex_commands_includes_builtins_and_slash_commands_sorted() {
+        assert_eq!(complete_vim_ex_commands("edit-i"), vec!["edit-image"]);
+        let edits = complete_vim_ex_commands("edit");
+        assert_eq!(&edits[..2], &["edit-file", "edit-image"]);
+        let sets = complete_vim_ex_commands("set ");
+        assert_eq!(
+            sets,
+            vec![
+                "set grammar",
+                "set nogrammar",
+                "set nospell",
+                "set novim",
+                "set spell",
+            ]
+        );
+        assert_eq!(complete_vim_ex_commands("create-i"), vec!["create-image"]);
+        let all = complete_vim_ex_commands("");
+        assert!(all.contains(&"wq".to_string()));
+        assert!(all.contains(&"pose-image".to_string()));
+        let mut sorted = all.clone();
+        sorted.sort();
+        assert_eq!(all, sorted);
     }
 }

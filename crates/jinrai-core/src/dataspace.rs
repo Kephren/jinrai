@@ -661,7 +661,7 @@ pub fn extract_dataspace_addresses(prompt: &str) -> Vec<DataspaceAddress> {
     static ADDR_RE: OnceLock<Regex> = OnceLock::new();
     let re = ADDR_RE.get_or_init(|| {
         Regex::new(
-            r#"(?:[\w./-]+\.[A-Za-z0-9]{1,8}::(?:[^"\s,;]|"[^"]*")+|\b(?:sheet|row|col|cell|range|section|page|slide|line)\[(?:[^"\]]|"[^"]*")+\](?:\.[\w-]+|\["[^"]+"\]|\[\d+\])*|\b[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*\[(?:\d+|@?[\w-]+="[^"]*")\](?:\.[\w-]+|\["[^"]+"\]|\[\d+\])*)"#,
+            r#"(?:[\w./-]+\.[A-Za-z0-9]{1,8}::(?:[^"\s,;]|"[^"]*")+|\b(?:sheet|row|column|col|cell|range|section|paragraph|sentence|word|page|slide|line)\[(?:[^"\]]|"[^"]*")+\](?:\.[\w-]+|\["[^"]+"\]|\[\d+\])*|\b[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*\[(?:\d+|@?[\w-]+="[^"]*")\](?:\.[\w-]+|\["[^"]+"\]|\[\d+\])*)"#,
         )
         .unwrap()
     });
@@ -800,14 +800,27 @@ pub fn detect_natural_web_search_intent(prompt: &str) -> bool {
 pub fn detect_image_prompt_context_intent(prompt: &str, has_active_prompt: bool) -> bool {
     static EXPLICIT_IMAGE_PROMPT_RE: OnceLock<Regex> = OnceLock::new();
     static FOLLOWUP_VISUAL_RE: OnceLock<Regex> = OnceLock::new();
+    static NON_VISUAL_IDIOM_RE: OnceLock<Regex> = OnceLock::new();
 
     let trimmed = prompt.trim();
-    if trimmed.is_empty() || detect_natural_web_search_intent(trimmed) {
+    if trimmed.is_empty()
+        || detect_natural_web_search_intent(trimmed)
+        || crate::router::is_non_visual_false_positive_phrase(trimmed)
+    {
+        return false;
+    }
+    let non_visual_re = NON_VISUAL_IDIOM_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:draw\s+up\b|paint\s+(?:me\s+)?a\s+(?:mental\s+)?picture\s+(?:in\s+words\s+)?of\s+(?:how|what|why|daily|life)\b|(?:draw|sketch|paint|render)\b.{0,50}\b(?:comparison|parallel|conclusion|distinction|architecture|schema|outline|roadmap|database|markdown|html|json|yaml|toml|xml|csv|table|flowchart|mermaid|code|function|component|template)\b)",
+        )
+        .unwrap()
+    });
+    if non_visual_re.is_match(trimmed) {
         return false;
     }
     let explicit_re = EXPLICIT_IMAGE_PROMPT_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:image\s+prompt|photo\s+prompt|diffusion\s+prompt|negative\s+prompt|prompt\s+card|comfy(?:ui)?|(?:write|draft|craft|refine|enhance|improve|rewrite|tweak|adjust)\s+(?:an?\s+|the\s+|this\s+|that\s+|my\s+)?(?:image\s+|visual\s+|photo\s+)?prompt|aspect\s+ratio|same\s+seed|re-?roll|upscale|inpaint|controlnet|lora|workflow|generate\s+(?:an?\s+)?(?:image|picture|photo|illustration)|draw\s+|paint\s+|render\s+)\b",
+            r"(?i)\b(?:image\s+prompt|photo\s+prompt|diffusion\s+prompt|negative\s+prompt|prompt\s+card|comfy(?:ui)?|(?:write|draft|craft|refine|enhance|improve|rewrite|tweak|adjust)\s+(?:an?\s+|the\s+|this\s+|that\s+|my\s+)?(?:image\s+|visual\s+|photo\s+)?prompt|aspect\s+ratio|same\s+seed|re-?roll|upscale|inpaint|controlnet|lora|comfy\s+workflow|generate\s+(?:an?\s+)?(?:image|picture|photo|illustration)|draw\s+|paint\s+|render\s+)\b",
         )
         .unwrap()
     });

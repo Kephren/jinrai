@@ -37,11 +37,41 @@ impl JinraiApp {
                 .into_any_element();
         };
 
-        let filtered_indices = compute_filtered_sorted_rows(
-            sheet,
-            &self.doc.table_filter_query,
-            self.doc.table_sort,
-        );
+        let filtered_indices = {
+            static TABLE_FILTER_CACHE: std::sync::OnceLock<
+                std::sync::Mutex<
+                    Option<(
+                        (String, String, usize, usize, String, Option<TableSortSpec>),
+                        Vec<usize>,
+                    )>,
+                >,
+            > = std::sync::OnceLock::new();
+            let cache_key = (
+                wb.rel_path.clone(),
+                sheet.name.clone(),
+                sheet.rows.len(),
+                sheet.columns.len(),
+                self.doc.table_filter_query.clone(),
+                self.doc.table_sort,
+            );
+            let cache = TABLE_FILTER_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+            if let Ok(guard) = cache.lock()
+                && let Some((ref k, ref v)) = *guard
+                && *k == cache_key
+            {
+                v.clone()
+            } else {
+                let computed = compute_filtered_sorted_rows(
+                    sheet,
+                    &self.doc.table_filter_query,
+                    self.doc.table_sort,
+                );
+                if let Ok(mut guard) = cache.lock() {
+                    *guard = Some((cache_key, computed.clone()));
+                }
+                computed
+            }
+        };
         let raw_total_rows = sheet.rows.len();
         let total_rows = filtered_indices.len();
         let is_filtered = !self.doc.table_filter_query.trim().is_empty();
@@ -380,7 +410,11 @@ impl JinraiApp {
                                     cx,
                                 );
                             } else if ev.click_count >= 2 && can_yank_table {
-                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                if ev.modifiers.shift {
+                                    this.start_edit_ws_file_in_prompt(None, window, cx);
+                                } else {
+                                    this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                }
                             } else {
                                 this.toggle_table_sort_col(ci, cx);
                             }
@@ -497,12 +531,16 @@ impl JinraiApp {
                                             cx,
                                         );
                                     } else if ev.click_count >= 2 && can_yank_table {
-                                        this.doc.active_table_selected_row = Some(data_row_idx);
-                                        this.doc.active_table_selected_col = None;
-                                        this.doc.active_table_selected_cell = None;
-                                        this.doc.active_table_axis_is_col = false;
-                                        this.workspace.dataspace_depth = 2;
-                                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                        if ev.modifiers.shift {
+                                            this.start_edit_ws_file_in_prompt(None, window, cx);
+                                        } else {
+                                            this.doc.active_table_selected_row = Some(data_row_idx);
+                                            this.doc.active_table_selected_col = None;
+                                            this.doc.active_table_selected_cell = None;
+                                            this.doc.active_table_axis_is_col = false;
+                                            this.workspace.dataspace_depth = 2;
+                                            this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                        }
                                     } else {
                                         if this.doc.active_table_selected_row == Some(data_row_idx)
                                             && this.doc.active_table_selected_cell.is_none()
@@ -588,7 +626,11 @@ impl JinraiApp {
                                         cx,
                                     );
                                 } else if ev.click_count >= 2 && can_yank_table {
-                                    this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                    if ev.modifiers.shift {
+                                        this.start_edit_ws_file_in_prompt(None, window, cx);
+                                    } else {
+                                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                    }
                                 } else {
                                     cx.notify();
                                 }
@@ -616,6 +658,30 @@ impl JinraiApp {
                 rows_col = rows_col.child(row_el);
             }
         }
+        let can_yank_table_tail = wb.kind.is_writable();
+        rows_col = rows_col.child(
+            div()
+                .id("jinrai-table-empty-tail")
+                .test_support()
+                .flex_1()
+                .min_h(px(32.))
+                .w_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        if this.has_open_dropdown(cx) || this.overlays.swallow_pointer_until_up {
+                            return;
+                        }
+                        if ev.click_count >= 2
+                            && can_yank_table_tail
+                            && this.workspace.pending_approvals.is_empty()
+                        {
+                            this.start_edit_ws_file_in_prompt(None, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                ),
+        );
 
         // 5. Instant Column Summary Bar (recomputed over filtered rows!) + Filter/Chart Toggles + Copy/Pluck
         let filtered_prefix = if is_filtered {
@@ -1558,8 +1624,7 @@ impl JinraiApp {
                     .workspace
                     .dir
                     .as_ref()
-                    .and_then(|root| list_file_backups(root, &doc.rel_path).ok())
-                    .is_some_and(|v| !v.is_empty());
+                    .is_some_and(|root| !list_file_backups_cached(root, &doc.rel_path).is_empty());
                 row.child(
                     Button::new("structured-error-ai-fix-btn")
                         .primary()
@@ -1744,7 +1809,33 @@ impl JinraiApp {
                                 this.jump_to_structured_line(line_no, cx);
                             }
                             if ev.click_count >= 2 && this.workspace.pending_approvals.is_empty() {
-                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                if ev.modifiers.shift {
+                                    this.start_edit_ws_file_at_line_in_prompt(
+                                        None,
+                                        Some(line_no),
+                                        window,
+                                        cx,
+                                    );
+                                } else if this
+                                    .doc
+                                    .active_structured
+                                    .as_ref()
+                                    .is_some_and(|d| !d.validation.is_valid())
+                                {
+                                    if let Some(rel) = this
+                                        .doc
+                                        .active_structured
+                                        .as_ref()
+                                        .map(|d| d.rel_path.clone())
+                                    {
+                                        this.start_edit_ws_line_range_in_prompt(
+                                            &rel, line_no, 15, window, cx,
+                                        );
+                                    }
+                                } else {
+                                    this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                                }
+                                cx.stop_propagation();
                             }
                         }),
                     )
@@ -1780,6 +1871,28 @@ impl JinraiApp {
             );
         }
 
+        lines_col = lines_col.child(
+            div()
+                .id("jinrai-structured-empty-tail")
+                .test_support()
+                .flex_1()
+                .min_h(px(32.))
+                .w_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        if this.has_open_dropdown(cx) || this.overlays.swallow_pointer_until_up {
+                            return;
+                        }
+                        if ev.click_count >= 2 && this.workspace.pending_approvals.is_empty() {
+                            this.start_edit_ws_file_in_prompt(None, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                ),
+        );
+
+        let err_rel_for_banner = doc.rel_path.clone();
         div()
             .id("jinrai-structured-viewer")
             .test_support()
@@ -1789,18 +1902,52 @@ impl JinraiApp {
             .bg(bg)
             .child(toolbar)
             .when_some(err_detail, |el, msg| {
+                let rel_click = err_rel_for_banner.clone();
+                let focus_ln = err_line.unwrap_or(1);
                 el.child(
                     div()
+                        .id("jinrai-structured-error-banner")
+                        .test_support()
                         .w_full()
                         .px_3()
                         .py_1()
                         .bg(danger.opacity(0.10))
+                        .hover(move |s| s.bg(danger.opacity(0.18)))
+                        .cursor_pointer()
                         .border_b_1()
                         .border_color(danger.opacity(0.45))
-                        .text_base()
-                        .font_family(mono_font.clone())
-                        .text_color(danger)
-                        .child(msg),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                if this.workspace.pending_approvals.is_empty() {
+                                    this.start_edit_ws_line_range_in_prompt(
+                                        &rel_click, focus_ln, 15, window, cx,
+                                    );
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .font_family(mono_font.clone())
+                                .text_color(danger)
+                                .child(msg),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(danger)
+                                .child("Click to edit & fix"),
+                        ),
                 )
             })
             .child(
@@ -2283,7 +2430,7 @@ impl JinraiApp {
                             && this.workspace.active_doc.is_some()
                             && this.workspace.pending_approvals.is_empty()
                         {
-                            if this.doc.active_md_section.is_some() {
+                            if this.doc.active_md_section.is_some() && !ev.modifiers.shift {
                                 this.start_edit_ws_snippet_in_prompt(None, window, cx);
                             } else {
                                 this.start_edit_ws_file_in_prompt(None, window, cx);
@@ -2352,7 +2499,7 @@ impl JinraiApp {
                             && this.workspace.active_doc.is_some()
                             && this.workspace.pending_approvals.is_empty()
                         {
-                            if this.doc.active_md_section.is_some() {
+                            if this.doc.active_md_section.is_some() && !ev.modifiers.shift {
                                 this.start_edit_ws_snippet_in_prompt(None, window, cx);
                             } else {
                                 this.start_edit_ws_file_in_prompt(None, window, cx);
@@ -2369,6 +2516,18 @@ impl JinraiApp {
         div()
             .id("jinrai-doc-column")
             .test_support()
+            .track_focus(&self.layout.doc_focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.layout.active_pane = ActivePane::Document;
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.layout.doc_focus.contains_focused(window, cx) {
+                        this.layout.doc_focus.focus(window, cx);
+                    }
+                }),
+            )
             .aria_label(self.doc.title.clone())
             .size_full()
             .flex()
@@ -2432,6 +2591,33 @@ impl JinraiApp {
                         },
                         cx,
                     ))
+                    .child(
+                        div()
+                            .id("jinrai-doc-header-spacer")
+                            .test_support()
+                            .flex_1()
+                            .min_w(px(16.))
+                            .h(px(24.))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    if this.has_open_dropdown(cx)
+                                        || this.overlays.swallow_pointer_until_up
+                                    {
+                                        return;
+                                    }
+                                    if ev.click_count >= 2
+                                        && !is_doc_readonly
+                                        && this.workspace.dir.is_some()
+                                        && this.workspace.active_doc.is_some()
+                                        && this.workspace.pending_approvals.is_empty()
+                                    {
+                                        this.start_edit_ws_file_in_prompt(None, window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            ),
+                    )
                     .child({
                         let show_table_tools = self.doc.active_table.as_ref().is_some_and(|wb| {
                             self.workspace.pending_approvals.is_empty()
@@ -2525,8 +2711,10 @@ impl JinraiApp {
                                 )
                             })
                             .when(!has_active_ws_doc && self.doc.title.as_ref() == "No document open", |row| {
-                                let target_path =
-                                    default_session_workspace_dir(&self.active_session_name());
+                                let target_path = default_session_workspace_dir_in(
+                                    &self.resolved_workspaces_root(),
+                                    &self.active_session_name(),
+                                );
                                 let create_tip = format!(
                                     "Create starter workspace at {} with example.md",
                                     target_path.display()
@@ -2540,8 +2728,8 @@ impl JinraiApp {
                                     } else {
                                         "Select a Workspace (Alt+W)"
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_workspace_panel(cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_workspace_panel(Some(window), cx);
                                     }));
                                 row.when(self.workspace.dir.is_none(), |r| {
                                     r.child(
@@ -2816,7 +3004,38 @@ impl JinraiApp {
                         ),
                 )
             })
-            .child({
+            .child(
+                div()
+                    .id("jinrai-doc-body")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            if this.has_open_dropdown(cx)
+                                || this.overlays.swallow_pointer_until_up
+                            {
+                                return;
+                            }
+                            if let Some(rel) = this.workspace.active_doc.clone()
+                                && this.workspace.dir.is_some()
+                            {
+                                this.open_workspace_context_menu(
+                                    rel,
+                                    None,
+                                    ev.position,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+                    .child({
                 if self.doc.active_table_loading && self.workspace.pending_approvals.is_empty() {
                     div()
                         .flex_1()
@@ -2855,8 +3074,7 @@ impl JinraiApp {
                         .dir
                         .as_ref()
                         .zip(active_rel)
-                        .and_then(|(root, rel)| list_file_backups(root, rel).ok())
-                        .is_some_and(|v| !v.is_empty());
+                        .is_some_and(|(root, rel)| !list_file_backups_cached(root, rel).is_empty());
                     let is_text_table = active_rel
                         .is_some_and(|rel| !is_binary_workspace_path(std::path::Path::new(rel)));
                     div()
@@ -2869,6 +3087,23 @@ impl JinraiApp {
                         .flex()
                         .flex_col()
                         .gap_3()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                if ev.click_count >= 2
+                                    && is_text_table
+                                    && this.workspace.pending_approvals.is_empty()
+                                {
+                                    this.start_edit_ws_file_at_line_in_prompt(
+                                        None,
+                                        Some(1),
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        )
                         .child(
                             div()
                                 .text_base()
@@ -2918,6 +3153,24 @@ impl JinraiApp {
                                     })
                                     .when(is_text_table, |row| {
                                         row.child(
+                                            Button::new("table-error-edit-raw-btn")
+                                                .primary()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .icon(Icon::new(IconName::FilePen))
+                                                .label("Edit Raw")
+                                                .tooltip("Open raw delimited text in Prompt to fix syntax directly (Alt+E)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.start_edit_ws_file_at_line_in_prompt(
+                                                        None,
+                                                        Some(1),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
                                             Button::new("table-error-ai-fix-btn")
                                                 .outline()
                                                 .large()
@@ -3269,7 +3522,8 @@ impl JinraiApp {
                         body_wrap.child(doc_view).into_any_element()
                     }
                 }
-            })
+                    }),
+            )
             .child(
                 div()
                     .flex_shrink_0()
@@ -3468,11 +3722,49 @@ impl JinraiApp {
                     )
                     .into_any_element(),
                 ChartKind::Scatter => {
-                    let pal = diagram_palette_from_theme(theme);
-                    let rsvg = render_chart_to_svg(ds, ChartKind::Scatter, &pal);
-                    if let Ok(png_path) =
-                        ensure_cached_diagram_png(&rsvg.svg, &default_diagrams_cache_dir(), 1.5)
-                    {
+                    static SCATTER_PNG_CACHE: std::sync::OnceLock<
+                        std::sync::Mutex<HashMap<(u64, bool), PathBuf>>,
+                    > = std::sync::OnceLock::new();
+                    let ds_sig = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        ds.title.hash(&mut h);
+                        ds.x_label.hash(&mut h);
+                        ds.y_label.hash(&mut h);
+                        ds.points.len().hash(&mut h);
+                        for p in &ds.points {
+                            p.label.hash(&mut h);
+                            p.y.to_bits().hash(&mut h);
+                        }
+                        h.finish()
+                    };
+                    let cache = SCATTER_PNG_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+                    let cached_path = cache
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&(ds_sig, self.layout.dark_mode)).cloned())
+                        .filter(|p| p.is_file());
+                    let png_res = if let Some(p) = cached_path {
+                        Ok(p)
+                    } else {
+                        let pal = diagram_palette_from_theme(theme);
+                        let rsvg = render_chart_to_svg(ds, ChartKind::Scatter, &pal);
+                        let res = ensure_cached_diagram_png(
+                            &rsvg.svg,
+                            &default_diagrams_cache_dir(),
+                            1.5,
+                        );
+                        if let Ok(ref p) = res
+                            && let Ok(mut m) = cache.lock()
+                        {
+                            if m.len() > 32 {
+                                m.clear();
+                            }
+                            m.insert((ds_sig, self.layout.dark_mode), p.clone());
+                        }
+                        res
+                    };
+                    if let Ok(png_path) = png_res {
                         let chart_lb = png_path.clone();
                         div()
                             .id("jinrai-table-scatter-chart-wrap")

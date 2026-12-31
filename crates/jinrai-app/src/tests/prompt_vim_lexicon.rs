@@ -110,25 +110,25 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
             "Outline Rust architecture"
         );
 
-        // 3. Live `/` slash-command popup + Tab completion
+        // 3. Live `/` unified command popover + Enter primes the docked horizontal command header
         app_entity.update(cx, |app, cx| {
-            app.set_prompt_text_at_end("/co".into(), true, window, cx);
-            app.on_prompt_changed(cx);
+            app.set_prompt_text_at_end(String::new(), true, window, cx);
         });
         window.render_frame(cx);
-        assert!(window.find("jinrai-slash-popup").visible());
-        assert!(app_entity.read(cx).prompt.slash_matches.len() >= 3);
+        window.press("/", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-command-palette-modal").visible());
         app_entity.update(cx, |app, cx| {
-            assert!(app.accept_active_suggestion(window, cx));
+            app.prompt.command_palette_input.update(cx, |inp, cx| {
+                inp.set_value("co", window, cx);
+            });
+            app.on_command_palette_input_changed(window, cx);
         });
-        assert!(
-            app_entity
-                .read(cx)
-                .prompt.input
-                .read(cx)
-                .value()
-                .starts_with("/co")
-        );
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.command_palette_matches.len() >= 3);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
 
         // 4. Predictive gates Workspace docs on Doc column open & ComfyUI images on Diffusion ON
         app_entity.update(cx, |app, cx| {
@@ -246,6 +246,34 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
         window.click("rail-vim-btn", cx);
         assert!(app_entity.read(cx).prompt.vim_enabled);
         assert!(window.find("jinrai-vim-bar").visible());
+        {
+            let prompt_b = window.find("jinrai-prompt-wrap").bounds();
+            let vim_b = window.find("jinrai-vim-bar").bounds();
+            let rail_b = window.find("jinrai-prompt-rail").bounds();
+            let help_b = window.find("vim-help-btn").bounds();
+            assert!(
+                (f32::from(vim_b.left()) - f32::from(prompt_b.left())).abs() <= 1.5
+                    && (f32::from(vim_b.right()) - f32::from(prompt_b.right())).abs() <= 1.5,
+                "Vim bar ({:?}..{:?}) must align flush with Prompt box ({:?}..{:?})",
+                vim_b.left(),
+                vim_b.right(),
+                prompt_b.left(),
+                prompt_b.right()
+            );
+            assert!(
+                help_b.left() >= rail_b.left() - px(1.5)
+                    && help_b.right() <= rail_b.right() + px(1.5),
+                "Vim help button ({:?}..{:?}) must sit outside the Vim bar aligned with the vertical rail ({:?}..{:?})",
+                help_b.left(),
+                help_b.right(),
+                rail_b.left(),
+                rail_b.right()
+            );
+            assert!(
+                help_b.left() >= vim_b.right(),
+                "Vim help button must be outside (to the right of) jinrai-vim-bar"
+            );
+        }
 
         // ? Vim Help opens vim-help.md in the Document Column
         window.click("vim-help-btn", cx);
@@ -395,51 +423,69 @@ fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
             expected_second
         );
 
-        // 4. Slash popup (/): REAL arrow keys (down / up / enter / escape) + fuzzy search work while Editor has focus!
+        // 4. Unified `/` command popover: REAL arrow keys (down / up / enter / escape) + fuzzy search!
         app_entity.update(cx, |app, cx| {
             app.prompt.input.update(cx, |ed, cx| {
-                ed.set_value("/", window, cx);
+                ed.set_value("", window, cx);
                 ed.focus(window, cx);
             });
-            app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
-        assert!(window.find("jinrai-slash-popup").visible());
-        let total_slash = app_entity.read(cx).prompt.slash_matches.len();
-        assert!(total_slash >= 20, "expected all slash commands listed for '/'");
+        window.press("/", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-command-palette-modal").visible());
+        window.press("down", cx);
+        window.render_frame(cx);
+        let total_slash = app_entity.read(cx).prompt.command_palette_matches.len();
+        assert!(total_slash >= 20, "expected all slash commands listed on Down");
         window.press("down", cx);
         window.press("down", cx);
-        assert_eq!(app_entity.read(cx).prompt.slash_selected_idx, 2);
+        assert_eq!(app_entity.read(cx).prompt.command_palette_idx, 2);
         window.press("up", cx);
-        assert_eq!(app_entity.read(cx).prompt.slash_selected_idx, 1);
+        assert_eq!(app_entity.read(cx).prompt.command_palette_idx, 1);
         window.press("escape", cx);
-        assert!(app_entity.read(cx).prompt.slash_matches.is_empty());
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
 
-        // Fuzzy query (/gmr -> /grammar) + Enter accepts cleanly and closes popup
+        // Fuzzy query (`gmr` -> `/grammar`) + Enter primes `/grammar` cleanly and closes popover
         app_entity.update(cx, |app, cx| {
             app.prompt.input.update(cx, |ed, cx| {
-                ed.set_value("/gmr", window, cx);
+                ed.set_value("", window, cx);
                 ed.focus(window, cx);
             });
-            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("/", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.prompt.command_palette_input.update(cx, |inp, cx| {
+                inp.set_value("gmr", window, cx);
+            });
+            app.on_command_palette_input_changed(window, cx);
         });
         window.render_frame(cx);
         assert_eq!(
             app_entity
                 .read(cx)
                 .prompt
-                .slash_matches
+                .command_palette_matches
                 .first()
                 .map(|s| s.cmd),
             Some("/grammar")
         );
         window.press("enter", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).prompt.slash_matches.is_empty());
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
         assert_eq!(
-            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
-            "/grammar"
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .map(|a| a.cmd),
+            Some("/grammar")
         );
+        window.press("escape", cx);
+        window.render_frame(cx);
 
         // 5. Real Escape key press exits Vim Insert -> Normal!
         app_entity.update(cx, |app, cx| {
@@ -537,17 +583,20 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
             "Explain Rust borrowing rules!"
         );
 
-        // 2. Empty prompt or trailing space MUST NOT dump unfiltered filenames/words in Predictive popup
+        // 2. Option A strict separation: Ctrl+Space on empty prompt or trailing space NEVER opens
+        //    the Command Popover AND never dumps unfiltered filenames/words into the Predictive popup!
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at_end("".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
         assert!(!app_entity.read(cx).prompt.predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at_end("Hello ".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
         assert!(!app_entity.read(cx).prompt.predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
 
         // 3. Spelling corrections appear in cursor-anchored Predictive popup & replace ONLY that word!
         let has_dict = app_entity
@@ -1240,6 +1289,98 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         cx.write_to_clipboard(ClipboardItem::new_string(" world".into()));
         window.press("ctrl-shift-v", cx);
         window.render_frame(cx);
+
+        // 7. Vim `:` Ex Tab autocomplete & docked command header priming (`:edit-i` + Tab -> `:edit-image`,
+        //    `:edit` + Tab cycles `edit-file` <-> `edit-image`, `:create-i` + Tab + Enter primes `/create-image`!)
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
+
+        // `:edit-i` + Tab completes straight to `edit-image`
+        window.input(":", cx);
+        window.render_frame(cx);
+        window.input("edit-i", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(),
+            "edit-image"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // `:edit` + Tab cycles `edit-file` -> `edit-image` and Shift+Tab cycles back to `edit-file`
+        window.input(":", cx);
+        window.render_frame(cx);
+        window.input("edit", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(),
+            "edit-file"
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(),
+            "edit-image"
+        );
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(),
+            "edit-file"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // `:create-i` + Tab + Enter primes docked `/create-image` header without wiping existing prompt draft!
+        let draft_before = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+        window.input(":", cx);
+        window.render_frame(cx);
+        window.input("create-i", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(),
+            "create-image"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        {
+            let app = app_entity.read(cx);
+            let act = app
+                .prompt
+                .armed_action
+                .as_ref()
+                .expect(":create-image must prime docked /create-image header");
+            assert_eq!(act.cmd, "/create-image");
+            assert!(act.focused_slot.is_some());
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_ref(),
+                draft_before,
+                "Priming a command via Vim :ex must preserve existing prompt draft"
+            );
+        }
+        // Pressing Enter on the primed bar drops into Prompt in Vim Insert mode!
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Insert);
+        assert!(
+            gpui_kit::Focusable::focus_handle(
+                app_entity.read(cx).prompt.input.read(cx),
+                cx
+            )
+            .is_focused(window)
+        );
+        // Clean up primed bar
+        app_entity.update(cx, |app, _| {
+            app.prompt.armed_action = None;
+        });
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "hello world"

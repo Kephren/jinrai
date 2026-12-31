@@ -301,7 +301,7 @@ pub fn compute_prose_mask_for_file(text: &str, file_path: Option<&str>) -> Vec<b
             }
         }
 
-        // Mask inline code `` `...` ``
+        // Mask inline code `` `...` `` and template placeholders like `{SUBJECT}`, `{CHAR}`, `{BG}`
         let line_bytes = raw_line.as_bytes();
         let mut i = 0usize;
         while i < line_bytes.len() {
@@ -317,6 +317,22 @@ pub fn compute_prose_mask_for_file(text: &str, file_path: Option<&str>) -> Vec<b
                 }
                 i = end;
                 continue;
+            }
+            if line_bytes[i] == b'{' {
+                let start = i;
+                let mut j = i + 1;
+                while j < line_bytes.len()
+                    && (line_bytes[j].is_ascii_alphanumeric() || line_bytes[j] == b'_')
+                {
+                    j += 1;
+                }
+                if j > start + 1 && j < line_bytes.len() && line_bytes[j] == b'}' {
+                    for b in &mut mask[offset + start..=offset + j] {
+                        *b = false;
+                    }
+                    i = j + 1;
+                    continue;
+                }
             }
             i += 1;
         }
@@ -2014,16 +2030,17 @@ pub fn check_style_guide_issues(
 
 /// Curated universal acronyms that never need first-use expansion.
 const UNIVERSAL_ACRONYMS: &[&str] = &[
-    "AI", "AM", "API", "ARR", "ASCII", "AWS", "B2B", "B2C", "CEO", "CFO", "CLI", "COO", "CPU",
-    "CSS", "CSV", "CTO", "DIY", "DM", "DNS", "DOCX", "EST", "ETA", "EU", "FAQ", "FPS", "FTP",
-    "FYI", "GB", "GBP", "GDP", "GIF", "GMT", "GPS", "GPU", "GUI", "HR", "HTML", "HTTP", "HTTPS",
-    "ID", "IDE", "IP", "IPO", "ISO", "IT", "JPEG", "JPG", "JSON", "KPI", "LAN", "LED", "LLM",
-    "LTV", "MB", "MD", "ML", "MP", "MP3", "MP4", "MRR", "MVP", "NASA", "NDA", "ODP", "ODT", "OK",
-    "OS", "PDF", "PHP", "PM", "PNG", "POV", "PPTX", "PR", "PST", "QA", "Q1", "Q2", "Q3", "Q4",
-    "QR", "RAG", "RAM", "REST", "RGB", "ROI", "RSS", "SDK", "SEO", "SKU", "SLA", "SMS", "SQL",
-    "SSD", "SSH", "SSL", "STT", "SVG", "TB", "TBD", "TLS", "TOML", "TSV", "TTS", "TV", "UI", "UK",
-    "UN", "URL", "US", "USA", "USB", "USD", "UTC", "UTF", "UX", "VIP", "VPN", "VRAM", "WAN",
-    "WEBP", "WIFI", "XLSX", "XML", "YAML", "YTD",
+    "AI", "AM", "API", "ARR", "ASCII", "AWS", "B2B", "B2C", "CEO", "CFG", "CFO", "CLI", "COO",
+    "CPU", "CSS", "CSV", "CTO", "CUDA", "DIY", "DM", "DNS", "DOCX", "EST", "ETA", "EU", "FAQ",
+    "FLUX", "FPS", "FTP", "FYI", "GB", "GBP", "GDP", "GGUF", "GIF", "GMT", "GPS", "GPU", "GPUI",
+    "GUI", "HR", "HTML", "HTTP", "HTTPS", "ID", "IDE", "IP", "IPO", "ISO", "IT", "JPEG", "JPG",
+    "JSON", "KPI", "LAN", "LED", "LLM", "LORA", "LTV", "MB", "MD", "ML", "MOSS", "MP", "MP3",
+    "MP4", "MRR", "MVP", "NASA", "NDA", "OCR", "ODP", "ODT", "OK", "OS", "PDF", "PHP", "PM",
+    "PNG", "POV", "PPTX", "PR", "PST", "QA", "Q1", "Q2", "Q3", "Q4", "QR", "QWEN", "RAG", "RAM",
+    "REST", "RGB", "ROI", "RSS", "SDK", "SDXL", "SEO", "SKU", "SLA", "SMS", "SQL", "SSD", "SSH",
+    "SSL", "STT", "SVG", "TB", "TBD", "TLS", "TOML", "TSV", "TTS", "TV", "UI", "UK", "UN", "URL",
+    "US", "USA", "USB", "USD", "UTC", "UTF", "UX", "VIP", "VPN", "VRAM", "WAN", "WEBP", "WIFI",
+    "XLSX", "XML", "YAML", "YTD",
 ];
 
 /// #5 Acronym & Jargon First-Use Checker: flags undefined 2–6 char uppercase acronyms on first

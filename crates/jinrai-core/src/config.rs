@@ -423,12 +423,17 @@ impl ComfyUiConfig {
 pub struct WorkspaceConfig {
     /// "approval" or "yolo"
     pub default_mode: String,
+    /// Parent folder for per-session workspaces (default: `<OS Documents>/jinrai`, mirroring `<Pictures>/jinrai`).
+    pub root_dir: String,
 }
 
 impl Default for WorkspaceConfig {
     fn default() -> Self {
         Self {
             default_mode: "approval".to_string(),
+            root_dir: crate::workspace::default_workspaces_root()
+                .to_string_lossy()
+                .to_string(),
         }
     }
 }

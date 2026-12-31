@@ -13,6 +13,7 @@ pub mod export;
 pub mod gallery;
 pub mod grammar;
 pub mod guide;
+pub mod image_ref;
 pub mod lexicon;
 pub mod manuscript;
 pub mod ollama;
@@ -22,6 +23,7 @@ pub mod prompt_engine;
 pub mod provider_adapters;
 pub mod providers;
 pub mod reader;
+pub mod router;
 pub mod skills;
 pub mod spell;
 pub mod storage;
@@ -52,7 +54,7 @@ pub use comfy::{
     install_sample_comfy_workflows, is_pure_rerender_active_prompt, list_comfy_workflows,
     normalize_draw_prompt_reply, parse_comfy_multiline_command, parse_edit_res_token,
     parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
-    resolve_aspect_ratio_choice, resolve_comfy_workflow, resolve_comfy_workflow_for_role,
+    prompt_has_pose_subject, resolve_aspect_ratio_choice, resolve_comfy_workflow, resolve_comfy_workflow_for_role,
     sanitize_active_comfy_prompt, sanitize_draw_render_cards, sanitize_draw_render_prompt,
     should_inject_active_comfy_prompt, strip_markdown_to_plain_text, workflows_for_role,
 };
@@ -66,7 +68,8 @@ pub use comfy_lint::{
 };
 pub use command_schema::{
     ActiveSignatureHelp, COMMAND_SCHEMAS, CommandExample, CommandRuntimeContext, CommandSchema,
-    ParamKind, ParamSpec, ValidatedLlmAction, command_examples, command_schema_signature,
+    ParamKind, ParamSpec, ValidatedLlmAction, candidates_for_command_slot, candidates_for_param,
+    command_display_label, command_examples, command_schema_signature,
     extract_validated_llm_actions, find_command_schema, inspect_command_at_cursor,
     validate_single_llm_action,
 };
@@ -142,6 +145,11 @@ pub use guide::{
     build_app_guide_catalog, build_guide_llm_system_prompt, control_tooltip,
     decode_guide_uri_component, encode_guide_uri_component, find_playbook,
     format_guide_action_link, format_guide_grounded_footer, format_instant_guide_markdown,
+};
+pub use image_ref::{
+    ImageRefAction, ImageResolution, ResolvedImageMatch, SessionImageDescriptor, derive_image_slug,
+    extract_image_time_hhmm, extract_workflow_from_filename, find_session_image_by_hint,
+    infer_image_role, resolve_image_reference,
 };
 pub use lexicon::{
     LexiconEmbedCandidate, LexiconEntry, LexiconInstallOptions, LexiconPack, LexiconProgress,
@@ -229,8 +237,9 @@ pub use reader::{
 };
 pub use skills::{
     SkillEntry, auto_feature_skills, build_effective_skill_system_message,
-    build_effective_skill_system_message_scoped, bundled_skills_dir, discover_skills_in_dirs,
-    discover_user_skills, is_diffusion_prompt_skill, parse_skill_file,
+    build_effective_skill_system_message_for_turn, build_effective_skill_system_message_scoped,
+    bundled_skills_dir, discover_skills_in_dirs, discover_user_skills, is_diffusion_prompt_skill,
+    parse_skill_file,
 };
 pub use spell::{
     JinraiSpellChecker, ProjectTerm, default_personal_dictionary_path,
@@ -274,21 +283,32 @@ pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
     path_to_file_uri, percent_decode_file_path,
 };
-pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
+pub use router::{
+    RouteInput, TurnMode, TurnRoute, append_volatile_system_context, compile_system_messages,
+    is_non_visual_false_positive_phrase, normalize_structured_table_patch_reply,
+    preferred_diffusion_skill_for_workflow, route_turn, strip_polite_imperative_prefix,
+    table_patch_json_schema,
+};
+pub use vim::{
+    VIM_EX_BUILTINS, VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode,
+    complete_vim_ex_commands,
+};
 pub use workspace::{
     BackupDiffPreview, BackupSource, DiffSummary, EditorialRedline, FileBackupEntry,
     MAX_BACKUPS_PER_FILE, ProposedFileWrite, RedlineDecision, RedlineSegment, RestoreOutcome,
-    WorkspaceFileEntry, WorkspaceMode,
-    build_starter_example_markdown, build_workspace_system_prompt, create_empty_workspace_file,
-    create_empty_workspace_files, create_file_backup_snapshot, create_session_starter_workspace,
-    create_session_starter_workspace_in, create_workspace_folder, default_session_workspace_dir,
-    default_workspaces_root, detect_natural_rollback_intent, detect_workspace_write_intent,
-    sanitize_workspace_session_slug,
-    diff_file_against_backup, extract_file_proposal, extract_file_proposal_with_fallback,
-    extract_file_proposals, extract_file_proposals_with_fallback, find_mentioned_workspace_file,
-    is_binary_workspace_path, is_valid_backup_snapshot, list_file_backups, list_workspace_files,
-    read_workspace_file, resolve_workspace_path,
-    restore_file_from_backup, strip_file_proposal_blocks, unified_diff, write_workspace_file,
+    TrashedWorkspaceFile, WORKSPACE_TRASH_DIR_NAME, WorkspaceFileEntry, WorkspaceMode,
+    build_starter_example_markdown, build_workspace_system_prompt, count_workspace_trash,
+    create_empty_workspace_file, create_empty_workspace_files, create_file_backup_snapshot,
+    create_session_starter_workspace, create_session_starter_workspace_in,
+    create_workspace_folder, default_session_workspace_dir, default_session_workspace_dir_in,
+    default_workspaces_root, delete_trashed_workspace_file, detect_natural_rollback_intent,
+    detect_workspace_write_intent, diff_file_against_backup, empty_workspace_trash,
+    extract_file_proposal, extract_file_proposal_with_fallback, extract_file_proposals,
+    extract_file_proposals_with_fallback, find_mentioned_workspace_file, is_binary_workspace_path,
+    is_valid_backup_snapshot, list_file_backups, list_workspace_files, list_workspace_trash,
+    read_workspace_file, rename_session_workspace_folder, resolve_workspace_path,
+    restore_file_from_backup, restore_trashed_workspace_file, sanitize_workspace_session_slug,
+    strip_file_proposal_blocks, trash_workspace_file, unified_diff, write_workspace_file,
     write_workspace_file_with_source,
 };
 pub use workspace_index::{

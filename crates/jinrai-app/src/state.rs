@@ -106,6 +106,9 @@ pub(crate) enum ZenCompanionTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActivePopover {
     Picker,
+    CommandPalette,
+    ActionRowDropdown,
+    ArmedActionBar,
     HelpModal,
     GlobalSearch,
     Lexicon,
@@ -116,6 +119,37 @@ pub(crate) enum ActivePopover {
     AiDrawerCompletions,
     AiDrawerSlash,
     ZenRedline,
+}
+
+/// A single parameter slot in the experimental Phase 1.4B Unified Hairline Action Row.
+#[derive(Debug, Clone)]
+pub(crate) struct ArmedActionParam {
+    pub(crate) name: &'static str,
+    pub(crate) kind: ParamKind,
+    pub(crate) required: bool,
+    pub(crate) hint: &'static str,
+    /// `None` inherits the configured default (`✦`); `Some(v)` is an explicit override.
+    pub(crate) value: Option<String>,
+}
+
+/// Active command armed in the Unified Hairline Action Row directly above Prompt.
+#[derive(Debug, Clone)]
+pub(crate) struct ArmedActionState {
+    pub(crate) cmd: &'static str,
+    pub(crate) label: String,
+    pub(crate) takes_prompt_body: bool,
+    pub(crate) body_on_newline: bool,
+    pub(crate) params: Vec<ArmedActionParam>,
+    /// Currently focused slot when navigating inside the cursor popover (`None` while typing in Prompt).
+    pub(crate) focused_slot: Option<usize>,
+    /// Whether the minimal arrowless parameter choice list is open for `focused_slot`.
+    pub(crate) dropdown_open: bool,
+    pub(crate) dropdown_items: Vec<String>,
+    pub(crate) dropdown_idx: usize,
+    pub(crate) dropdown_scroll: ScrollHandle,
+    /// Live screen bounds of each horizontal parameter slot so clicking or opening any slot's
+    /// vertical single-column dropdown anchors pixel-perfectly underneath that exact parameter.
+    pub(crate) slot_bounds: Vec<Rc<Cell<Bounds<Pixels>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -289,6 +323,10 @@ impl HelpModalKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ActiveSnippetEdit {
     Structured(String),
+    LineRange {
+        start_line: usize,
+        end_line: usize,
+    },
     MarkdownSection(String),
     MarkdownProse {
         section_slug: Option<String>,
@@ -306,6 +344,10 @@ impl ActiveSnippetEdit {
     pub(crate) fn display_label(&self, active_table: Option<&LoadedWorkbook>) -> String {
         match self {
             Self::Structured(path) => path.clone(),
+            Self::LineRange {
+                start_line,
+                end_line,
+            } => format!("lines {start_line}-{end_line}"),
             Self::MarkdownSection(slug) => slug.clone(),
             Self::MarkdownProse {
                 section_slug,
@@ -849,7 +891,7 @@ impl ModelBarMode {
 
     pub(crate) fn short_label(self) -> &'static str {
         match self {
-            Self::Llm => "LLM",
+            Self::Llm => "Chat",
             Self::Comfy => "Create",
             Self::ComfyEdit => "Edit",
             Self::ComfyPose => "Pose",
@@ -900,6 +942,19 @@ pub(crate) enum MaximizedPane {
     Timeline,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ActivePane {
+    #[default]
+    Prompt,
+    Results,
+    Document,
+    Deck,
+    Timeline,
+    Sidebar,
+    ZenCompanion,
+    ZenReference,
+}
+
 pub(crate) struct LayoutState {
     pub(crate) sidebar_open: bool,
     pub(crate) doc_col_open: bool,
@@ -913,6 +968,11 @@ pub(crate) struct LayoutState {
     pub(crate) prompt_height: f32,
     pub(crate) active_resize: Option<(ResizeKind, Point<Pixels>, f32)>,
     pub(crate) maximized_pane: Option<MaximizedPane>,
+    pub(crate) active_pane: ActivePane,
+    pub(crate) results_focus: FocusHandle,
+    pub(crate) doc_focus: FocusHandle,
+    pub(crate) sidebar_focus: FocusHandle,
+    pub(crate) zen_ref_focus: FocusHandle,
     pub(crate) workspace_body_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) zen_body_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) zen_mode: bool,
@@ -1021,6 +1081,7 @@ pub(crate) struct ResultsState {
     pub(crate) global_search_selected_idx: usize,
     pub(crate) global_search_scroll: ScrollHandle,
     pub(crate) global_search_input: Entity<InputState>,
+    pub(crate) global_search_debounce_seq: u64,
     pub(crate) thinking_overrides: HashMap<String, bool>,
     pub(crate) error_details_expanded: std::collections::HashSet<String>,
     pub(crate) render_prompt_expanded: std::collections::HashSet<String>,
@@ -1031,6 +1092,9 @@ pub(crate) struct ResultsState {
     pub(crate) pending_llm_actions: Vec<ValidatedLlmAction>,
     pub(crate) turn_actions_popover: Option<String>,
     pub(crate) cached_transcript_raw: String,
+    pub(crate) cached_static_prefix_sig: u64,
+    pub(crate) cached_static_prefix_md: String,
+    pub(crate) streaming_flush_scheduled: bool,
 }
 
 /// Persistent interactive hover card target for either a Grammar/Style note or a Spelling typo
@@ -1117,7 +1181,6 @@ pub(crate) struct PromptState {
     pub(crate) slash_matches: Vec<&'static SlashCommandSpec>,
     pub(crate) slash_selected_idx: usize,
     pub(crate) slash_scroll: ScrollHandle,
-    pub(crate) slash_size: (f32, f32),
     pub(crate) predictive_popup_open: bool,
     pub(crate) predictive_items: Vec<CompletionItem>,
     pub(crate) predictive_selected_idx: usize,
@@ -1129,16 +1192,20 @@ pub(crate) struct PromptState {
     pub(crate) cached_doc_structures: Vec<String>,
     pub(crate) cached_file_structures: HashMap<String, Vec<String>>,
     pub(crate) cached_comfy_images: Vec<String>,
+    pub(crate) session_images: Vec<SessionImageDescriptor>,
     pub(crate) spell_enabled: bool,
     pub(crate) spell_checker: Arc<Mutex<JinraiSpellChecker>>,
     pub(crate) spell_decorations: TextDecorationCollection,
     pub(crate) grammar_decorations: TextDecorationCollection,
     pub(crate) last_underline_count: usize,
     pub(crate) last_underline_text: String,
+    pub(crate) last_underline_cursor: usize,
     pub(crate) last_personal_word_count: usize,
     pub(crate) last_spell_ranges: Vec<std::ops::Range<usize>>,
     pub(crate) last_grammar_ranges: Vec<(std::ops::Range<usize>, GrammarSeverity)>,
     pub(crate) last_underline_dark_mode: bool,
+    pub(crate) editor_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) doc_preview_debounce_seq: u64,
     pub(crate) grammar_enabled: bool,
     pub(crate) grammar_mode: GrammarMode,
     pub(crate) grammar_dialect: GrammarDialect,
@@ -1175,9 +1242,29 @@ pub(crate) struct PromptState {
     pub(crate) preflight_target_is_prompt: bool,
     /// Phase 1.2: Live IDE-style typed signature help for the slash command under cursor.
     pub(crate) active_signature_help: Option<ActiveSignatureHelp>,
+    /// Phase 1.4B: Cursor-anchored `Ctrl+K` / whitespace-`Ctrl+Space` Command & Parameter Popover.
+    pub(crate) command_palette_open: bool,
+    pub(crate) command_palette_browse_all: bool,
+    pub(crate) command_palette_opened_by_slash: bool,
+    pub(crate) command_palette_in_params: bool,
+    /// Frozen on open: `(anchor_point, max_body_height_px, open_below_cursor)` so typing/filtering
+    /// never causes the popover or its input bar to jump around.
+    pub(crate) command_palette_anchor: Option<(Point<Pixels>, f32, bool)>,
+    pub(crate) command_palette_input: Entity<InputState>,
+    pub(crate) command_palette_matches: Vec<&'static SlashCommandSpec>,
+    pub(crate) command_palette_idx: usize,
+    pub(crate) command_palette_scroll: ScrollHandle,
+    /// Armed command parameters (edited inside the cursor popover; tiny badge next to Send).
+    pub(crate) armed_action: Option<ArmedActionState>,
+    pub(crate) armed_action_focus: FocusHandle,
+    pub(crate) armed_action_dropdown_input: Entity<InputState>,
     pub(crate) vim_enabled: bool,
     pub(crate) vim: VimEngine,
     pub(crate) vim_cmd_input: Entity<InputState>,
+    pub(crate) vim_cmd_tab_seed: Option<String>,
+    pub(crate) vim_cmd_tab_matches: Vec<String>,
+    pub(crate) vim_cmd_tab_idx: usize,
+    pub(crate) vim_cmd_tab_applying: bool,
     pub(crate) vim_undo_stack: Vec<(String, usize)>,
     pub(crate) vim_redo_stack: Vec<(String, usize)>,
     pub(crate) editing_turn: Option<(String, i64, usize)>,
@@ -1611,6 +1698,10 @@ pub(crate) struct WorkspaceState {
     pub(crate) dir: Option<PathBuf>,
     pub(crate) mode: WorkspaceMode,
     pub(crate) files: Vec<WorkspaceFileEntry>,
+    pub(crate) trash_view: bool,
+    pub(crate) trash_items: Vec<TrashedWorkspaceFile>,
+    pub(crate) trash_count: usize,
+    pub(crate) empty_trash_confirm: bool,
     pub(crate) active_doc: Option<String>,
     pub(crate) panel_open: bool,
     pub(crate) panel_scroll: ScrollHandle,
@@ -1851,6 +1942,12 @@ pub(crate) enum TimelineMenuTarget {
     },
 }
 
+pub(crate) struct WorkspaceContextMenuState {
+    pub(crate) rel_path: String,
+    pub(crate) trash_path: Option<PathBuf>,
+    pub(crate) position: Point<Pixels>,
+}
+
 pub(crate) struct TimelineContextMenuState {
     pub(crate) target: TimelineMenuTarget,
     pub(crate) position: Point<Pixels>,
@@ -1859,7 +1956,6 @@ pub(crate) struct TimelineContextMenuState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PopoverResizeKind {
     History,
-    Slash,
     Predictive,
     Picker(PickerKind),
 }
@@ -1999,6 +2095,7 @@ pub(crate) struct OverlaysState {
     pub(crate) word_web_context_menu: Option<WordWebContextMenuState>,
     pub(crate) spark_context_menu: Option<SparkContextMenuState>,
     pub(crate) timeline_context_menu: Option<TimelineContextMenuState>,
+    pub(crate) workspace_context_menu: Option<WorkspaceContextMenuState>,
     pub(crate) swallow_pointer_until_up: bool,
     pub(crate) last_image_click: Option<(PathBuf, std::time::Instant, Point<Pixels>)>,
     pub(crate) global_online_confirm_open: bool,
@@ -2020,6 +2117,9 @@ pub(crate) struct OverlaysState {
     pub(crate) swallow_next_keydown: bool,
     pub(crate) about_modal_open: bool,
     pub(crate) pending_delete_turn: Option<(String, usize, String)>,
+    /// Confirmation modal before forking a session from a turn:
+    /// `(turn_id, entry_num, preview, optional (seed_prompt, status_label))`.
+    pub(crate) pending_fork_turn: Option<(String, usize, String, Option<(String, String)>)>,
     pub(crate) pending_delete_session: Option<(String, String, usize)>,
     pub(crate) pending_delete_provider: Option<(ProvidersModalTab, String, String)>,
     pub(crate) pending_clear_history: Option<(String, usize)>,

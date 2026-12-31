@@ -399,12 +399,12 @@ impl JinraiApp {
             }
         }
 
-        // Also surface Workspace .jinrai-backups/ snapshots for the active document (if any)
+        // Also surface Workspace .jinrai-backups/ snapshots for the active document (cached — zero per-frame read_dir)
         if let (Some(root), Some(rel)) = (
             self.workspace.dir.as_deref(),
             self.workspace.active_doc.as_deref(),
-        ) && let Ok(backups) = list_file_backups(root, rel)
-        {
+        ) {
+            let backups = list_file_backups_cached(root, rel);
             for (idx, b) in backups.into_iter().take(6).enumerate() {
                 out.push(PastMilestoneKind::FileBackup {
                     rel_path: rel.to_string(),
@@ -1643,6 +1643,9 @@ impl JinraiApp {
             .id("jinrai-timeline-strip")
             .test_support()
             .track_focus(&self.layout.timeline_focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.layout.active_pane = ActivePane::Timeline;
+            }))
             .w_full()
             .flex()
             .flex_col()

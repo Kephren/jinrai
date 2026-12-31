@@ -153,6 +153,7 @@ fn phase4_workspace_manager_inline_diff_and_file_editor(cx: &mut TestAppContext)
 }
 
 
+
 #[gpui_kit::test]
 fn manuscript_scaffold_prose_radar_continuity_export_and_footer(cx: &mut TestAppContext) {
     let _ = cx.update(|cx| {
@@ -285,6 +286,7 @@ fn manuscript_scaffold_prose_radar_continuity_export_and_footer(cx: &mut TestApp
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
 
 
 #[gpui_kit::test]
@@ -638,6 +640,7 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
 
 
 #[gpui_kit::test]
@@ -1006,6 +1009,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
 }
 
 
+
 #[gpui_kit::test]
 fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
     cx: &mut TestAppContext,
@@ -1252,6 +1256,7 @@ fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
 }
 
 
+
 #[gpui_kit::test]
 fn phase12_polished_pdf_and_html_export_presets_and_preview(cx: &mut TestAppContext) {
     let _ = cx.update(|cx| {
@@ -1395,6 +1400,7 @@ fn phase12_polished_pdf_and_html_export_presets_and_preview(cx: &mut TestAppCont
 }
 
 
+
 #[gpui_kit::test]
 fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppContext) {
     let _ = cx.update(|cx| {
@@ -1531,6 +1537,7 @@ fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppCo
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
 
 
 #[gpui_kit::test]
@@ -1760,6 +1767,7 @@ fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
 
 #[gpui_kit::test]
 fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppContext) {
@@ -2017,6 +2025,7 @@ fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppConte
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
 
 #[gpui_kit::test]
 fn zen_proofread_real_diffs_anti_hallucination_noop_and_yolo_sync(cx: &mut TestAppContext) {
@@ -2394,6 +2403,7 @@ fn zen_proofread_real_diffs_anti_hallucination_noop_and_yolo_sync(cx: &mut TestA
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+
 #[gpui_kit::test]
 fn zen_theme_button_and_working_vs_reference_docs_with_ai_context(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
@@ -2767,6 +2777,7 @@ fn zen_theme_button_and_working_vs_reference_docs_with_ai_context(cx: &mut TestA
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+
 #[gpui_kit::test]
 fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
     cx: &mut TestAppContext,
@@ -3129,6 +3140,7 @@ fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
 
 #[gpui_kit::test]
 fn phase30b_smart_ai_drawer_prompt_selection_doc_approval_and_zen_scratchpad(
@@ -3657,6 +3669,657 @@ fn phase30b_smart_ai_drawer_prompt_selection_doc_approval_and_zen_scratchpad(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+
+#[gpui_kit::test]
+fn auto_session_workspace_creation_rename_and_zero_file_write_warning(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_auto_ws_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    // Mock Ollama server that replies claiming it saved files WITHOUT emitting any `jinrai-file` blocks
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let (mock_url, captured_bodies) = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let addr = format!("127.0.0.1:{port}");
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_srv = captured.clone();
+        rt.spawn(async move {
+            let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let cap = captured_srv.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut req_buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let mut header_end: Option<usize> = None;
+                    let mut content_len: usize = 0;
+                    while let Ok(n) = stream.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        req_buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            let h_end = pos + 4;
+                            header_end = Some(h_end);
+                            let hdr = String::from_utf8_lossy(&req_buf[..h_end]);
+                            for line in hdr.lines() {
+                                if let Some(rest) = line.strip_prefix("content-length:").or_else(|| line.strip_prefix("Content-Length:")) {
+                                    content_len = rest.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(h_end) = header_end
+                            && req_buf.len() >= h_end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let req_str = String::from_utf8_lossy(&req_buf).to_string();
+                    cap.lock().unwrap().push(req_str);
+                    let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Done! I saved all the files to your workspace.\"},\"done\":true,\"eval_count\":12}\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), captured)
+    };
+
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.ollama.default_url = mock_url.clone();
+    cfg.providers.normalize(&mock_url);
+    if let Some(p) = cfg
+        .providers
+        .llm
+        .iter_mut()
+        .find(|p| p.id == cfg.providers.default_llm_id)
+    {
+        p.base_url = mock_url.clone();
+    }
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Pose", &mock_url, "qwen3.5:27b")
+        .unwrap();
+    let _ = store.touch_session_accessed(&s1.id);
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    // 1. Startup auto-creates & attaches `<workspaces_root>/pose/` cleanly inside tmp_dir
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let ws_dir = app_entity
+            .read(cx)
+            .workspace
+            .dir
+            .clone()
+            .expect("active session must auto-attach per-session workspace");
+        assert!(ws_dir.is_dir(), "auto workspace folder must exist on disk");
+        assert!(
+            ws_dir.starts_with(tmp_dir.join("workspaces")),
+            "tests must isolate auto workspaces inside tmp_dir, got {}",
+            ws_dir.display()
+        );
+        assert_eq!(ws_dir.file_name().and_then(|n| n.to_str()), Some("pose"));
+        assert!(!app_entity.read(cx).layout.doc_col_open);
+
+        // 2. Creating a new session auto-creates its own folder & renaming migrates it
+        app_entity.update(cx, |app, cx| {
+            app.create_new_session(window, cx);
+        });
+        window.render_frame(cx);
+        let new_ws = app_entity
+            .read(cx)
+            .workspace
+            .dir
+            .clone()
+            .expect("new session must auto-create workspace");
+        assert!(new_ws.is_dir());
+        assert_ne!(new_ws, ws_dir);
+
+        app_entity.update(cx, |app, cx| {
+            app.rename_input.update(cx, |inp, cx| {
+                inp.set_value("Bodybuilding Notes", window, cx);
+            });
+            app.commit_rename_session(window, cx);
+        });
+        window.render_frame(cx);
+        let renamed_ws = app_entity.read(cx).workspace.dir.clone().unwrap();
+        assert_eq!(
+            renamed_ws.file_name().and_then(|n| n.to_str()),
+            Some("bodybuilding-notes")
+        );
+        assert!(renamed_ws.is_dir());
+        assert!(!new_ws.exists(), "old auto-created folder must migrate on rename");
+
+        // 3. Natural-language multi-file creation routes to WorkspaceEdit + warns if LLM emits 0 blocks
+        let prompt_text = "create a bunch of sample files xlsx, markdown, json, etc with topics of bodybuilding";
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(prompt_text, window, cx);
+            });
+        });
+        window.render_frame(cx);
+        let route = app_entity
+            .read(cx)
+            .route_live_turn(prompt_text, IntentOverride::Auto);
+        assert!(
+            matches!(route.mode, TurnMode::WorkspaceEdit { .. }),
+            "plural sample file request must route to WorkspaceEdit, got {:?}",
+            route.mode
+        );
+        assert!(route.include_workspace_write_skill);
+
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Wait for mock LLM turn to finish
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let busy = cx
+            .update_window(window_handle.into(), |_, _, cx| app_entity.read(cx).llm.busy)
+            .unwrap();
+        if !busy {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let app = app_entity.read(cx);
+        let bodies = captured_bodies.lock().unwrap();
+        assert!(
+            bodies.iter().any(|b| b.contains("jinrai-file") && b.contains("bodybuilding-notes")),
+            "LLM request must include jinrai-file instructions and real workspace folder path when WorkspaceEdit is armed"
+        );
+        assert!(
+            bodies.iter().all(|b| !b.contains("inside a local Planning Workspace")),
+            "LLM request must not use fictional Planning Workspace label"
+        );
+        assert!(
+            app.turns
+                .iter()
+                .any(|t| t.role == "error" && t.content.contains("0 files were written")),
+            "Must warn explicitly when LLM replies without jinrai-file blocks"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn doc_double_click_broken_file_fallback_header_empty_tail_and_shift_yank(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_doc_dblclick_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // 1. Small broken JSON (<= 250 lines): missing comma on line 2
+    let broken_small = "{\n  \"name\": \"Jinrai\"\n  \"version\": 1\n}\n";
+    std::fs::write(ws_dir.join("broken_small.json"), broken_small).unwrap();
+
+    // 2. Large broken JSON (> 250 lines): missing comma near line 280
+    let mut big_lines: Vec<String> = vec!["{".to_string()];
+    for i in 1..=300 {
+        let comma = if i == 280 || i == 300 { "" } else { "," };
+        big_lines.push(format!("  \"k{i}\": {i}{comma}"));
+    }
+    big_lines.push("}".to_string());
+    std::fs::write(ws_dir.join("broken_large.json"), big_lines.join("\n") + "\n").unwrap();
+
+    // 3. Markdown file with multiple sections
+    let md_text = "# Intro\n\nOpening line.\n\n## Details\n\nDetailed section body.\n";
+    std::fs::write(ws_dir.join("guide.md"), md_text).unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Docs", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let _ = store.update_session_workspace(
+        &sess.id,
+        Some(&ws_dir.to_string_lossy()),
+        true,
+        Some("broken_small.json"),
+    );
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    let dbl_click_at = |window: &mut Window, pos: Point<Pixels>, shift: bool, cx: &mut App| {
+        let mods = gpui_kit::Modifiers {
+            shift,
+            ..gpui_kit::Modifiers::default()
+        };
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: mods,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: mods,
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+    };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // --- 1. Small broken JSON: red error banner click opens full raw file & commits fix ---
+        assert!(
+            app_entity
+                .read(cx)
+                .doc
+                .active_structured
+                .as_ref()
+                .is_some_and(|d| !d.validation.is_valid())
+        );
+        assert!(window.find("jinrai-structured-error-banner").visible());
+        window.click("jinrai-structured-error-banner", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.workspace.editing_file.as_deref(), Some("broken_small.json"));
+            assert!(
+                app.workspace.editing_snippet.is_none(),
+                "Small broken JSON must open full file in Prompt"
+            );
+            assert_eq!(app.prompt.input.read(cx).value().as_str(), broken_small);
+        }
+        // Cancel, then verify double-clicking a broken line also falls back to full raw file
+        app_entity.update(cx, |app, cx| app.cancel_edit_ws_file(window, cx));
+        window.render_frame(cx);
+        let line3_pos = window.find("structured-line-3").bounds().center();
+        dbl_click_at(window, line3_pos, false, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.editing_file.as_deref(),
+            Some("broken_small.json")
+        );
+        assert!(app_entity.read(cx).workspace.editing_snippet.is_none());
+
+        // Fix the missing comma & commit via Ctrl+Enter
+        let fixed_small = "{\n  \"name\": \"Jinrai\",\n  \"version\": 1\n}\n";
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(fixed_small, window, cx);
+            });
+        });
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .doc
+                .active_structured
+                .as_ref()
+                .is_some_and(|d| d.validation.is_valid()),
+            "Fixed small JSON must now validate cleanly"
+        );
+
+        // --- 2. Valid JSON: empty tail double-click & Shift+double-click yank FULL file ---
+        assert!(window.find("jinrai-structured-empty-tail").visible());
+        let tail_pos = window.find("jinrai-structured-empty-tail").bounds().center();
+        dbl_click_at(window, tail_pos, false, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.editing_file.as_deref(),
+            Some("broken_small.json")
+        );
+        assert!(
+            app_entity.read(cx).workspace.editing_snippet.is_none(),
+            "Double-clicking empty tail below lines must yank full file"
+        );
+        app_entity.update(cx, |app, cx| app.cancel_edit_ws_file(window, cx));
+        window.render_frame(cx);
+
+        let line2_pos = window.find("structured-line-2").bounds().center();
+        dbl_click_at(window, line2_pos, true, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.editing_file.as_deref(),
+            Some("broken_small.json")
+        );
+        assert!(
+            app_entity.read(cx).workspace.editing_snippet.is_none(),
+            "Shift+double-click on a structured line must yank full file"
+        );
+        app_entity.update(cx, |app, cx| app.cancel_edit_ws_file(window, cx));
+        window.render_frame(cx);
+
+        // --- 3. Large broken JSON (> 250 lines): opens ±15 raw LineRange window & splices cleanly ---
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("broken_large.json", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-structured-error-banner").visible());
+        window.click("jinrai-structured-error-banner", cx);
+        window.render_frame(cx);
+        let (start_ln, end_ln) = match app_entity.read(cx).workspace.editing_snippet {
+            Some(ActiveSnippetEdit::LineRange {
+                start_line,
+                end_line,
+            }) => (start_line, end_line),
+            ref other => panic!(
+                "Large broken JSON must open LineRange raw window, got {:?}",
+                other
+            ),
+        };
+        assert!(end_ln - start_ln <= 32, "Window must be bounded ±15 lines");
+        let patched_win = app_entity
+            .read(cx)
+            .prompt
+            .input
+            .read(cx)
+            .value()
+            .to_string()
+            .replace("\"k280\": 280\n", "\"k280\": 280,\n");
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(patched_win, window, cx);
+            });
+        });
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .doc
+                .active_structured
+                .as_ref()
+                .is_some_and(|d| d.validation.is_valid()),
+            "Splicing raw LineRange fix in large JSON must make full file valid"
+        );
+        let disk_large = std::fs::read_to_string(ws_dir.join("broken_large.json")).unwrap();
+        assert!(disk_large.contains("\"k1\": 1,"));
+        assert!(disk_large.contains("\"k280\": 280,"));
+        assert!(disk_large.contains("\"k300\": 300\n"));
+
+        // --- 4. Markdown with active section: header spacer, breadcrumb spacer & Shift+dbl-click yank full file ---
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("guide.md", Some(window), cx);
+            app.doc.active_md_section = Some(1); // `#details`
+            app.sync_doc_views(Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        // Plain double-click on Markdown body still yanks the focused section
+        let md_pos = window.find("jinrai-doc-text-surface").bounds().center();
+        dbl_click_at(window, md_pos, false, cx);
+        window.render_frame(cx);
+        assert!(
+            matches!(
+                app_entity.read(cx).workspace.editing_snippet,
+                Some(ActiveSnippetEdit::MarkdownSection(_))
+            ),
+            "Plain double-click with active section must still yank section"
+        );
+        app_entity.update(cx, |app, cx| app.cancel_edit_ws_file(window, cx));
+        window.render_frame(cx);
+
+        // Shift+double-click on Markdown body yanks full file even with active section
+        app_entity.update(cx, |app, cx| {
+            app.doc.active_md_section = Some(1);
+            app.sync_doc_views(Some(window), cx);
+        });
+        window.render_frame(cx);
+        dbl_click_at(window, md_pos, true, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.editing_file.as_deref(), Some("guide.md"));
+        assert!(
+            app_entity.read(cx).workspace.editing_snippet.is_none(),
+            "Shift+double-click on Markdown must yank full file"
+        );
+        app_entity.update(cx, |app, cx| app.cancel_edit_ws_file(window, cx));
+        window.render_frame(cx);
+
+        // Double-click Document header spacer yanks full file
+        let hdr_pos = window.find("jinrai-doc-header-spacer").bounds().center();
+        dbl_click_at(window, hdr_pos, false, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.editing_file.as_deref(), Some("guide.md"));
+        assert!(
+            app_entity.read(cx).workspace.editing_snippet.is_none(),
+            "Double-clicking Document header spacer must yank full file"
+        );
+        app_entity.update(cx, |app, cx| app.cancel_edit_ws_file(window, cx));
+        window.render_frame(cx);
+
+        // Double-click top Breadcrumb bar spacer yanks full file
+        let crumb_pos = window.find("jinrai-doc-breadcrumb-spacer").bounds().center();
+        dbl_click_at(window, crumb_pos, false, cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.editing_file.as_deref(), Some("guide.md"));
+        assert!(
+            app_entity.read(cx).workspace.editing_snippet.is_none(),
+            "Double-clicking top Breadcrumb bar spacer must yank full file"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn workspace_context_menu_and_recoverable_trash_flow(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_ws_ctx_trash_ui_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(ws_dir.join("alpha.md"), "# Alpha\n\nFirst draft.").unwrap();
+    std::fs::write(ws_dir.join("beta.md"), "# Beta\n\nSecond draft.").unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.workspace.dir = Some(ws_dir.clone());
+            app.layout.doc_col_open = true;
+            app.refresh_workspace_files();
+            app.open_workspace_doc("alpha.md", Some(window), cx);
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        let right_click_at = |window: &mut Window, pos: Point<Pixels>, cx: &mut App| {
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: pos,
+                    modifiers: gpui_kit::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        };
+
+        window.render_frame(cx);
+
+        // 1. Right-clicking inside the Document body opens the Document Context Menu (not header!)
+        let doc_pos = window.find("jinrai-doc-text-surface").bounds().center();
+        right_click_at(window, doc_pos, cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-ws-context-menu").visible());
+        assert!(
+            window.try_find("ws-ctx-open").is_none(),
+            "Redundant 'Open Document' must be hidden when right-clicking the already-open document"
+        );
+        assert!(window.find("ws-ctx-edit").visible());
+        assert!(window.find("ws-ctx-toggle-raw").visible());
+        assert!(window.find("ws-ctx-zen").visible());
+        assert!(window.find("ws-ctx-sec-context").visible());
+        assert!(window.find("ws-ctx-pin").visible());
+        assert!(window.find("ws-ctx-tag").visible());
+        assert!(window.find("ws-ctx-sec-file").visible());
+        assert!(window.find("ws-ctx-copy-content").visible());
+        assert!(window.find("ws-ctx-copy-path").visible());
+        assert!(window.find("ws-ctx-trash").visible());
+
+        // Pin via context menu
+        window.click("ws-ctx-pin", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-ws-context-menu").is_none());
+        assert!(
+            app_entity
+                .read(cx)
+                .workspace
+                .pinned_context
+                .iter()
+                .any(|p| p.rel_path == "alpha.md")
+        );
+
+        // 2. Open Workspace modal, right-click alpha.md row, and Move to Trash
+        app_entity.update(cx, |app, cx| {
+            app.workspace.panel_open = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let row0_pt = window.find("ws-file-row-0").bounds().center();
+        right_click_at(window, row0_pt, cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-ws-context-menu").visible());
+        window.click("ws-ctx-trash", cx);
+        window.render_frame(cx);
+
+        assert!(!ws_dir.join("alpha.md").exists());
+        assert_eq!(app_entity.read(cx).workspace.trash_count, 1);
+        assert!(
+            !app_entity
+                .read(cx)
+                .workspace
+                .pinned_context
+                .iter()
+                .any(|p| p.rel_path == "alpha.md"),
+            "Moving a pinned file to Trash must automatically clear its context pin"
+        );
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("beta.md"),
+            "Trashing the active doc must cleanly advance active_doc to the next available file"
+        );
+
+        // 3. Switch to Trash view inside Workspace modal, right-click trashed row, and Restore
+        window.click("ws-trash-toggle-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).workspace.trash_view);
+        assert!(window.find("ws-trash-row-0").visible());
+        let trash_pt = window.find("ws-trash-row-0").bounds().center();
+        right_click_at(window, trash_pt, cx);
+        window.render_frame(cx);
+        assert!(window.find("ws-ctx-restore").visible());
+        assert!(window.find("ws-ctx-perm-delete").visible());
+
+        window.click("ws-ctx-restore", cx);
+        window.render_frame(cx);
+        assert!(ws_dir.join("alpha.md").is_file());
+        assert_eq!(app_entity.read(cx).workspace.trash_count, 0);
+        assert!(!app_entity.read(cx).workspace.trash_view);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 
 
 

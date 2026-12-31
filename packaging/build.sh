@@ -10,12 +10,14 @@ set -euo pipefail
 # Usage:
 #   ./packaging/build.sh                  # Auto-bump <build> + sync manifests + cargo build --release
 #   ./packaging/build.sh --install        # Same + install locally on Linux (~/.local/bin/jinrai)
+#   ./packaging/build.sh --minor          # Increment <minor> (new phase) + <build> + sync manifests
 #   ./packaging/build.sh --no-bump        # Sync manifests & build current Cargo.toml version as-is
-#   ./packaging/build.sh --bump-only      # Bump <build> & sync all 4 manifests + Cargo.lock only
+#   ./packaging/build.sh --bump-only      # Bump & sync all 4 manifests + Cargo.lock only
 #   ./packaging/build.sh -- <cargo args>  # Forward extra arguments to `cargo build --release`
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUMP=1
+BUMP_MINOR=0
 INSTALL=0
 BUILD=1
 EXTRA_ARGS=()
@@ -24,6 +26,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-bump)
       BUMP=0
+      shift
+      ;;
+    --minor)
+      BUMP_MINOR=1
       shift
       ;;
     --install)
@@ -35,7 +41,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '3,16p' "${BASH_SOURCE[0]}"
+      sed -n '3,17p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     --)
@@ -52,12 +58,17 @@ done
 
 CURRENT_VER="$(awk -F'"' '/^version *=/{print $2; exit}' "$ROOT_DIR/Cargo.toml")"
 IFS='.' read -r CUR_MAJ CUR_MIN CUR_PAT <<< "$CURRENT_VER"
+if [[ "$BUMP_MINOR" -eq 1 ]]; then
+  NEXT_MIN=$((CUR_MIN + 1))
+else
+  NEXT_MIN="$CUR_MIN"
+fi
 if [[ "$BUMP" -eq 1 ]]; then
   NEXT_BUILD=$((CUR_PAT + 1))
 else
   NEXT_BUILD="$CUR_PAT"
 fi
-VERSION="${CUR_MAJ}.${CUR_MIN}.${NEXT_BUILD}"
+VERSION="${CUR_MAJ}.${NEXT_MIN}.${NEXT_BUILD}"
 
 python3 - "$ROOT_DIR" "$VERSION" <<'PY'
 import pathlib, re, sys

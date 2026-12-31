@@ -354,17 +354,19 @@ impl JinraiApp {
 
     /// Infinite-scroll trigger: automatically loads the next batch of renders & hydrates their
     /// background thumbnails as the user scrolls near the bottom of what is currently loaded.
-    pub(crate) fn sync_deck_scroll_state(&mut self, cx: &mut Context<Self>) {
+    /// Returns `true` ONLY when `visible_limit` actually changed so scroll ticks don't force
+    /// redundant full-app `render()` passes!
+    pub(crate) fn sync_deck_scroll_state(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.layout.collage_mode || self.deck.view != DeckViewMode::Grid {
-            return;
+            return false;
         }
         let total = self.deck.items.len();
         if self.deck.visible_limit >= total {
-            return;
+            return false;
         }
         let viewport_h = self.deck.grid_viewport_h.get();
         if viewport_h <= 10.0 {
-            return;
+            return false;
         }
         let max_y: f32 = self.deck.scroll.max_offset().y.into();
         let off_y: f32 = self.deck.scroll.offset().y.into();
@@ -372,13 +374,18 @@ impl JinraiApp {
         let dist_from_bottom = (max_y - scrolled_down).max(0.0);
 
         if max_y <= 1.0 || dist_from_bottom <= 240.0 {
-            self.deck.visible_limit = self
+            let next = self
                 .deck
                 .visible_limit
                 .saturating_add(DECK_PAGE_SIZE)
                 .min(total);
-            self.hydrate_visible_deck_items(cx);
+            if next != self.deck.visible_limit {
+                self.deck.visible_limit = next;
+                self.hydrate_visible_deck_items(cx);
+                return true;
+            }
         }
+        false
     }
 
     /// Ensures the currently selected Compare A/B slots have parsed PNG metadata and cached
@@ -603,6 +610,7 @@ impl JinraiApp {
         } else {
             self.deck.compare_a = Some(path);
         }
+        self.sync_session_image_slots();
         let slot = if is_b { "B" } else { "A" };
         if open_compare && self.deck.compare_a.is_some() && self.deck.compare_b.is_some() {
             self.deck.view = DeckViewMode::Compare;
@@ -618,6 +626,7 @@ impl JinraiApp {
         } else {
             self.deck.compare_a = None;
         }
+        self.sync_session_image_slots();
         let slot = if is_b { "B" } else { "A" };
         self.status_text = SharedString::from(format!("Unassigned Compare slot {slot}"));
         cx.notify();
@@ -831,13 +840,11 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let ov = RenderOverrides {
-            workflow: wf,
-            ..Default::default()
-        };
+        // Inherit the current top-row workflow & settings for this role rather than forcing the
+        // image's historical workflow override.
         self.dispatch_mode_aware_comfy_rerender(
             prompt,
-            ov,
+            RenderOverrides::default(),
             Some(role),
             Some(item.path.clone()),
             None,
@@ -846,17 +853,41 @@ impl JinraiApp {
     }
 
     /// Resolves a Compare slot path into a full [`DeckItem`] (even if the image belongs to another
-    /// scope than the current Deck filter).
+    /// scope than the current Deck filter), using a short-TTL cache so `render()` never parses PNG
+    /// headers or calls `fs::metadata` repeatedly on every frame.
     pub(crate) fn resolve_deck_item_by_path(&self, path: &std::path::Path) -> Option<DeckItem> {
+        static OUT_OF_SCOPE_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<HashMap<PathBuf, (Instant, Option<DeckItem>)>>,
+        > = std::sync::OnceLock::new();
+
         if let Some(found) = self.deck.items.iter().find(|it| it.path == path) {
             let mut cloned = found.clone();
-            if !cloned.meta_loaded {
-                cloned.meta = extract_png_comfy_meta(path);
+            if !cloned.meta_loaded
+                && let Some(cached) = self.deck.meta_cache.get(&(
+                    cloned.path.clone(),
+                    cloned.mtime_secs,
+                    cloned.size_bytes,
+                ))
+            {
+                cloned.meta = cached.clone();
                 cloned.meta_loaded = true;
             }
             return Some(cloned);
         }
+        let cache = OUT_OF_SCOPE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        if let Ok(map) = cache.lock()
+            && let Some((ts, cached)) = map.get(path)
+            && ts.elapsed() < Duration::from_secs(3)
+        {
+            return cached.clone().map(|mut it| {
+                it.starred = self.deck.stars.contains(&it.rel_key);
+                it
+            });
+        }
         if !path.is_file() {
+            if let Ok(mut map) = cache.lock() {
+                map.insert(path.to_path_buf(), (Instant::now(), None));
+            }
             return None;
         }
         let fs_meta = std::fs::metadata(path).ok()?;
@@ -892,7 +923,7 @@ impl JinraiApp {
             .as_deref()
             .and_then(|td| lookup_cached_thumbnail(path, td, self.config.comfyui.thumb_px))
             .or_else(|| (size_bytes <= 150_000).then(|| path.to_path_buf()));
-        Some(DeckItem {
+        let item = DeckItem {
             path: path.to_path_buf(),
             thumb_path,
             rel_key,
@@ -904,7 +935,14 @@ impl JinraiApp {
             in_trash,
             meta_loaded: true,
             meta,
-        })
+        };
+        if let Ok(mut map) = cache.lock() {
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.insert(path.to_path_buf(), (Instant::now(), Some(item.clone())));
+        }
+        Some(item)
     }
 
     /// Returns the fallback prompt source when Matrix's dedicated prompt box is blank:
@@ -1124,6 +1162,7 @@ impl JinraiApp {
                 }
                 self.deck.selects_dirty = true;
                 self.refresh_deck_items();
+                self.refresh_predictive_sources();
                 if !cfg!(test) {
                     self.refresh_deck_items_async(cx);
                 }
@@ -1143,7 +1182,7 @@ impl JinraiApp {
                     {
                         self.start_edit_image_from_path(last, w, cx);
                         self.status_text = SharedString::from(format!(
-                            "Imported {fname} into Gallery — Image Edit armed"
+                            "Imported {fname} into Gallery — Image Edit primed"
                         ));
                     } else if imported.len() == 1 {
                         self.status_text = SharedString::from(format!(
@@ -1474,6 +1513,9 @@ impl JinraiApp {
             .id("jinrai-deck-pane")
             .test_support()
             .track_focus(&self.deck.focus_handle)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.layout.active_pane = ActivePane::Deck;
+            }))
             .relative()
             .size_full()
             .flex()
@@ -1713,8 +1755,9 @@ impl JinraiApp {
                 }
             })
             .on_scroll(cx.listener(|this, _ev: &ScrollEvent, _, cx| {
-                this.sync_deck_scroll_state(cx);
-                cx.notify();
+                if this.sync_deck_scroll_state(cx) {
+                    cx.notify();
+                }
             }))
             .p_2()
             .pr_3()
@@ -2240,7 +2283,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Ellipsis))
-                                        .tooltip("Image actions (or right-click image)\nCopy, Active Prompt, Edit, Upscale, Compare, Trash")
+                                        .tooltip("Image actions (or right-click image)\nCopy, Active Directive, Edit, Upscale, Compare, Trash")
                                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                             this.open_image_context_menu(
                                                 path_more.clone(),
@@ -3265,7 +3308,7 @@ impl JinraiApp {
                                             .tooltip(if let Some((_, src)) = fallback_src.as_ref() {
                                                 compact_tooltip(format!("Yank {src} into Matrix editor"))
                                             } else {
-                                                "Yank Active Prompt into Matrix editor (none yet)".to_string()
+                                                "Yank Active Directive into Matrix editor (none yet)".to_string()
                                             })
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 if let Some((text, src)) =

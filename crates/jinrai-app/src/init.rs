@@ -36,11 +36,37 @@ impl JinraiApp {
             .map(|s| s.id.clone())
             .unwrap_or(default_sess.id);
         sort_sessions_vec(&mut sessions, session_sort_by, session_sort_asc);
-        let active = sessions
+        let mut active = sessions
             .iter()
             .find(|s| s.id == active_session_id)
             .cloned()
             .unwrap();
+        // Auto-create & attach `<OS Documents>/jinrai/<session>/` (mirroring `~/Pictures/jinrai/<session>/`)
+        // when the active session has no workspace attached yet.
+        if active
+            .workspace_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            let ws_root = Self::resolve_workspaces_root_for(&config, config_path.as_deref());
+            let target = default_session_workspace_dir_in(&ws_root, &active.name);
+            if std::fs::create_dir_all(&target).is_ok() {
+                let canon = std::fs::canonicalize(&target).unwrap_or(target);
+                let canon_str = canon.to_string_lossy().to_string();
+                let _ = store.update_session_workspace(
+                    &active.id,
+                    Some(&canon_str),
+                    active.workspace_pane_open,
+                    active.workspace_active_doc.as_deref(),
+                );
+                active.workspace_dir = Some(canon_str.clone());
+                if let Some(s) = sessions.iter_mut().find(|s| s.id == active.id) {
+                    s.workspace_dir = Some(canon_str);
+                }
+            }
+        }
         let turns = store.list_turns(&active_session_id).unwrap_or_default();
 
         let api_base = if !active.api_base.is_empty() {
@@ -68,10 +94,16 @@ impl JinraiApp {
         let history_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Reverse search prompt history (Ctrl+R)…")
         });
+        let command_palette_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("command… (↓ to browse)")
+        });
+        let armed_action_dropdown_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter or type value…")
+        });
         let init_ws_dir_str = active.workspace_dir.clone().unwrap_or_default();
         let ws_dir_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("~/Documents/planning-workspace")
+                .placeholder("~/Documents/jinrai/<session>")
                 .default_value(init_ws_dir_str)
         });
         let ws_new_name_input = cx.new(|cx| {
@@ -465,7 +497,7 @@ impl JinraiApp {
         let learned_for_ed = learned_typo_pairs.clone();
         let prompt_input = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
-                .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
+                .placeholder("Type a prompt… (Ctrl+Enter to send · Ctrl+K commands · Tab accepts ghost predict)")
                 .line_number(vim_enabled)
                 .soft_wrap(true)
                 .searchable(false)
@@ -639,7 +671,26 @@ impl JinraiApp {
             &global_search_input,
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.recompute_global_search(cx);
+                    this.results.global_search_debounce_seq =
+                        this.results.global_search_debounce_seq.wrapping_add(1);
+                    let seq = this.results.global_search_debounce_seq;
+                    if cfg!(test) {
+                        this.recompute_global_search(cx);
+                    } else {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(120))
+                                .await;
+                            let _ = this.update(cx, |app, cx| {
+                                if app.results.global_search_debounce_seq == seq
+                                    && app.results.global_search_open
+                                {
+                                    app.recompute_global_search(cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    }
                 }
             },
         ));
@@ -657,6 +708,42 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => this.recompute_history_matches(cx),
                 InputEvent::PressEnter { .. } => this.accept_selected_history(window, cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &command_palette_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.on_command_palette_input_changed(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    if this.prompt.command_palette_open && !this.prompt.command_palette_in_params {
+                        this.accept_command_palette_item(
+                            this.prompt.command_palette_idx,
+                            true,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &armed_action_dropdown_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.recompute_armed_action_dropdown(cx),
+                InputEvent::PressEnter { .. } => {
+                    if this
+                        .prompt
+                        .armed_action
+                        .as_ref()
+                        .is_some_and(|a| a.dropdown_open)
+                    {
+                        this.commit_armed_action_dropdown(None, window, cx);
+                    }
+                }
                 _ => {}
             },
         ));
@@ -707,6 +794,11 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.prompt.vim.cmdline = this.prompt.vim_cmd_input.read(cx).value().to_string();
+                    if !this.prompt.vim_cmd_tab_applying {
+                        this.prompt.vim_cmd_tab_seed = None;
+                        this.prompt.vim_cmd_tab_matches.clear();
+                        this.prompt.vim_cmd_tab_idx = 0;
+                    }
                     cx.notify();
                 }
             },
@@ -861,10 +953,48 @@ impl JinraiApp {
         ));
         subs.push(cx.subscribe(
             &prompt_input,
-            |this, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
+            |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Focus => {
+                    // Airtight focus invariant: Prompt gaining focus MUST dismiss the transient
+                    // Ctrl+K search popover and any open parameter dropdown, while keeping the
+                    // docked horizontal function bar visibly pinned inside the top of Prompt!
+                    let mut changed = false;
+                    if this.prompt.command_palette_open {
+                        this.prompt.command_palette_open = false;
+                        this.prompt.command_palette_in_params = false;
+                        this.prompt.command_palette_browse_all = false;
+                        this.prompt.command_palette_anchor = None;
+                        this.prompt.command_palette_matches.clear();
+                        changed = true;
+                    }
+                    if let Some(ref mut act) = this.prompt.armed_action
+                        && (act.dropdown_open || act.focused_slot.is_some())
+                    {
+                        act.dropdown_open = false;
+                        act.focused_slot = None;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }
+                InputEvent::Change => {
+                    if this.prompt.command_palette_open {
+                        this.prompt.command_palette_open = false;
+                        this.prompt.command_palette_in_params = false;
+                        this.prompt.command_palette_browse_all = false;
+                        this.prompt.command_palette_anchor = None;
+                        this.prompt.command_palette_matches.clear();
+                    }
+                    if let Some(ref mut act) = this.prompt.armed_action
+                        && act.dropdown_open
+                    {
+                        act.dropdown_open = false;
+                        act.focused_slot = None;
+                    }
                     this.on_prompt_changed(cx);
                 }
+                _ => {}
             },
         ));
         // Observe `prompt_input` directly (non-window observer fires synchronously on every edit)
@@ -885,7 +1015,12 @@ impl JinraiApp {
                 .prompt
                 .spell_checker
                 .lock()
-                .map(|c| c.personal_word_count())
+                .map(|c| {
+                    c.personal_word_count()
+                        + c.workspace_word_count()
+                        + c.session_ignored_count()
+                        + c.project_term_count()
+                })
                 .unwrap_or(this.prompt.last_personal_word_count);
             if text.as_ref() != this.prompt.last_observed_prompt_text.as_str() {
                 let prev_text = std::mem::replace(
@@ -905,10 +1040,25 @@ impl JinraiApp {
             {
                 this.sync_editor_underlines(cx);
                 this.schedule_grammar_check(cx);
-            } else if this.prompt.spell_enabled {
-                // If cursor moved off an actively-typed word, quietly resync spelling underlines
-                // (diff-guarded inside `sync_editor_underlines`, so no-op when unchanged).
-                this.sync_editor_underlines(cx);
+            } else if cursor != this.prompt.last_underline_cursor {
+                if this.workspace.editing_file.is_none() && text.trim_start().starts_with('/') {
+                    let next_sig = this.inspect_active_command_signature(text.as_ref(), cursor);
+                    let changed = next_sig.as_ref().map(|s| (&s.cmd, &s.active_hint, s.is_warning))
+                        != this
+                            .prompt
+                            .active_signature_help
+                            .as_ref()
+                            .map(|s| (&s.cmd, &s.active_hint, s.is_warning));
+                    if changed {
+                        this.prompt.active_signature_help = next_sig;
+                        cx.notify();
+                    }
+                }
+                if this.prompt.spell_enabled {
+                    this.sync_editor_underlines(cx);
+                } else {
+                    this.prompt.last_underline_cursor = cursor;
+                }
             }
         }));
         subs.push(cx.subscribe_in(
@@ -1063,17 +1213,20 @@ impl JinraiApp {
         subs.push(cx.subscribe_in(
             &deck_view_select,
             window,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let mode = DeckViewMode::from_label(chosen.as_ref());
                     this.set_deck_view(mode, cx);
+                    cx.defer_in(window, |this, window, cx| {
+                        this.focus_pane(ActivePane::Deck, window, cx);
+                    });
                 }
             },
         ));
         subs.push(cx.subscribe_in(
             &deck_scope_select,
             window,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim().to_ascii_lowercase();
                     let scope = if s.starts_with("fav") || s.starts_with("star") {
@@ -1086,13 +1239,16 @@ impl JinraiApp {
                         DeckScope::Session
                     };
                     this.set_deck_scope(scope, cx);
+                    cx.defer_in(window, |this, window, cx| {
+                        this.focus_pane(ActivePane::Deck, window, cx);
+                    });
                 }
             },
         ));
         subs.push(cx.subscribe_in(
             &deck_matrix_axis_select,
             window,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim().to_ascii_lowercase();
                     let axis = if s.starts_with("work") {
@@ -1109,6 +1265,9 @@ impl JinraiApp {
                     }
                     this.deck.selects_dirty = true;
                     cx.notify();
+                    cx.defer_in(window, |this, window, cx| {
+                        this.focus_pane(ActivePane::Deck, window, cx);
+                    });
                 }
             },
         ));
@@ -1336,6 +1495,11 @@ impl JinraiApp {
                 prompt_height,
                 active_resize: None,
                 maximized_pane: None,
+                active_pane: ActivePane::Prompt,
+                results_focus: cx.focus_handle(),
+                doc_focus: cx.focus_handle(),
+                sidebar_focus: cx.focus_handle(),
+                zen_ref_focus: cx.focus_handle(),
                 workspace_body_bounds: Rc::new(Cell::new(Bounds::default())),
                 zen_body_bounds: Rc::new(Cell::new(Bounds::default())),
                 zen_mode: false,
@@ -1382,6 +1546,7 @@ impl JinraiApp {
                 global_search_selected_idx: 0,
                 global_search_scroll: ScrollHandle::new(),
                 global_search_input,
+                global_search_debounce_seq: 0,
                 thinking_overrides: HashMap::new(),
                 error_details_expanded: std::collections::HashSet::new(),
                 render_prompt_expanded: std::collections::HashSet::new(),
@@ -1390,6 +1555,9 @@ impl JinraiApp {
                 pending_llm_actions: Vec::new(),
                 turn_actions_popover: None,
                 cached_transcript_raw: String::new(),
+                cached_static_prefix_sig: 0,
+                cached_static_prefix_md: String::new(),
+                streaming_flush_scheduled: false,
             },
             prompt: PromptState {
                 input: prompt_input,
@@ -1405,7 +1573,6 @@ impl JinraiApp {
                 slash_matches: Vec::new(),
                 slash_selected_idx: 0,
                 slash_scroll: ScrollHandle::new(),
-                slash_size: (560.0, 340.0),
                 predictive_popup_open: false,
                 predictive_items: Vec::new(),
                 predictive_selected_idx: 0,
@@ -1417,6 +1584,7 @@ impl JinraiApp {
                 cached_doc_structures: Vec::new(),
                 cached_file_structures: HashMap::new(),
                 cached_comfy_images: Vec::new(),
+                session_images: Vec::new(),
                 spell_enabled,
                 last_personal_word_count: spell_checker
                     .lock()
@@ -1427,9 +1595,12 @@ impl JinraiApp {
                 grammar_decorations,
                 last_underline_count: 0,
                 last_underline_text: String::new(),
+                last_underline_cursor: usize::MAX,
                 last_spell_ranges: Vec::new(),
                 last_grammar_ranges: Vec::new(),
                 last_underline_dark_mode: dark_mode,
+                editor_bounds: Rc::new(Cell::new(Bounds::default())),
+                doc_preview_debounce_seq: 0,
                 grammar_enabled,
                 grammar_mode,
                 grammar_dialect,
@@ -1458,9 +1629,25 @@ impl JinraiApp {
                 preflight_report: None,
                 preflight_target_is_prompt: true,
                 active_signature_help: None,
+                command_palette_open: false,
+                command_palette_browse_all: false,
+                command_palette_opened_by_slash: false,
+                command_palette_in_params: false,
+                command_palette_anchor: None,
+                command_palette_input,
+                command_palette_matches: Vec::new(),
+                command_palette_idx: 0,
+                command_palette_scroll: ScrollHandle::new(),
+                armed_action: None,
+                armed_action_focus: cx.focus_handle(),
+                armed_action_dropdown_input,
                 vim_enabled,
                 vim: VimEngine::default(),
                 vim_cmd_input,
+                vim_cmd_tab_seed: None,
+                vim_cmd_tab_matches: Vec::new(),
+                vim_cmd_tab_idx: 0,
+                vim_cmd_tab_applying: false,
                 vim_undo_stack: Vec::new(),
                 vim_redo_stack: Vec::new(),
                 editing_turn: None,
@@ -1681,6 +1868,10 @@ impl JinraiApp {
                 dir: workspace_dir,
                 mode: workspace_mode,
                 files: Vec::new(),
+                trash_view: false,
+                trash_items: Vec::new(),
+                trash_count: 0,
+                empty_trash_confirm: false,
                 active_doc: workspace_active_doc,
                 panel_open: false,
                 panel_scroll: ScrollHandle::new(),
@@ -1886,6 +2077,7 @@ impl JinraiApp {
                 word_web_context_menu: None,
                 spark_context_menu: None,
                 timeline_context_menu: None,
+                workspace_context_menu: None,
                 last_image_click: None,
                 global_online_confirm_open: false,
                 skills_modal_open: false,
@@ -1906,6 +2098,7 @@ impl JinraiApp {
                 swallow_next_keydown: false,
                 about_modal_open: false,
                 pending_delete_turn: None,
+                pending_fork_turn: None,
                 pending_delete_session: None,
                 pending_delete_provider: None,
                 pending_clear_history: None,
@@ -1913,6 +2106,39 @@ impl JinraiApp {
                 kbd_focus_return: None,
             },
         };
+
+        // Track active pane automatically whenever GPUI focus enters any primary pane handle
+        // (via click, Tab, Ctrl+Tab, Alt+E, or Alt+F) so Alt+F and focus handoffs never drift.
+        {
+            let prompt_fh = app.prompt.input.read(cx).focus_handle(cx);
+            let ai_fh = app.ai_drawer.input.read(cx).focus_handle(cx);
+            let tbl_fh = app.doc.table_editor_focus.clone();
+            let results_fh = app.layout.results_focus.clone();
+            let doc_fh = app.layout.doc_focus.clone();
+            let deck_fh = app.deck.focus_handle.clone();
+            let timeline_fh = app.layout.timeline_focus.clone();
+            let sidebar_fh = app.layout.sidebar_focus.clone();
+            let zen_ref_fh = app.layout.zen_ref_focus.clone();
+            for (fh, pane) in [
+                (prompt_fh, ActivePane::Prompt),
+                (tbl_fh, ActivePane::Prompt),
+                (results_fh, ActivePane::Results),
+                (doc_fh, ActivePane::Document),
+                (deck_fh, ActivePane::Deck),
+                (timeline_fh, ActivePane::Timeline),
+                (sidebar_fh, ActivePane::Sidebar),
+                (ai_fh, ActivePane::ZenCompanion),
+                (zen_ref_fh, ActivePane::ZenReference),
+            ] {
+                app._subscriptions
+                    .push(cx.on_focus_in(&fh, window, move |this, _, _| {
+                        if pane == ActivePane::ZenCompanion && !this.layout.zen_mode {
+                            return;
+                        }
+                        this.layout.active_pane = pane;
+                    }));
+            }
+        }
 
         let weak_for_rebind = cx.entity().downgrade();
         app._subscriptions
@@ -1925,6 +2151,85 @@ impl JinraiApp {
                         return true;
                     }
                     let ks = &ev.keystroke;
+                    // Intercept shortcuts shadowed by gpui-base's `Some("Input")` actions
+                    // (`ToggleCodeActions` on Ctrl+., `Outdent` on Ctrl+[, `AddCursorAbove/Below`
+                    // on Alt+Shift+Up/Down) so they work identically from Prompt and every pane.
+                    if !this.has_open_dropdown(cx) {
+                        if crate::keybindings::keystroke_matches_action(
+                            "stop_generation",
+                            ks,
+                            &this.config.keybindings,
+                        ) {
+                            this.stop_generation(cx);
+                            return true;
+                        }
+                        // Intercept Ctrl+K (Cmd+K on macOS) before gpui-base's `DeleteToEndOfLine`
+                        // swallows it inside Prompt/Input! Navigates up inside open popovers, or
+                        // opens the cursor-anchored Command Popover when idle.
+                        if crate::keybindings::keystroke_matches_action(
+                            "popup_nav_up",
+                            ks,
+                            &this.config.keybindings,
+                        ) {
+                            if this.route_popover_nav(false, window, cx) {
+                                return true;
+                            }
+                            if !this.has_blocking_modal_overlay() {
+                                this.open_command_palette(window, cx);
+                                return true;
+                            }
+                        }
+                        if crate::keybindings::keystroke_matches_action(
+                            "close_overlay_alt",
+                            ks,
+                            &this.config.keybindings,
+                        ) {
+                            let has_anything_to_close = this.has_blocking_modal_overlay()
+                                || this.overlays.active_picker.is_some()
+                                || this.lexicon.open
+                                || this.ai_drawer.open
+                                || this.prompt.command_palette_open
+                                || this.prompt.armed_action.is_some()
+                                || this.prompt.history_popup_open
+                                || this.prompt.predictive_popup_open
+                                || !this.prompt.slash_matches.is_empty()
+                                || this.results.global_search_open
+                                || this.results.find_bar_open
+                                || this.prompt.grammar_hover.is_some()
+                                || this.prompt.triage_open
+                                || this.prompt.preflight_open
+                                || this.renaming_session
+                                || this.overlays.kbd_focus.is_some()
+                                || this.comfy.editing_source_image.is_some()
+                                || !this.comfy.posing_source_images.is_empty()
+                                || this.prompt.editing_turn.is_some()
+                                || (this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Normal)
+                                || this.deck.focus_handle.is_focused(window)
+                                || this.layout.timeline_focus.is_focused(window);
+                            if has_anything_to_close {
+                                this.close_overlays(window, cx);
+                                return true;
+                            }
+                        }
+                        if !this.has_blocking_modal_overlay() {
+                            if crate::keybindings::keystroke_matches_action(
+                                "move_session_up",
+                                ks,
+                                &this.config.keybindings,
+                            ) {
+                                this.move_active_session(-1, cx);
+                                return true;
+                            }
+                            if crate::keybindings::keystroke_matches_action(
+                                "move_session_down",
+                                ks,
+                                &this.config.keybindings,
+                            ) {
+                                this.move_active_session(1, cx);
+                                return true;
+                            }
+                        }
+                    }
                     if this.prompt.history_popup_open
                         && !this.has_blocking_modal_overlay()
                         && !this.has_open_dropdown(cx)

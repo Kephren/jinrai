@@ -308,10 +308,10 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
             .unwrap();
         assert_eq!(persisted.comfy_workflow.as_deref(), Some("moss-quality"));
 
-        // 3. Private-by-default gates block /web, /find-picture, /create-image, /render when toggles are OFF
+        // 3. Private-by-default gates block /search-web, /search-picture, /create-image, /render when toggles are OFF
         app_entity.update(cx, |app, cx| {
             app.prompt.input
-                .update(cx, |ed, cx| ed.set_value("/web rust gpui", window, cx));
+                .update(cx, |ed, cx| ed.set_value("/search-web rust gpui", window, cx));
             app.send_prompt(window, cx);
         });
         assert!(app_entity.read(cx).status_text.contains("Enable Search"));
@@ -319,7 +319,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
 
         app_entity.update(cx, |app, cx| {
             app.prompt.input
-                .update(cx, |ed, cx| ed.set_value("/find-picture snow leopard", window, cx));
+                .update(cx, |ed, cx| ed.set_value("/search-picture snow leopard", window, cx));
             app.send_prompt(window, cx);
         });
         assert!(app_entity.read(cx).status_text.contains("Enable Search"));
@@ -471,11 +471,36 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
             app.llm.busy = false;
         });
 
-        // 3. Edit Entry #2 (/create-image\n...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
+        // 3. Edit Entry #2 (/create-image\n...) enters command mode (`/create-image` docked header
+        //    + clean plain-text body in Prompt); editing body & pressing Ctrl+Enter updates Entry #2
+        //    IN PLACE & routes to ComfyUI!
         app_entity.update(cx, |app, cx| {
             app.start_edit_turn_by_id(&u2.id, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .armed_action
+                .as_ref()
+                .map(|a| a.cmd),
+            Some("/create-image")
+        );
+        assert!(
+            !app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .value()
+                .starts_with('/'),
+            "Editing a /create-image turn must put clean plain-text body in Prompt, not raw /create-image"
+        );
+        app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at_end(
-                "/create-image\nCrimson maple leaves on wet stone".into(),
+                "Crimson maple leaves on wet stone".into(),
                 true,
                 window,
                 cx,
@@ -483,6 +508,7 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
             app.send_prompt(window, cx);
         });
         assert!(app_entity.read(cx).prompt.editing_turn.is_none());
+        assert!(app_entity.read(cx).prompt.armed_action.is_none());
         assert_eq!(app_entity.read(cx).turns.len(), 6);
         assert_eq!(
             app_entity.read(cx).turns[2].content,
@@ -637,9 +663,16 @@ fn session_assets_predict_and_natural_asset_update_commands(cx: &mut TestAppCont
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
-        // 1. "Update the title in " -> Ctrl+Space lists workspace docs; typing "road" + Right completes roadmap.md!
+        // 1. Trailing whitespace + Ctrl+Space stays strictly autocomplete (never opens Command
+        //    Palette), while mid-word "Update the title in ro" + Ctrl+Space lists workspace docs
+        //    and Right completes roadmap.md!
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at_end("Update the title in ".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Update the title in ro".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
         assert!(app_entity.read(cx).prompt.predictive_popup_open);
@@ -676,9 +709,15 @@ fn session_assets_predict_and_natural_asset_update_commands(cx: &mut TestAppCont
             Some("notes.md")
         ));
 
-        // 2. "Update the prompt for " -> Ctrl+Space lists session images from turns; typing "moss" + Right completes filename!
+        // 2. Trailing space + Ctrl+Space stays strictly autocomplete, while "Update the prompt for mo"
+        //    lists session images from turns and typing "moss" + Right completes the filename!
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at_end("Update the prompt for ".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        assert!(!app_entity.read(cx).prompt.command_palette_open);
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Update the prompt for mo".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
         assert!(app_entity.read(cx).prompt.predictive_popup_open);
@@ -1401,9 +1440,33 @@ fn phase18_model_profiles_stream_guard_fork_and_compacting_note(cx: &mut TestApp
             assert_eq!(ctx_msgs[0].content, "Tropical frog concept");
             assert_eq!(ctx_msgs[1].content, "Great starting concept.");
 
-            // 3. Clicking [⑂ Fork] on assistant turn a1 creates a clean branch up through a1!
+            // 3. Clicking [⑂ Fork] on assistant turn a1 opens confirmation modal; Cancel preserves
+            //    original session untouched, Confirm creates a clean branch up through a1!
             let orig_sid = app.active_session_id.clone();
             app.handle_markdown_link_click(&format!("jinrai://fork-turn/{}", a1.id), window, cx);
+            assert_eq!(
+                app.active_session_id, orig_sid,
+                "Fork must wait for explicit confirmation before switching sessions"
+            );
+            assert!(app.overlays.pending_fork_turn.is_some());
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-fork-turn-panel").visible());
+        window.click("fork-turn-cancel", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-fork-turn-panel").is_none());
+        let (orig_sid, a1_id) = {
+            let a = app_entity.read(cx);
+            (a.active_session_id.clone(), a.turns[1].id.clone())
+        };
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(&format!("jinrai://fork-turn/{a1_id}"), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-fork-turn-panel").visible());
+        window.click("fork-turn-confirm", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, _cx| {
             assert_ne!(app.active_session_id, orig_sid);
             assert!(app.active_session_name().contains("(branch)"));
             assert_eq!(app.turns.len(), 2);
@@ -2345,13 +2408,23 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             assert!(board_txt2.contains("Keep sodium amber highlights"));
             assert!(board_txt2.contains("`#1E2A32` · `#C89B3C`"));
 
-            // 5. Clicking Diverge Branch forks a new session seeded with Angle #3!
+            // 5. Clicking Diverge Branch opens Fork confirmation modal; confirming creates a new
+            //    session seeded with Angle #3!
             let orig_sid = app.active_session_id.clone();
             app.handle_markdown_link_click(
                 &format!("jinrai://diverge-branch/{}/3", da.id),
                 window,
                 cx,
             );
+            assert_eq!(app.active_session_id, orig_sid);
+            assert!(app.overlays.pending_fork_turn.is_some());
+        });
+        let orig_sid = app_entity.read(cx).active_session_id.clone();
+        window.render_frame(cx);
+        assert!(window.find("jinrai-fork-turn-panel").visible());
+        window.click("fork-turn-confirm", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
             assert_ne!(app.active_session_id, orig_sid);
             assert!(app.prompt.input.read(cx).value().contains("Wreckers' Lure"));
         });
@@ -3488,7 +3561,9 @@ fn phase27_active_prompt_context_folding_negative_prompt_matrix_yank_and_alt_pre
                 );
             });
             window.render_frame(cx);
-            window.click("active-prompt-sync-btn", cx);
+            // Single-home Compass button in the Prompt footer updates Active Directive even when one is already set
+            assert!(window.try_find("active-prompt-sync-btn").is_none());
+            window.click("prompt-set-active-btn", cx);
             window.render_frame(cx);
             assert_eq!(
                 app_entity.read(cx).comfy.active_prompt.as_deref(),
@@ -3732,7 +3807,10 @@ fn phase27_active_prompt_context_folding_negative_prompt_matrix_yank_and_alt_pre
                 Some("direct comfy lantern street in mist")
             );
             assert!(window.find("jinrai-active-prompt-bar").visible());
-            assert!(window.try_find("prompt-set-active-btn").is_none());
+            assert!(
+                window.find("prompt-set-active-btn").visible(),
+                "Set Active Directive button must stay permanently anchored in Prompt bar (never teleport or disappear)"
+            );
 
             // Append a direct `/comfy` user turn + ComfyRender turn and verify Set Active & context status
             let comfy_user_tid = app_entity.update(cx, |app, cx| {
@@ -3777,7 +3855,7 @@ fn phase27_active_prompt_context_folding_negative_prompt_matrix_yank_and_alt_pre
             {
                 let md = app_entity.read(cx).results.cached_transcript_raw.clone();
                 assert!(md.contains("**● Active** *(in LLM context)*"));
-                assert!(md.contains("*(in LLM context as Active Prompt)*"));
+                assert!(md.contains("*(in Chat context as Active Directive)*"));
             }
             // Clear again before Alt-held check
             window.click("active-prompt-clear-btn", cx);
@@ -4993,6 +5071,10 @@ fn phase28b_foldable_timeline_strip_granular_queue_and_fork_branching(
         window.render_frame(cx);
         window.click("tl-ctx-fork", cx);
         window.render_frame(cx);
+        assert!(window.find("jinrai-fork-turn-panel").visible());
+        assert_eq!(app_entity.read(cx).sessions.len(), orig_session_count);
+        window.click("fork-turn-confirm", cx);
+        window.render_frame(cx);
         assert_eq!(app_entity.read(cx).sessions.len(), orig_session_count + 1);
         assert_ne!(app_entity.read(cx).active_session_id, orig_sid);
 
@@ -6168,15 +6250,22 @@ fn phase_1_2_comfy_image_prompt_linter_prompt_triage_and_results_card_pill(
             "Dirty ```prompt card must show the amber lint warning pill"
         );
 
-        // Clicking the dirty card's `⚠ N` pill yanks it into Prompt and opens F8 Triage immediately!
+        // Clicking the dirty card's `⚠ N` pill enters `/create-image` command mode with clean
+        // plain-text prompt body in Prompt and opens F8 Triage immediately!
         window.click(dirty_pill_id, cx);
         window.render_frame(cx);
+        assert!(window.find("jinrai-armed-function-bar").visible());
         {
             let app = app_entity.read(cx);
+            assert_eq!(
+                app.prompt.armed_action.as_ref().map(|a| a.cmd),
+                Some("/create-image"),
+                "Clicking Results card lint pill must prime /create-image in command mode"
+            );
             let val = app.prompt.input.read(cx).value().to_string();
             assert!(
-                val.starts_with("/create-image\n") && val.contains("soft boke"),
-                "Clicking Results card lint pill must yank prompt into Prompt on Line 2, got: {val}"
+                !val.starts_with('/') && val.contains("soft boke"),
+                "Clicking Results card lint pill must put clean prompt body in Prompt, got: {val}"
             );
             assert!(
                 app.prompt.triage_open,
@@ -6585,11 +6674,18 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
                     ..
                 }) if prompt_text == "make the sky golden hour" && *edit_resolution == Some(1408)
             ));
+            assert!(
+                app.comfy.editing_source_image.is_none(),
+                "Staged Edit mode must be one-shot and auto-clear after dispatch"
+            );
+            assert!(app.comfy.edit_override_res.is_none());
+            assert!(app.comfy.edit_override_workflow.is_none());
         }
 
-        // Clicking `send-btn` directly while Image Edit is active (even with plain text)
-        // enqueues EditImage directly and NEVER calls LLM or modifies Workspace docs!
+        // Re-staging Image Edit and clicking `send-btn` directly enqueues EditImage directly,
+        // skips LLM, and auto-clears staged Edit immediately (non-sticky)!
         app_entity.update(cx, |app, cx| {
+            app.start_edit_image_from_path(sample_img.clone(), window, cx);
             app.prompt.input.update(cx, |ed, cx| {
                 ed.set_value("add dramatic rim lighting", window, cx);
                 ed.focus(window, cx);
@@ -6607,10 +6703,19 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
                 app.comfy.queue.back().map(|e| &e.job),
                 Some(QueuedComfyJob::EditImage { prompt_text, .. }) if prompt_text == "add dramatic rim lighting"
             ));
+            assert!(
+                app.comfy.editing_source_image.is_none(),
+                "Clicking send-btn in Edit mode must also auto-clear staged Edit"
+            );
         }
 
-        // Esc dismisses the Image Edit strip cleanly, clears temporary overrides, restores the
+        // Re-stage Edit to verify Esc dismisses it cleanly before dispatch, restores the
         // pre-Edit top bar mode (`Llm`), and preserves Active Image in the passive Active strip!
+        app_entity.update(cx, |app, cx| {
+            app.start_edit_image_from_path(sample_img.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-edit-image-bar").visible());
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.editing_source_image.is_none());
@@ -6905,8 +7010,8 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
             assert!(app.is_pose_prompt_context_active("put it on a mountain road"));
         }
 
-        // 2. Typing a prompt without `{SUBJECT}` triggers RULE_COMFY_POSE_MISSING_SUBJECT lint hint,
-        //    and clicking the `{SUBJECT}` insert chip prepends `{SUBJECT}, ` & clears that hint!
+        // 2. Typing a prompt without `SUBJECT` triggers RULE_COMFY_POSE_MISSING_SUBJECT lint hint,
+        //    and writing ALL-CAPS `SUBJECT` clears that hint cleanly (no `{SUBJECT}` pill button needed)!
         app_entity.update(cx, |app, cx| {
             app.prompt.input.update(cx, |ed, cx| {
                 ed.set_value("standing on a rainy neon rooftop", window, cx);
@@ -6922,15 +7027,17 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
                 .grammar_issues
                 .iter()
                 .any(|i| i.rule_name == jinrai_core::RULE_COMFY_POSE_MISSING_SUBJECT),
-            "Missing {{SUBJECT}} while Pose is armed must surface RULE_COMFY_POSE_MISSING_SUBJECT"
+            "Missing SUBJECT while Pose is armed must surface RULE_COMFY_POSE_MISSING_SUBJECT"
         );
 
-        window.click("pose-subject-token-btn", cx);
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("Wide shot of SUBJECT standing on a rainy neon rooftop", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
         window.render_frame(cx);
-        assert_eq!(
-            app_entity.read(cx).prompt.input.read(cx).value(),
-            "{SUBJECT}, standing on a rainy neon rooftop"
-        );
         assert!(
             !app_entity
                 .read(cx)
@@ -6938,7 +7045,7 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
                 .grammar_issues
                 .iter()
                 .any(|i| i.rule_name == jinrai_core::RULE_COMFY_POSE_MISSING_SUBJECT),
-            "Once {{SUBJECT}} is present, RULE_COMFY_POSE_MISSING_SUBJECT must clear"
+            "Once ALL-CAPS SUBJECT is present, RULE_COMFY_POSE_MISSING_SUBJECT must clear"
         );
 
         // 3. Pressing Ctrl+Enter dispatches QueuedComfyJob::PoseImage directly (zero LLM call!)
@@ -6966,10 +7073,22 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
                 }) if source_paths == &vec![staged_subject.clone()]
                     && prompt_text == "{SUBJECT}, sitting at a quiet Paris cafe"
             ));
+            assert!(
+                app.comfy.posing_source_images.is_empty(),
+                "Staged Pose mode must be one-shot and auto-clear after dispatch"
+            );
+            assert_eq!(
+                app.layout.model_bar_mode,
+                ModelBarMode::Llm,
+                "Auto-clearing staged Pose after dispatch must restore the previous top-bar mode"
+            );
         }
+        assert!(window.try_find("jinrai-pose-image-bar").is_none());
 
-        // 4. 1-click flip Pose -> Vision -> Pose syncs the top bar (`ComfyPose -> Llm -> ComfyPose`)
-        //    and preserves the subject image!
+        // 4. Re-enter Pose from Active Image, then 1-click flip Pose -> Vision -> Pose syncs
+        //    the top bar (`ComfyPose -> Llm -> ComfyPose`) and preserves the subject image!
+        window.click("active-image-pose-btn", cx);
+        window.render_frame(cx);
         window.click("pose-flip-to-vision-btn", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.posing_source_images.is_empty());
@@ -7162,20 +7281,22 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
-        {
+        let newline_fix = {
             let sig = app_entity
                 .read(cx)
                 .prompt
                 .active_signature_help
                 .as_ref()
-                .expect("Single-line prose on multiline command must show steady Line-2 guidance");
+                .expect("Single-line prose on multiline command must compute Line-2 fix");
             assert!(sig.is_warning);
             assert!(
                 sig.completions.is_empty(),
                 "Hitting space after prose on Line 1 must NOT flash Line-1 setting chips back up!"
             );
-            assert!(window.find("cmd-sig-newline-fix-btn").visible());
-        }
+            sig.newline_fix
+                .clone()
+                .expect("Single-line prose on multiline command must compute newline_fix")
+        };
         window.press("ctrl-enter", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -7184,8 +7305,10 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
             "Single-line `/pose-image <settings> <prose>` without newline must be strictly rejected"
         );
 
-        // Clicking `↵ Move to Line 2` splits cleanly right before the prose while keeping Line 1 settings!
-        window.click("cmd-sig-newline-fix-btn", cx);
+        // Applying `newline_fix` splits cleanly right before the prose while keeping Line 1 settings!
+        app_entity.update(cx, |app, cx| {
+            app.accept_completion_text(newline_fix.0, newline_fix.1, window, cx);
+        });
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value(),
@@ -7301,7 +7424,9 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
             ids
         });
 
-        // 6a. Clicking `[◈ Re-render]` (`jinrai://render-card/{id}`) on a Pose turn dispatches PoseImage (NOT Create!)
+        // 6a. Clicking `[◈ Re-render]` (`jinrai://render-card/{id}`) on a Pose turn enters `/pose-image`
+        //     command mode (leaving optional workflow/aspect/mp/batch unset so it uses current top-row
+        //     settings), and pressing `Ctrl+Enter` dispatches PoseImage (NOT Create!)
         app_entity.update(cx, |app, cx| {
             app.handle_markdown_link_click(
                 &format!("jinrai://render-card/{pose_turn_id}"),
@@ -7309,14 +7434,32 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
                 cx,
             );
         });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        {
+            let app = app_entity.read(cx);
+            let act = app.prompt.armed_action.as_ref().expect("pose command primed");
+            assert_eq!(act.cmd, "/pose-image");
+            assert!(
+                act.params.iter().find(|p| p.name == "workflow").unwrap().value.is_none(),
+                "Re-render must leave workflow slot empty to inherit current top-row settings"
+            );
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_ref(),
+                "{SUBJECT}, leaning on a coastal cliff"
+            );
+        }
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
         assert!(matches!(
             app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
             Some(QueuedComfyJob::PoseImage { prompt_text, overrides, .. })
                 if prompt_text == "{SUBJECT}, leaning on a coastal cliff"
-                    && overrides.workflow.as_deref() == Some("qwen-pose-turbo")
+                    && overrides.workflow.is_none()
         ));
 
-        // 6b. Clicking `[◈ Re-render]` on an Edit turn dispatches EditImage (NOT Create!)
+        // 6b. Clicking `[◈ Re-render]` on an Edit turn enters `/edit-image` command mode (inheriting
+        //     current top-row settings), and pressing `Ctrl+Enter` dispatches EditImage (NOT Create!)
         app_entity.update(cx, |app, cx| {
             app.handle_markdown_link_click(
                 &format!("jinrai://render-card/{edit_turn_id}"),
@@ -7324,6 +7467,23 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
                 cx,
             );
         });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        {
+            let app = app_entity.read(cx);
+            let act = app.prompt.armed_action.as_ref().expect("edit command primed");
+            assert_eq!(act.cmd, "/edit-image");
+            assert!(
+                act.params.iter().find(|p| p.name == "workflow").unwrap().value.is_none(),
+                "Re-render must leave workflow slot empty to inherit current top-row settings"
+            );
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_ref(),
+                "make the lighting dramatic dusk"
+            );
+        }
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
         assert!(matches!(
             app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
             Some(QueuedComfyJob::EditImage { prompt_text, workflow, .. })
@@ -7331,7 +7491,8 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
                     && workflow.as_deref() == Some("qwen-edit-turbo")
         ));
 
-        // 6c. Clicking `[◈ Re-render]` on an Upscale turn dispatches UpscaleImage (NOT Create!)
+        // 6c. Clicking `[◈ Re-render]` on an Upscale turn enters `/upscale-image` command mode
+        //     (inheriting current top-row settings), and pressing `Ctrl+Enter` dispatches UpscaleImage!
         app_entity.update(cx, |app, cx| {
             app.handle_markdown_link_click(
                 &format!("jinrai://render-card/{upscale_turn_id}"),
@@ -7339,6 +7500,19 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
                 cx,
             );
         });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-armed-function-bar").visible());
+        {
+            let app = app_entity.read(cx);
+            let act = app.prompt.armed_action.as_ref().expect("upscale command primed");
+            assert_eq!(act.cmd, "/upscale-image");
+            assert!(
+                act.params.iter().find(|p| p.name == "workflow").unwrap().value.is_none(),
+                "Re-render must leave workflow slot empty to inherit current top-row settings"
+            );
+        }
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
         assert!(matches!(
             app_entity.read(cx).comfy.queue.back().map(|e| &e.job),
             Some(QueuedComfyJob::UpscaleImage { workflow, .. })

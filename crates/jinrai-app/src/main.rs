@@ -35,7 +35,7 @@ use gpui_kit::{
     },
     deferred, div, point,
     prelude::*,
-    px, rgb, size,
+    px, rems, rgb, size,
 };
 use gpui_kit::base::input::{TextDecoration, TextDecorationCollection};
 use gpui_kit::gpui::{ClipboardEntry, ExternalPaths, StrikethroughStyle, UnderlineStyle};
@@ -46,12 +46,14 @@ use jinrai_core::{
     ChangelogRelease, ChartDataset, ChartKind, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
     ComfyClient, ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyPromptProfile,
     ComfyProviderConfig, ComfyServerInfo, ComfyWorkflowSummary, CommandRuntimeContext,
-    CompletionItem, CreativeSpark, SLASH_COMMAND_ALIASES, SLASH_COMMANDS, WorkflowRole,
-    command_examples, extract_comfy_lint_segments, find_command_schema,
+    CompletionItem, CreativeSpark, ParamKind, SLASH_COMMAND_ALIASES, SLASH_COMMANDS, WorkflowRole,
+    candidates_for_command_slot, command_examples,
+    extract_comfy_lint_segments, find_command_schema,
     format_edit_res_label, import_images_into_session_gallery, is_comfy_lint_rule,
     is_supported_image_ext, lint_comfy_pose_subject, lint_comfy_prompt_card,
     lint_comfy_prompt_draft,
-    parse_comfy_multiline_command, parse_edit_res_token, resolve_comfy_workflow_for_role,
+    parse_comfy_multiline_command, parse_edit_res_token, prompt_has_pose_subject,
+    resolve_comfy_workflow_for_role,
     workflows_for_role,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
     DeckMetaDiffEntry, DeckScope, DelimitedConfig,
@@ -72,7 +74,7 @@ use jinrai_core::{
     ManuscriptStats, MarkdownParagraph, MarkdownProseQuery, MarkdownSection, MarkdownSentence,
     MarkdownWord,
     MatrixAxis, MatrixRunSpec, ModelProbeOutcome, ModelSamplingProfile, MoodFrame,
-    OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PIN_BUDGET_WARN_RATIO,
+    OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PIN_BUDGET_WARN_RATIO, WikimediaPhoto,
     ParsedPromptCard, PngComfyMeta, PredictiveContext, PreflightReport, ProjectScaffoldKind,
     ProjectTerm, PromptIntent,
     ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, ProviderCapabilities,
@@ -82,23 +84,25 @@ use jinrai_core::{
     RULE_MARKDOWN_STRUCTURE, RULE_PROJECT_TYPO, RULE_STYLE_CONSISTENCY, RULE_STYLE_GUIDE,
     RULE_WORD_ECHO,
     RedlineDecision, RedlineSegment, RenderOverrides, RenderedImage, ResolvedPin, ReverseLookupHit,
-    SearchHit, SecretsStore, SemanticEngineMode, SensoryTexture,
+    SearchHit, SecretsStore, SemanticEngineMode, SensoryTexture, SessionImageDescriptor,
     SessionRecord,
     SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
     StructuredTargetSlice, StructuredValidation, StyleGuideRules, SuggestionSource, TableFileKind,
     TableSheet,
-    TableSnippetTarget, TableSortDir, TableSortSpec, TurnKind, TurnRecord, ValidatedLlmAction,
+    TableSnippetTarget, TableSortDir, TableSortSpec, RouteInput, TurnKind, TurnMode,
+    TurnRecord, TurnRoute, ValidatedLlmAction,
     VimEffect, VimEngine,
     VimExAction, VimMode,
     WEB_FETCH_MAX_CHARS, WordWebConstellation, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
     WorkspacePin, WorkspaceSearchHit, WorkspaceStyleBaseline, analyze_manuscript, analyze_prose,
     analyze_structured_doc,
     api_key_fingerprint, append_moodboard_note, append_moodboard_palette, append_moodboard_snippet,
-    append_moodboard_visual, apply_structured_splice, apply_table_patch, apply_table_snippet, apply_text_or_markdown_splice,
+    append_moodboard_visual, append_volatile_system_context, apply_structured_splice,
+    apply_table_patch, apply_table_snippet, apply_text_or_markdown_splice,
     auto_feature_skills, build_ai_fit_prompt, build_ai_reverse_prompt,
     build_chapter_summary_prompt,
     build_compaction_messages, build_deck_context_for_llm, build_diverge_system_prompt,
-    build_draw_system_prompt_with_context, build_effective_skill_system_message_scoped,
+    build_draw_system_prompt_with_context, build_effective_skill_system_message_for_turn,
     build_html_context_for_llm,
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_mood_strip_system_prompt,
     build_pdf_context_for_llm, build_pinned_context_system_message,
@@ -110,15 +114,18 @@ use jinrai_core::{
     build_preflight_report, build_proofread_system_prompt, build_vision_action_prompts,
     build_workspace_style_baseline,
     chat_once_provider,
-    check_safe_autocorrect, classify_prompt_intent, compute_column_stats_for_rows,
+    check_safe_autocorrect, compile_system_messages, complete_vim_ex_commands,
+    compute_column_stats_for_rows,
     compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip,
     count_deck_trash_for_session, delete_trashed_deck_image,
     create_empty_workspace_files, create_session_starter_workspace_in, decode_guide_uri_component,
-    default_chart_columns, default_session_workspace_dir, default_workspaces_root,
+    default_chart_columns, default_session_workspace_dir_in, default_workspaces_root,
+    rename_session_workspace_folder,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
-    default_local_models_dir, default_thumbs_cache_dir, detect_api_key_provider_mismatch,
+    default_local_models_dir, default_thumbs_cache_dir, derive_image_slug,
+    detect_api_key_provider_mismatch,
     install_sample_comfy_workflows,
-    detect_image_prompt_context_intent, detect_local_ipv4_subnet,
+    detect_local_ipv4_subnet,
     detect_natural_rollback_intent, detect_natural_web_search_intent, detect_style_guide_register,
     detect_workspace_write_intent,
     diagnose_error, diff_deck_items, diff_file_against_backup, diff_workspace_stamps,
@@ -130,24 +137,24 @@ use jinrai_core::{
     ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
     export_manuscript_markdown, export_workbook_to_path, export_workspace_document,
     extract_best_snippet, extract_dataspace_addresses, extract_direct_render_fallback_prompt,
-    extract_diverge_cards,
+    extract_diverge_cards, extract_image_time_hhmm,
     extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
     extract_local_file_paths, extract_markdown_prose_slice, extract_markdown_tables_as_csv, extract_mood_frames,
     extract_png_comfy_meta, extract_prompt_cards, extract_structured_prompt_cards,
     extract_validated_llm_actions, inspect_command_at_cursor,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patch_errors, extract_table_patches,
-    extract_table_snippet, filter_changelog, filter_slash_commands, find_markdown_section,
-    find_mentioned_workspace_file, format_compact_tokens, format_dataspace_ident,
+    extract_table_snippet, extract_workflow_from_filename, filter_changelog, filter_slash_commands,
+    find_markdown_section, find_mentioned_workspace_file, find_session_image_by_hint, format_compact_tokens, format_dataspace_ident,
     format_grammar_report_markdown, format_guide_grounded_footer, format_instant_guide_markdown,
     format_local_iso_minute, format_local_iso_minute_from_ns, format_local_timeline_stamp,
     format_rendered_images_markdown, format_structured_document, format_table_patch_json,
     format_voice_analytics_markdown, format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
     index_markdown_paragraphs, index_markdown_sections, index_paragraph_sentences,
-    index_sentence_words, install_lexicon_with_options, is_binary_workspace_path, is_deck_path,
+    index_sentence_words, infer_image_role, install_lexicon_with_options, is_binary_workspace_path, is_deck_path,
     is_html_path,
     is_local_model_installed, is_local_or_lan_url, is_ollama_cloud_model, is_standard_cloud_preset,
-    is_manuscript_workspace, is_pdf_path, is_pure_rerender_active_prompt, is_readonly_doc_path,
+    is_manuscript_workspace, is_pdf_path, is_readonly_doc_path,
     is_reverse_lookup_query,
     is_structured_path, is_table_path,
     is_tls_cert_error, is_unusable_model_error, is_valid_backup_snapshot, is_word_doc_path,
@@ -155,13 +162,16 @@ use jinrai_core::{
     layout_word_web_constellation,
     list_comfy_session_images,
     list_comfy_workflows, list_file_backups, list_provider_models, list_workspace_files,
+    list_workspace_trash, trash_workspace_file,
+    restore_trashed_workspace_file, delete_trashed_workspace_file, empty_workspace_trash,
+    TrashedWorkspaceFile,
     load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_word_doc_file,
     load_workbook_file, local_model_disk_bytes,
     lookup_cached_thumbnail, match_replacement_case, match_word_case, materialize_markdown_diagrams,
     merge_reverse_hits_hybrid, model_family_hint,
     extract_inline_think_blocks, normalize_assistant_output, normalize_draw_prompt_reply,
     normalize_markdown_structure,
-    normalize_lexicon_ai_markdown,
+    normalize_lexicon_ai_markdown, normalize_structured_table_patch_reply,
     ollama::DEFAULT_OLLAMA_URL,
     parse_ai_fit_response, parse_ai_reverse_response, parse_board_args, parse_changelog, parse_chart_command, parse_deck_matrix_args,
     parse_diverge_args, parse_export_args, parse_grammar_args,
@@ -169,7 +179,7 @@ use jinrai_core::{
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_rules, parse_style_guide_target_words,
     parse_table_snippet_target,
-    path_to_file_uri,
+    path_to_file_uri, route_turn,
     probe_provider_model_capabilities, probe_provider_models_batch,
     provider_browser_auth_kind,
     provider_capabilities_with_probes, provider_console_key_url, provider_setup_guide,
@@ -191,7 +201,7 @@ use jinrai_core::{
     splice_markdown_prose_slice, splice_markdown_section, stream_provider_chat, strip_file_anchor, strip_file_proposal_blocks,
     strip_reverse_query_prefix, timeline_needs_date,
     strip_markdown_to_plain_text,
-    suggest_completions,
+    suggest_completions, table_patch_json_schema,
     token_at_cursor, trash_deck_image, unified_diff, upsert_chapter_summary,
     word_span_at_cursor, write_workbook_file_with_backup, write_workbook_file_with_source,
     write_workspace_file, write_workspace_file_with_source,
@@ -528,9 +538,11 @@ impl Render for JinraiApp {
                     || this.overlays.word_web_context_menu.is_some()
                     || this.overlays.spark_context_menu.is_some()
                     || this.overlays.timeline_context_menu.is_some()
+                    || this.overlays.workspace_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some()
                     || this.overlays.pending_clear_history.is_some()
                     || this.overlays.pending_delete_turn.is_some()
+                    || this.overlays.pending_fork_turn.is_some()
                     || this.overlays.pending_delete_session.is_some()
                     || this.overlays.pending_delete_provider.is_some())
                     && (ks.key == "escape"
@@ -885,10 +897,12 @@ impl Render for JinraiApp {
                     || this.overlays.word_web_context_menu.is_some()
                     || this.overlays.spark_context_menu.is_some()
                     || this.overlays.timeline_context_menu.is_some()
+                    || this.overlays.workspace_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some()
                     || this.comfy.negative_popover_open.is_some()
                     || this.deck.matrix_menu_open
                     || this.overlays.pending_delete_turn.is_some()
+                    || this.overlays.pending_fork_turn.is_some()
                     || this.overlays.pending_delete_session.is_some()
                     || this.overlays.pending_delete_provider.is_some()
                     || this.overlays.pending_clear_history.is_some()
@@ -908,6 +922,7 @@ impl Render for JinraiApp {
                     || this.results.global_search_open
                     || this.results.find_bar_open
                     || this.renaming_session
+                    || this.prompt.armed_action.is_some()
                     || this.prompt.editing_turn.is_some()
                     || this.doc.active_table_editor.as_ref().is_some_and(|te| te.editing_cell)
                     || (this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Normal)
@@ -925,6 +940,21 @@ impl Render for JinraiApp {
                 }
                 if this.comfy.negative_popover_open.is_some() {
                     this.save_negative_prompt_from_popover(true, window, cx);
+                } else if this
+                    .prompt
+                    .armed_action
+                    .as_ref()
+                    .is_some_and(|a| a.dropdown_open || a.focused_slot.is_some())
+                {
+                    if this
+                        .prompt
+                        .armed_action
+                        .as_ref()
+                        .is_some_and(|a| a.dropdown_open)
+                    {
+                        this.commit_armed_action_dropdown(None, window, cx);
+                    }
+                    this.confirm_armed_action_bar(window, cx);
                 } else if this.ai_drawer.open {
                     this.submit_ai_drawer(window, cx);
                 } else if this.layout.zen_mode && this.workspace.editing_file.is_some() {
@@ -1112,11 +1142,11 @@ impl Render for JinraiApp {
                     this.cycle_deck_view(1, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, window, cx| {
                 if !this.has_open_dropdown(cx)
                     && (this.workspace.panel_open || !this.has_blocking_modal_overlay())
                 {
-                    this.toggle_workspace_panel(cx);
+                    this.toggle_workspace_panel(Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, window, cx| {
@@ -1129,7 +1159,7 @@ impl Render for JinraiApp {
                     }
                     this.open_picker(PickerKind::WorkspaceDoc, window, cx);
                 } else if !this.workspace.panel_open {
-                    this.toggle_workspace_panel(cx);
+                    this.toggle_workspace_panel(Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceBreadthPrev, window, cx| {
@@ -1315,9 +1345,9 @@ impl Render for JinraiApp {
                     this.send_direct_comfy_from_prompt(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &OpenFindBar, _, cx| {
+            .on_action(cx.listener(|this, _: &OpenFindBar, window, cx| {
                 if !this.has_open_dropdown(cx) {
-                    this.open_find_bar(cx);
+                    this.open_find_bar(Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenGlobalSearch, window, cx| {
@@ -1381,6 +1411,12 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
+                if this.prompt.vim_enabled
+                    && this.prompt.vim.mode == VimMode::Command
+                    && this.step_vim_ex_completion(true, window, cx)
+                {
+                    return;
+                }
                 if this.kbd_focus_should_capture_tab(window, cx)
                     && this.kbd_focus_step_control(true, window, cx)
                 {
@@ -1390,6 +1426,9 @@ impl Render for JinraiApp {
                     return;
                 }
                 if this.has_open_dropdown(cx) {
+                    return;
+                }
+                if this.handle_armed_action_tab(window, cx) {
                     return;
                 }
                 if let Some(te) = this.doc.active_table_editor.as_ref()
@@ -1402,6 +1441,12 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &HelpPrevTab, window, cx| {
+                if this.prompt.vim_enabled
+                    && this.prompt.vim.mode == VimMode::Command
+                    && this.step_vim_ex_completion(false, window, cx)
+                {
+                    return;
+                }
                 if this.has_open_dropdown(cx) {
                     return;
                 }
@@ -1410,7 +1455,9 @@ impl Render for JinraiApp {
                 {
                     return;
                 }
-                if !this.route_popover_shift_tab(window, cx) {
+                if !this.route_popover_shift_tab(window, cx)
+                    && !this.handle_armed_action_shift_tab(window, cx)
+                {
                     cx.propagate();
                 }
             }))
@@ -1421,7 +1468,12 @@ impl Render for JinraiApp {
                 this.route_popover_nav(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &PopupNavUp, window, cx| {
-                this.route_popover_nav(false, window, cx);
+                if !this.route_popover_nav(false, window, cx)
+                    && !this.has_open_dropdown(cx)
+                    && !this.has_blocking_modal_overlay()
+                {
+                    this.open_command_palette(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &DeleteWordBackward, window, cx| {
                 if !this.has_open_dropdown(cx) {
@@ -1643,6 +1695,16 @@ impl Render for JinraiApp {
                     })
                     .into_any_element()
             })
+            .when(self.prompt.command_palette_open, |el| {
+                el.child(self.render_command_palette_modal(cx))
+            })
+            .when(
+                self.prompt
+                    .armed_action
+                    .as_ref()
+                    .is_some_and(|a| a.dropdown_open),
+                |el| el.child(self.render_armed_action_dropdown_popover(cx)),
+            )
             .when(self.ai_drawer.open && !self.layout.zen_mode, |el| {
                 el.child(self.render_ai_drawer(cx))
             })
@@ -1673,6 +1735,9 @@ impl Render for JinraiApp {
             .when_some(self.overlays.pending_delete_turn.as_ref(), |el, (_, num, preview)| {
                 el.child(self.render_delete_turn_modal(*num, preview, cx))
             })
+            .when_some(self.overlays.pending_fork_turn.as_ref(), |el, (_, num, preview, _)| {
+                el.child(self.render_fork_turn_modal(*num, preview, cx))
+            })
             .when_some(self.overlays.pending_delete_session.as_ref(), |el, (_, name, count)| {
                 el.child(self.render_delete_session_modal(name, *count, cx))
             })
@@ -1696,6 +1761,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.timeline_context_menu.as_ref(), |el, _| {
                 el.child(self.render_timeline_context_menu(cx))
+            })
+            .when_some(self.overlays.workspace_context_menu.as_ref(), |el, _| {
+                el.child(self.render_workspace_context_menu(cx))
             })
             .when(self.comfy.negative_popover_open.is_some(), |el| {
                 el.child(self.render_negative_prompt_popover(cx))

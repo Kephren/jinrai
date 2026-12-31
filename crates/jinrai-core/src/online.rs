@@ -3,6 +3,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -24,6 +25,9 @@ pub struct WikimediaPhoto {
     pub full_url: String,
     pub page_url: String,
     pub source: String,
+    /// Local cached thumbnail file downloaded from `thumb_url` (for inline Results rendering,
+    /// Lightbox preview, and right-click Image Context Menu).
+    pub local_path: Option<PathBuf>,
 }
 
 pub fn is_non_public_ip(ip: IpAddr) -> bool {
@@ -424,6 +428,7 @@ pub fn parse_wikipedia_pageimages_json(
             full_url: orig_clean,
             page_url,
             source: "Wikipedia".to_string(),
+            local_path: None,
         });
     }
     None
@@ -515,6 +520,7 @@ pub fn parse_commons_imageinfo_json(
             full_url,
             page_url,
             source: "Wikimedia Commons".to_string(),
+            local_path: None,
         });
     }
     out
@@ -527,6 +533,23 @@ pub fn format_wikimedia_photos_markdown(query: &str, photos: &[WikimediaPhoto]) 
         );
     }
     let mut out = format!("Real photos for **\"{query}\"** (Wikipedia / Wikimedia Commons):\n\n");
+    let thumb_links: Vec<String> = photos
+        .iter()
+        .filter_map(|p| {
+            let local = p.local_path.as_ref()?;
+            let uri = crate::thumbs::path_to_file_uri(local);
+            let alt = p
+                .title
+                .replace('[', "(")
+                .replace(']', ")")
+                .replace('\n', " ");
+            Some(format!("[![{alt}]({uri})]({uri})"))
+        })
+        .collect();
+    if !thumb_links.is_empty() {
+        out.push_str(&thumb_links.join(" "));
+        out.push_str("\n\n");
+    }
     for (idx, p) in photos.iter().enumerate() {
         out.push_str(&format!(
             "{}. **{}** — [Open photo]({}) • [{}]({})\n",
@@ -750,6 +773,90 @@ impl OnlineClient {
         results.truncate(limit);
         Ok(results)
     }
+
+    /// Downloads Wikimedia `thumb_url` images into `<thumbs_cache_dir>/wikimedia/` (SSRF-guarded,
+    /// capped at 4 MiB, validated & pre-thumbnailed) so `/search-picture` renders side-by-side
+    /// inline thumbnails in Results with zero UI-thread stall.
+    pub async fn download_wikimedia_thumbnails(
+        &self,
+        photos: &mut [WikimediaPhoto],
+        thumbs_cache_dir: &Path,
+        thumb_px: u32,
+    ) {
+        const MAX_THUMB_BYTES: usize = 4 * 1024 * 1024;
+        let wiki_dir = thumbs_cache_dir.join("wikimedia");
+        if std::fs::create_dir_all(&wiki_dir).is_err() {
+            return;
+        }
+        for photo in photos.iter_mut() {
+            let Ok(parsed) = validate_public_http_url(&photo.thumb_url) else {
+                continue;
+            };
+            // Deterministic FNV-1a cache filename per thumb URL
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in photo.thumb_url.as_bytes() {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            let url_low = parsed.path().to_ascii_lowercase();
+            let ext = if url_low.ends_with(".png") {
+                "png"
+            } else if url_low.ends_with(".webp") {
+                "webp"
+            } else {
+                "jpg"
+            };
+            let dest = wiki_dir.join(format!("wiki_{h:016x}.{ext}"));
+            if dest.is_file()
+                && crate::thumbs::ensure_thumbnail(&dest, thumbs_cache_dir, thumb_px).is_ok()
+            {
+                photo.local_path = Some(dest);
+                continue;
+            }
+            let Ok(resp) = self
+                .http
+                .get(parsed)
+                .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let is_image_ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|ct| ct.to_ascii_lowercase().starts_with("image/"))
+                .unwrap_or(true);
+            if !is_image_ct {
+                continue;
+            }
+            let Ok(bytes) = resp.bytes().await else {
+                continue;
+            };
+            if bytes.is_empty() || bytes.len() > MAX_THUMB_BYTES {
+                continue;
+            }
+            let tmp = wiki_dir.join(format!("wiki_{h:016x}.tmp"));
+            if std::fs::write(&tmp, &bytes).is_err() {
+                continue;
+            }
+            if std::fs::rename(&tmp, &dest).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                continue;
+            }
+            // Validate image decodes cleanly & pre-generate resized cache thumbnail
+            if crate::thumbs::ensure_thumbnail(&dest, thumbs_cache_dir, thumb_px).is_ok() {
+                photo.local_path = Some(dest);
+            } else {
+                let _ = std::fs::remove_file(&dest);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -859,5 +966,15 @@ mod tests {
         assert_eq!(more.len(), 1);
         assert_eq!(more[0].title, "Snow leopard cub");
         assert_eq!(more[0].source, "Wikimedia Commons");
+
+        // Formatting with local_path emits side-by-side inline thumbnail links above the numbered list
+        let mut with_local = vec![lead.clone(), more[0].clone()];
+        with_local[0].local_path = Some(PathBuf::from("/tmp/wiki_snow_1.jpg"));
+        with_local[1].local_path = Some(PathBuf::from("/tmp/wiki_snow_2.jpg"));
+        let md = format_wikimedia_photos_markdown("Snow leopard", &with_local);
+        assert!(
+            md.contains("[![Snow leopard](file:///tmp/wiki_snow_1.jpg)](file:///tmp/wiki_snow_1.jpg) [![Snow leopard cub](file:///tmp/wiki_snow_2.jpg)](file:///tmp/wiki_snow_2.jpg)\n\n1. **Snow leopard**"),
+            "Expected side-by-side inline thumbnails above numbered list, got:\n{md}"
+        );
     }
 }
