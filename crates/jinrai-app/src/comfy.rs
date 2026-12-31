@@ -4697,23 +4697,23 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         }
         self.set_active_comfy_prompt(Some(cleaned), ActivePromptSource::User, cx);
         self.status_text = SharedString::from(
-            "Synced Prompt as Active Image Prompt — LLM will build on your edits",
+            "Pinned Prompt as Active Directive — LLM will use your edits on refinement follow-ups",
         );
         cx.notify();
     }
 
-    /// Yanks the session's Active Image Prompt into the main Prompt editor and focuses it.
+    /// Yanks the session's Active Directive into the main Prompt editor and focuses it.
     pub(crate) fn yank_active_comfy_prompt_to_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(active) = self.comfy.active_prompt.clone() else {
-            self.status_text = SharedString::from("No Active Image Prompt to yank");
+            self.status_text = SharedString::from("No Active Directive to yank");
             cx.notify();
             return;
         };
-        self.pull_text_into_prompt(active, "Yanked Active Image Prompt into Prompt", window, cx);
+        self.pull_text_into_prompt(active, "Yanked Active Directive into Prompt", window, cx);
     }
 
     /// Returns true if the currently selected ComfyUI workflow JSON exposes a negative prompt input.

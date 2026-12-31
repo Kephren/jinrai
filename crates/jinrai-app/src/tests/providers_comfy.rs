@@ -7378,3 +7378,78 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn orphaned_comfy_commands_excluded_and_active_prompt_allows_fresh_multi_image() {
+    let turns = vec![
+        TurnRecord {
+            id: "u1".into(),
+            session_id: "s1".into(),
+            seq: 1,
+            role: "user".into(),
+            content: "/edit-image qwen-turbo_20261230_144856_01.png: a happy puppy".into(),
+            thinking: String::new(),
+            model: String::new(),
+            created_at: "2026-12-30T20:49:27Z".into(),
+            kind: TurnKind::Chat,
+            images: Vec::new(),
+        },
+        TurnRecord {
+            id: "u2".into(),
+            session_id: "s1".into(),
+            seq: 2,
+            role: "user".into(),
+            content: "/pose-image qwen-pose-turbo\n{SUBJECT}, standing on a beach".into(),
+            thinking: String::new(),
+            model: String::new(),
+            created_at: "2026-12-30T20:50:00Z".into(),
+            kind: TurnKind::Chat,
+            images: Vec::new(),
+        },
+        TurnRecord {
+            id: "u3".into(),
+            session_id: "s1".into(),
+            seq: 3,
+            role: "user".into(),
+            content: "This is a test.".into(),
+            thinking: String::new(),
+            model: String::new(),
+            created_at: "2026-12-31T00:25:30Z".into(),
+            kind: TurnKind::Chat,
+            images: Vec::new(),
+        },
+    ];
+    let ctx_msgs = build_llm_context_messages(&turns, None);
+    assert_eq!(ctx_msgs.len(), 1, "orphaned ComfyUI slash turns must be excluded");
+    assert_eq!(ctx_msgs[0].content, "This is a test.");
+
+    let active_msg = build_active_comfy_prompt_system_message(
+        "A person sitting on a windowsill looking out at mountains.",
+        ActivePromptSource::Llm,
+        None,
+    );
+    assert!(active_msg.content.contains("IGNORE the Current Active Image Prompt"));
+    assert!(active_msg.content.contains("one separate ```prompt block per distinct image"));
+
+    // Verify bundled diffusion skills never mandate a single fenced block or unconditional lock
+    for rel in [
+        "../../skills/comfyui/SKILL.md",
+        "../../skills/qwen-image/SKILL.md",
+        "../../skills/moss/SKILL.md",
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+        let text = std::fs::read_to_string(&path).expect("skill file readable");
+        assert!(
+            !text.contains("inside a single fenced"),
+            "{rel} must not hardcode single-block output"
+        );
+        assert!(
+            !text.contains("locked baseline"),
+            "{rel} must not force unconditional locked baseline"
+        );
+        assert!(
+            text.contains("separate fenced"),
+            "{rel} must explicitly document separate fenced blocks for multi-image requests"
+        );
+    }
+}

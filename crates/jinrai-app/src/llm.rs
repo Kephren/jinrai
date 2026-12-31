@@ -3416,9 +3416,11 @@ impl JinraiApp {
             ));
         }
         // Phase 27 + FSM intent scoping: inject the canonical Living Active Image Prompt (and
-        // effective Negative Prompt) ONLY when this turn is image/render-related so it empowers
-        // visual refinement without locking unrelated chat, document edits, or web searches in a loop.
+        // effective Negative Prompt) ONLY when this turn is genuinely refining/continuing the
+        // active image prompt—never anchoring brand-new subjects, multi-image requests, or
+        // unrelated chat/doc/web turns to an earlier prompt!
         if image_context_active
+            && should_inject_active_comfy_prompt(&prompt)
             && let Some(ref active_img_prompt) = self.comfy.active_prompt
         {
             let (eff_neg, _) = self.effective_negative_prompt_display();

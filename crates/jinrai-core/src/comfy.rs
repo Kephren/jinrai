@@ -356,7 +356,7 @@ pub struct PatchedWorkflowMeta {
     pub clean_cache: Option<bool>,
 }
 
-pub const MAX_AUTO_RENDER_IMAGES: usize = 4;
+pub const MAX_AUTO_RENDER_IMAGES: usize = 8;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderOverrides {
@@ -2074,14 +2074,14 @@ fn apply_prompt_card_directive(
 fn parse_prompt_card_block(
     raw_lines: &[&str],
     workflows: &[ComfyWorkflowSummary],
-) -> Option<ParsedPromptCard> {
+) -> Vec<ParsedPromptCard> {
     let mut start = 0usize;
     while start < raw_lines.len() && raw_lines[start].trim().is_empty() {
         start += 1;
     }
     let lines = &raw_lines[start..];
     if lines.is_empty() {
-        return None;
+        return Vec::new();
     }
 
     let mut overrides = RenderOverrides::default();
@@ -2166,11 +2166,68 @@ fn parse_prompt_card_block(
     }
 
     let body_raw = lines[body_start..].join("\n");
+    let multi_sections = split_multi_section_prompt_body(&body_raw);
+    if multi_sections.len() >= 2 {
+        return multi_sections
+            .into_iter()
+            .map(|prompt| ParsedPromptCard {
+                prompt,
+                overrides: overrides.clone(),
+            })
+            .collect();
+    }
     let prompt = crate::output_normalizer::clean_extracted_prompt_card(&body_raw);
     if prompt.is_empty() {
-        return None;
+        return Vec::new();
     }
-    Some(ParsedPromptCard { prompt, overrides })
+    vec![ParsedPromptCard { prompt, overrides }]
+}
+
+/// Defensively splits a single ` ```prompt ` block that a model mistakenly filled with multiple
+/// Markdown heading sections (e.g. `# Five Senses\n\n## Sight\n...\n\n## Hearing\n...`) into
+/// individual clean captions so raw `#`/`##` headings never leak into ComfyUI and each scene
+/// renders separately. Returns empty unless `>= 2` subheading sections have non-empty bodies.
+fn split_multi_section_prompt_body(body_raw: &str) -> Vec<String> {
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut saw_subheading = false;
+    let mut current: Vec<&str> = Vec::new();
+
+    for line in body_raw.lines() {
+        let trimmed = line.trim();
+        let is_subheading = trimmed.starts_with("## ")
+            || trimmed.starts_with("### ")
+            || trimmed.starts_with("#### ");
+        let is_h1 = trimmed.starts_with("# ") && !trimmed.starts_with("##");
+        if is_subheading {
+            if saw_subheading {
+                sections.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+                saw_subheading = true;
+            }
+            continue;
+        }
+        if is_h1 && !saw_subheading {
+            continue;
+        }
+        if saw_subheading {
+            current.push(line);
+        }
+    }
+    if saw_subheading {
+        sections.push(current);
+    }
+
+    let cleaned: Vec<String> = sections
+        .into_iter()
+        .map(|sec| crate::output_normalizer::clean_extracted_prompt_card(&sec.join("\n")))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if cleaned.len() >= 2 {
+        cleaned
+    } else {
+        Vec::new()
+    }
 }
 
 /// Extracts explicit fenced image-prompt cards (```` ```prompt ````, ```` ```image ````,
@@ -2219,9 +2276,7 @@ pub fn extract_structured_prompt_cards(
             if i < n {
                 i += 1;
             }
-            if let Some(card) = parse_prompt_card_block(&body, workflows) {
-                cards.push(card);
-            }
+            cards.extend(parse_prompt_card_block(&body, workflows));
             continue;
         }
         i += 1;
@@ -2311,13 +2366,13 @@ pub fn build_draw_system_prompt_with_context(ctx: &ComfyDrawContext) -> String {
          Rules:\n\
          1. Translate the request into pure visual scene(s) (photograph, painting, or artwork)—NEVER an infographic, diagram, chart, poster, or labeled illustration, and NEVER include embedded text, lettering, captions, facts, or watermarks unless the user explicitly asks for visible text.\n\
          2. Jinrai AUTOMATICALLY queues and renders EVERY fenced ```prompt block you return (up to {MAX_AUTO_RENDER_IMAGES} total images across all blocks):\n\
-            - If the user asks for N distinct images/scenes (e.g. \"2 images of the sky\"), output N separate ```prompt blocks.\n\
+            - If the user asks for N distinct/separate images or scenes (e.g. \"2 images of the sky\", \"5 different images for the five senses\"), output ALL N as separate ```prompt blocks—one clean scene per block. NEVER combine multiple scenes or Markdown `#`/`##` headings inside a single ```prompt block, and NEVER stop after only the first block!\n\
             - If the user asks for N variations of the same scene (e.g. \"3 variations of a fox\"), output 1 ```prompt block with `count: N`.\n\
          3. Optional render overrides: ONLY when the user specifies a workflow, aspect ratio, megapixels, count, seed, steps, cfg, or negative prompt different from defaults, put `key: value` lines at the top of the ```prompt block followed by `---`, then the single-paragraph natural-language caption. Valid keys: `workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`. Omit the header when defaults are fine.\n\
-         4. Inside each caption body: concise, vivid, single-paragraph natural prose—no bullet lists, no Markdown headings, no field labels, no negative-prompt boilerplate.\n\
+         4. Inside each caption body: concise, vivid, single-paragraph natural prose—no bullet lists, no Markdown `#`/`##` headings, no field labels, no negative-prompt boilerplate.\n\
          5. Output ONLY plain natural-language prose inside fenced ```prompt blocks—NEVER output JSON, function calls, or tool-call wrappers (such as `dalle.text2im`, `action`, or `action_input`).\n\
-         6. NEVER claim \"I rendered it\", \"Done!\", or \"Image generated\" without outputting a fenced ```prompt block—YOU cannot invoke ComfyUI yourself; Jinrai ONLY renders when your reply contains a fenced ```prompt block.\n\n\
-         Example with overrides:\n\
+         6. NEVER claim \"I rendered it\", \"Done!\", or \"Image generated\" without outputting fenced ```prompt block(s)—YOU cannot invoke ComfyUI yourself; Jinrai ONLY renders when your reply contains fenced ```prompt block(s).\n\n\
+         Single-image example with overrides:\n\
          ```prompt\n\
          workflow: {active_wf}\n\
          aspect_ratio: 16:9\n\
@@ -2325,15 +2380,23 @@ pub fn build_draw_system_prompt_with_context(ctx: &ComfyDrawContext) -> String {
          count: 1\n\
          ---\n\
          A weathered red lighthouse perched on basalt sea cliffs at blue hour, warm lantern beam cutting through sea mist, crisp cinematic editorial photography.\n\
+         ```\n\n\
+         Multi-image example (2 distinct scenes = 2 separate blocks):\n\
+         ```prompt\n\
+         A misty cedar forest trail at dawn with golden sunbeams filtering through wet ferns, candid 35mm nature photograph.\n\
+         ```\n\n\
+         ```prompt\n\
+         A lantern-lit coastal harbor at twilight with wooden fishing boats moored beside reflections on calm indigo water, 50mm documentary photograph.\n\
          ```"
     )
 }
 
 pub fn build_draw_system_prompt() -> &'static str {
     "You are crafting ready-to-render image generation prompt card(s) for the user's ComfyUI server. \
-     Translate the user's request into a pure visual scene (photograph, painting, or artwork)—NEVER an infographic, diagram, chart, poster, or labeled illustration, and NEVER include embedded text, lettering, captions, facts, or watermarks unless the user explicitly asks for visible text. \
-     Write a concise, vivid, single-paragraph natural-language caption inside a fenced ```prompt code block—no bullet lists, no Markdown headings, no field labels, no camera-jargon spam, no JSON/tool-call wrappers (`dalle.text2im`, `action_input`), and no negative-prompt boilerplate unless explicitly asked. \
-     Jinrai will automatically queue and render all ```prompt blocks right after your reply (up to 4 total images).\n\n\
+     Translate the user's request into pure visual scene(s) (photograph, painting, or artwork)—NEVER an infographic, diagram, chart, poster, or labeled illustration, and NEVER include embedded text, lettering, captions, facts, or watermarks unless the user explicitly asks for visible text. \
+     Write each scene as a concise, vivid, single-paragraph natural-language caption inside its own fenced ```prompt code block—no bullet lists, no Markdown `#`/`##` headings, no field labels, no camera-jargon spam, no JSON/tool-call wrappers (`dalle.text2im`, `action_input`), and no negative-prompt boilerplate unless explicitly asked. \
+     When the user asks for N distinct images, output ALL N as separate fenced ```prompt blocks (never combine multiple scenes into one block and never stop after the first block). \
+     Jinrai will automatically queue and render all ```prompt blocks right after your reply (up to 8 total images).\n\n\
      Example format:\n\
      ```prompt\n\
      A weathered red lighthouse perched on basalt sea cliffs at blue hour, warm lantern beam cutting through sea mist, crisp cinematic editorial photography.\n\
@@ -2616,11 +2679,88 @@ pub fn is_pure_rerender_active_prompt(
 
 pub fn build_prompt_draft_system_prompt() -> &'static str {
     "Draft-only mode (ComfyUI rendering is locked OFF for this turn). \
-     Craft or refine the user's image generation prompt and present the final ready-to-render single-paragraph caption inside a single fenced ```prompt code block (no bullet lists or field labels inside the block).\n\n\
+     Craft or refine the user's image generation prompt(s) and present each ready-to-render single-paragraph caption inside its own fenced ```prompt code block (no bullet lists, no Markdown `#`/`##` headings, and no field labels inside any block). \
+     When the user asks for N distinct images or prompts, output ALL N as separate fenced ```prompt blocks.\n\n\
      Example format:\n\
      ```prompt\n\
      A sunlit brass astrolabe resting on a worn oak desk beside hand-drawn star charts, warm window light, shallow depth of field.\n\
      ```"
+}
+
+/// Returns `true` when the session's Active Image Prompt should be injected into LLM context
+/// for `prompt` (refinements, tweaks, variations, or parameter follow-ups to the current scene),
+/// and `false` when the user is asking for a brand-new standalone subject, starting over, or
+/// requesting multiple distinct/separate images—preventing the LLM from getting stuck on an
+/// earlier prompt and ignoring new instructions.
+pub fn should_inject_active_comfy_prompt(prompt: &str) -> bool {
+    static SLASH_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    static MULTI_DISTINCT_RE: OnceLock<Regex> = OnceLock::new();
+    static START_FRESH_RE: OnceLock<Regex> = OnceLock::new();
+    static FRESH_SUBJECT_CMD_RE: OnceLock<Regex> = OnceLock::new();
+    static STRONG_BACKREF_RE: OnceLock<Regex> = OnceLock::new();
+    static REFINEMENT_CUE_RE: OnceLock<Regex> = OnceLock::new();
+
+    let slash_re = SLASH_PREFIX_RE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:/draw-image|/draft-prompt|/draw|/prompt)\b\s*").unwrap()
+    });
+    let body = slash_re.replace(prompt.trim(), "");
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    // 1. Multiple distinct/separate images, scenes, prompts, or renders must NEVER be anchored
+    //    to a single previous Active Image Prompt (while "reroll 3 variations of this" still passes).
+    let multi_re = MULTI_DISTINCT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:(?:all\s+of\s+(?:these|those|them)\s+as\s+)?(?:separate|distinct|different)\s+(?:images?|pictures?|photos?|renders?|prompts?|scenes?|portraits?|illustrations?)|(?:\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several)\s+(?:(?:different|distinct|separate|random|unique|new|fresh|creative|various|assorted)\s+){0,2}(?:images?|pictures?|photos?|renders?|prompts?|scenes?|portraits?|illustrations?))\b",
+        )
+        .unwrap()
+    });
+    if multi_re.is_match(trimmed) {
+        return false;
+    }
+
+    // 2. Explicit fresh-start / discard cues
+    let fresh_re = START_FRESH_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:start\s+over|from\s+scratch|brand[- ]new|completely\s+different|something\s+(?:completely\s+)?(?:different|else|new)|new\s+(?:subject|scene|image|picture|photo|prompt)|(?:forget|ignore|drop|clear)\s+(?:the\s+)?(?:previous|last|old|active|current|that))\b",
+        )
+        .unwrap()
+    });
+    if fresh_re.is_match(trimmed) {
+        return false;
+    }
+
+    // 3. Fresh standalone subject command ("draw an image of a puppy", "create a red motorcycle...")
+    //    with no explicit reference to iterating on the active/previous prompt.
+    let fresh_cmd_re = FRESH_SUBJECT_CMD_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:please\s+)?(?:draw|render|create|generate|make|paint|sketch)\s+(?:me\s+)?(?:an?\s+(?:image|picture|photo|photograph|portrait|illustration|painting|drawing|scene|artwork)\s+of\s+|an?\s+)",
+        )
+        .unwrap()
+    });
+    let backref_re = STRONG_BACKREF_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:it|this|that|same|previous|current|active|above|again|instead|keep|preserve|variation|variations|reroll|re-?roll|re-?render|refine|tweak|revise|modify|update|another\s+(?:take|version|angle))\b",
+        )
+        .unwrap()
+    });
+    if fresh_cmd_re.is_match(trimmed) && !backref_re.is_match(trimmed) {
+        return false;
+    }
+
+    // 4. Positive refinement / continuation / render-override cues keep iterative editing active.
+    if backref_re.is_match(trimmed) {
+        return true;
+    }
+    let refine_re = REFINEMENT_CUE_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:adjust|improve|enhance|polish|fix|change|replace|swap|remove|delete|add|shorten|expand|simplify|darken|brighten|warm\s+up|cool\s+down|zoom\s+(?:in|out)|crop|upscale|copies|versions|make\s+(?:the|her|him|them)\b|give\s+(?:the|her|him|them)\b|without\s+the\b|more\s+\w+|less\s+\w+|darker|brighter|warmer|cooler|closer|wider|softer|sharper|moodier|wider\s+shot|close-?up|low[- ]angle|overhead|from\s+behind|side\s+view|\d+(?:\.\d+)?\s*mp|\d+\s*[:x×]\s*\d+|seed\s*[:=]?\s*\d+|steps\s*[:=]?\s*\d+|cfg\s*[:=]?\s*\d)\b",
+        )
+        .unwrap()
+    });
+    refine_re.is_match(trimmed)
 }
 
 /// Detects explicit, leading-imperative image generation requests when Diffusion is ON
@@ -2640,7 +2780,7 @@ pub fn detect_natural_render_intent(prompt: &str) -> bool {
     }
     let leading_re = LEADING_CMD_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^(?:please\s+)?(?:draw|render|re-?render|reroll|re-?roll|upscale|sketch|paint|(?:generate|create|make)\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|photo|photos|art|illustration|variation|variations|it\s+bigger|that\s+bigger))\b",
+            r"(?i)^(?:please\s+)?(?:draw|render|re-?render|reroll|re-?roll|upscale|sketch|paint|(?:generate|create|make)\s+(?:me\s+)?(?:(?:an?|\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several|a\s+few|some)\s+)?(?:(?:different|distinct|separate|random|unique|new|more|fresh|creative|various|assorted)\s+){0,2}(?:image|images|picture|pictures|photo|photos|art|artwork|illustration|illustrations|shot|shots|portrait|portraits|render|renders|variation|variations|it\s+bigger|that\s+bigger)|i\s+want(?:ed)?\s+(?:(?:\d+|two|three|four|five|six|seven|eight|nine|ten|multiple|several)\s+)?(?:(?:different|distinct|separate|random|unique)\s+){1,2}(?:images|pictures|photos|renders|illustrations|portraits|shots))\b",
         )
         .unwrap()
     });
@@ -4193,6 +4333,14 @@ mod tests {
         assert!(detect_natural_render_intent("Draw me a tree in a lake"));
         assert!(detect_natural_render_intent("render an image of a fox 2mp 16:9"));
         assert!(detect_natural_render_intent("Create a picture of a lighthouse"));
+        assert!(detect_natural_render_intent("Generate 3 images of a vintage brass motorcycle"));
+        assert!(detect_natural_render_intent("Create 2 different pictures of a Tokyo alley"));
+        assert!(detect_natural_render_intent("Make 4 variations of a red fox in snow"));
+        assert!(detect_natural_render_intent("Make me multiple photos of a mountain cabin"));
+        assert!(detect_natural_render_intent("Generate a few different shots of a lighthouse"));
+        assert!(!detect_natural_render_intent("Create 3 files for the chapter outline"));
+        assert!(!detect_natural_render_intent("Generate 3 JSON examples for config"));
+        assert!(!detect_natural_render_intent("Make 4 table rows for expenses"));
         assert!(!detect_natural_render_intent("Help me refine this image prompt for MOSS"));
         assert!(!detect_natural_render_intent("Explain how diffusion samplers work"));
         assert!(!detect_natural_render_intent("Look up a real photo of a snow leopard"));
@@ -4581,7 +4729,7 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         assert!(manifest.contains("Active workflow: qwen-turbo"));
         assert!(manifest.contains("Available workflows: moss-quality, qwen-turbo"));
         assert!(manifest.contains("max 4.0mp"));
-        assert!(manifest.contains("up to 4 total images"));
+        assert!(manifest.contains(&format!("up to {MAX_AUTO_RENDER_IMAGES} total images")));
     }
 
     #[test]
@@ -5052,6 +5200,100 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         assert_eq!(
             intent,
             crate::dataspace::PromptIntent::ComfyRender { target_image: None }
+        );
+    }
+
+    #[test]
+    fn active_prompt_injection_and_multi_section_card_splitting_prevent_stuck_prompts() {
+        // 1. Fresh standalone subjects & multi-image requests MUST NOT inject old Active Prompt!
+        assert!(!should_inject_active_comfy_prompt("draw an image of a puppy"));
+        assert!(!should_inject_active_comfy_prompt("draw a normal looking happy dog"));
+        assert!(!should_inject_active_comfy_prompt(
+            "Create five random images to express the five senses."
+        ));
+        assert!(!should_inject_active_comfy_prompt(
+            "draw 5 different images representing the 5 senses."
+        ));
+        assert!(!should_inject_active_comfy_prompt(
+            "draw all of these as separate images."
+        ));
+        assert!(!should_inject_active_comfy_prompt(
+            "I wanted 5 different separate images."
+        ));
+        assert!(!should_inject_active_comfy_prompt(
+            "You are trying to describe everything in a single prompt, I want five different prompts of five different renders."
+        ));
+        assert!(!should_inject_active_comfy_prompt(
+            "start over with a red motorcycle on a coastal highway"
+        ));
+        assert!(!should_inject_active_comfy_prompt(
+            "/draw-image a mountain cabin in winter snow"
+        ));
+
+        // 2. Genuine refinements, variations & parameter follow-ups MUST keep Active Prompt active!
+        assert!(should_inject_active_comfy_prompt("render it"));
+        assert!(should_inject_active_comfy_prompt("reroll 3 variations"));
+        assert!(should_inject_active_comfy_prompt("make it darker and moodier"));
+        assert!(should_inject_active_comfy_prompt(
+            "change the lighting to golden hour"
+        ));
+        assert!(should_inject_active_comfy_prompt(
+            "keep the puppy but make its fur normal brown"
+        ));
+        assert!(should_inject_active_comfy_prompt("try it in 16:9 2mp"));
+        assert!(should_inject_active_comfy_prompt(
+            "add falling rain and wet reflections"
+        ));
+        assert!(should_inject_active_comfy_prompt(
+            "/draft-prompt make the sky warmer"
+        ));
+
+        // 3. Natural-language multi-image intent detects spelled-out counts & adjectives
+        assert!(detect_natural_render_intent(
+            "Create five random images to express the five senses."
+        ));
+        assert!(detect_natural_render_intent(
+            "I wanted 5 different separate images."
+        ));
+        assert!(!detect_natural_render_intent(
+            "Create five JSON config files for testing."
+        ));
+        assert!(!detect_natural_render_intent(
+            "I want to understand how images work."
+        ));
+
+        // 4. Defensive multi-section splitting inside a single ```prompt block strips `#`/`##`
+        //    Markdown headings and yields all 5 clean separate cards!
+        let five_in_one = r#"```prompt
+# Five Senses — Higher Level Representation
+
+## Sight
+A person sitting on a windowsill looking out at a sweeping mountain landscape bathed in golden afternoon light.
+
+## Hearing
+A musician's hands drawing a violin bow across strings in a sunlit timber studio.
+
+## Touch
+Bare feet pressing into cool emerald moss beside smooth river stones along a quiet forest stream.
+
+## Taste
+A hand reaching toward a ripe sunlit peach on a worn wooden cutting board, juice glistening on the skin.
+
+## Smell
+Warm aromatic steam rising in soft curls from a fresh ceramic bowl of herb bread on a rustic oak table.
+```"#;
+        let cards = extract_structured_prompt_cards(five_in_one, &[]);
+        assert_eq!(cards.len(), 5, "all 5 sections must split into separate cards");
+        assert!(cards[0].prompt.starts_with("A person sitting on a windowsill"));
+        assert!(cards[1].prompt.starts_with("A musician's hands"));
+        assert!(cards[4].prompt.starts_with("Warm aromatic steam"));
+        for card in &cards {
+            assert!(!card.prompt.contains("##"), "no Markdown headings may leak: {}", card.prompt);
+            assert!(!card.prompt.contains("# Five Senses"));
+        }
+        assert!(
+            MAX_AUTO_RENDER_IMAGES >= 5,
+            "auto-render cap must accommodate 5-image requests like the 5 senses"
         );
     }
 }

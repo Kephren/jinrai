@@ -3035,12 +3035,15 @@ impl JinraiApp {
                 let has_session_neg = self.comfy.active_negative.is_some();
                 let active_text = self.comfy.active_prompt.as_deref().unwrap_or("");
                 let src_badge = if self.comfy.active_prompt.is_some() {
-                    format!("● Active ({})", self.comfy.active_prompt_source.badge_label())
+                    match self.comfy.active_prompt_source {
+                        ActivePromptSource::Llm => "Active Directive:".to_string(),
+                        ActivePromptSource::User => "Active Directive (edited):".to_string(),
+                    }
                 } else {
-                    "● Comfy Session".to_string()
+                    "Active Directive:".to_string()
                 };
                 let preview = if active_text.is_empty() {
-                    sc_hint("No active prompt yet — type & pin, or run Alt+Enter / /draw-image")
+                    sc_hint("No active directive yet — type & pin, or run Alt+Enter / /draw-image")
                 } else {
                     let one_line: String = active_text
                         .split_whitespace()
@@ -3056,10 +3059,10 @@ impl JinraiApp {
                 let bar_tip = {
                     let mut parts: Vec<String> = Vec::new();
                     if active_text.is_empty() {
-                        parts.push("No Active Image Prompt set yet.".to_string());
+                        parts.push("No Active Directive set yet.".to_string());
                     } else {
                         parts.push(format!(
-                            "Active Prompt ({}):\n{}",
+                            "Active Directive ({}):\n{}",
                             self.comfy.active_prompt_source.badge_label(),
                             wrap_tooltip_text(active_text, TOOLTIP_MAX_COLS, 4)
                         ));
@@ -3168,7 +3171,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .disabled(!has_active_prompt)
                                         .icon(Icon::new(IconName::Hand))
-                                        .tooltip("Yank Active Image Prompt into Prompt editor")
+                                        .tooltip("Yank Active Directive into Prompt editor")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.yank_active_comfy_prompt_to_editor(window, cx);
                                         })),
@@ -3179,7 +3182,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .icon(Icon::new(IconName::Pin))
                                         .tooltip(
-                                            "Pin current Prompt as Active Image Prompt\nUpdates LLM context without rendering",
+                                            "Pin current Prompt as Active Directive\nUpdates LLM context without rendering",
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.sync_prompt_editor_to_active_comfy(cx);
@@ -3192,7 +3195,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .disabled(!has_active_prompt)
                                         .icon(Icon::new(IconName::X))
-                                        .tooltip("Clear Active Image Prompt (start a fresh subject)")
+                                        .tooltip("Clear Active Directive (start a fresh subject)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.set_active_comfy_prompt(
                                                 None,
@@ -3200,7 +3203,7 @@ impl JinraiApp {
                                                 cx,
                                             );
                                             this.status_text = SharedString::from(
-                                                "Cleared Active Image Prompt",
+                                                "Cleared Active Directive",
                                             );
                                             cx.notify();
                                         })),
@@ -4031,7 +4034,7 @@ impl JinraiApp {
                                             .xsmall()
                                             .icon(Icon::new(IconName::Pin))
                                             .tooltip(
-                                                "Set Prompt as Active Image Prompt\nUpdates LLM context without rendering",
+                                                "Set Prompt as Active Directive\nUpdates LLM context without rendering",
                                             )
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.sync_prompt_editor_to_active_comfy(cx);

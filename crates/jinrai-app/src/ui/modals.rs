@@ -10240,9 +10240,9 @@ impl JinraiApp {
                             muted_fg
                         }),
                         if is_currently_active {
-                            "Active Prompt ●".to_string()
+                            "Active Directive ●".to_string()
                         } else {
-                            "Set as Active Prompt".to_string()
+                            "Set as Active Directive".to_string()
                         },
                         fg,
                     )
@@ -10257,7 +10257,7 @@ impl JinraiApp {
                                 cx,
                             );
                             this.status_text = SharedString::from(
-                                "Set as Active Image Prompt — LLM will build on this prompt",
+                                "Set as Active Directive — LLM will use this on refinement follow-ups",
                             );
                             this.focus_after_overlay(window, cx);
                             cx.stop_propagation();

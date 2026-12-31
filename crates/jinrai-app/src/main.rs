@@ -187,6 +187,7 @@ use jinrai_core::{
     scaffold_manuscript_workspace,
     scaffold_project_workspace, scan_deck_items, scan_workspace_file_stamps,
     search_manuscript_continuity, search_prompt_history, serialize_sheet_delimited,
+    should_inject_active_comfy_prompt,
     splice_markdown_prose_slice, splice_markdown_section, stream_provider_chat, strip_file_anchor, strip_file_proposal_blocks,
     strip_reverse_query_prefix, timeline_needs_date,
     strip_markdown_to_plain_text,

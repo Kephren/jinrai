@@ -1925,9 +1925,7 @@ pub(crate) fn fold_prompt_card_fences(content: &str, draft_num: usize) -> String
                         out.push('\n');
                     }
                     first_line = false;
-                    out.push_str(&format!(
-                        "[prompt draft #{draft_num} superseded — see Current Active Image Prompt]"
-                    ));
+                    out.push_str(&format!("[prompt draft #{draft_num} superseded]"));
                     continue;
                 }
             } else {
@@ -1969,7 +1967,7 @@ pub(crate) fn build_active_comfy_prompt_system_message(
         body.push_str(&format!("\n[Current Negative Prompt]\n{neg}\n"));
     }
     body.push_str(
-        "\nWhen the user asks to refine, tweak, or iterate on the image prompt, start from the Current Active Image Prompt above and preserve any manual edits unless the user explicitly asks to change or replace them. When returning an updated image prompt, wrap it in a ```prompt code block so Jinrai can track and render it automatically.",
+        "\nUse the Current Active Image Prompt ONLY when the user asks to refine, tweak, or iterate on that specific scene (preserving any manual edits unless the user asks to change or replace them). If the user asks for a NEW subject, a completely different scene, or MULTIPLE distinct/separate images, IGNORE the Current Active Image Prompt above completely and write fresh ```prompt block(s)—one separate ```prompt block per distinct image (never combine multiple scenes inside one block, and never stop after only the first block).",
     );
     ChatMessage::text("system", body)
 }
@@ -2003,21 +2001,23 @@ pub(crate) fn build_llm_context_messages(
         }
         skip_next_assistant = false;
 
-        if t.role == "user"
-            && !is_target_retry
-            && let Some(next) = turns.get(idx + 1)
-        {
-            if next.role == "error"
-                || next.kind == TurnKind::ComfyRender
-                || next.model.starts_with("ComfyUI")
-            {
+        if t.role == "user" && !is_target_retry {
+            if is_direct_comfy_slash_command(&t.content) {
                 continue;
             }
-            if next.role == "assistant"
-                && is_poisoned_or_hollow_doc_edit_pair(&t.content, &next.content)
-            {
-                skip_next_assistant = true;
-                continue;
+            if let Some(next) = turns.get(idx + 1) {
+                if next.role == "error"
+                    || next.kind == TurnKind::ComfyRender
+                    || next.model.starts_with("ComfyUI")
+                {
+                    continue;
+                }
+                if next.role == "assistant"
+                    && is_poisoned_or_hollow_doc_edit_pair(&t.content, &next.content)
+                {
+                    skip_next_assistant = true;
+                    continue;
+                }
             }
         }
         let is_prompt_turn = t.role == "assistant"
@@ -2056,6 +2056,26 @@ pub(crate) fn build_llm_context_messages(
     let mut msgs: Vec<ChatMessage> = out.into_iter().map(|(_, m)| m).collect();
     prune_history_message_images(&mut msgs, VISION_HISTORY_IMAGE_TURNS);
     msgs
+}
+
+/// Returns `true` when a persisted user turn is a direct ComfyUI Studio slash command
+/// (`/create-image`, `/edit-image`, `/pose-image`, `/upscale-image`, or legacy `/comfy`, `/pose`,
+/// `/upscale`). Excluding these unconditionally prevents orphaned ComfyUI commands (whose render
+/// turn was deleted or cancelled) from hijacking later LLM chat turns.
+fn is_direct_comfy_slash_command(content: &str) -> bool {
+    let Some(first_tok) = content.trim_start().split_whitespace().next() else {
+        return false;
+    };
+    matches!(
+        first_tok.to_ascii_lowercase().as_str(),
+        "/create-image"
+            | "/edit-image"
+            | "/pose-image"
+            | "/upscale-image"
+            | "/comfy"
+            | "/pose"
+            | "/upscale"
+    )
 }
 
 /// Detects historical `(user, assistant)` pairs that would few-shot-poison future document edits:

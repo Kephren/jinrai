@@ -54,7 +54,7 @@ pub use comfy::{
     parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
     resolve_aspect_ratio_choice, resolve_comfy_workflow, resolve_comfy_workflow_for_role,
     sanitize_active_comfy_prompt, sanitize_draw_render_cards, sanitize_draw_render_prompt,
-    strip_markdown_to_plain_text, workflows_for_role,
+    should_inject_active_comfy_prompt, strip_markdown_to_plain_text, workflows_for_role,
 };
 pub use comfy_lint::{
     ComfyPromptProfile, RULE_COMFY_BUZZWORD_SPAM, RULE_COMFY_CONTRADICTION,
