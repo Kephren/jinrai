@@ -366,6 +366,9 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.prompt.armed_action.take().is_some() {
+            self.sync_prompt_placeholder(window, cx);
+        }
         self.prompt.vision_images.clear();
         if self.attach_vision_images(&[path], Some(window), cx) == 0 {
             return;
@@ -380,6 +383,9 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.prompt.armed_action.take().is_some() {
+            self.sync_prompt_placeholder(window, cx);
+        }
         let (Some(a), Some(b)) = (
             self.deck.compare_a.as_ref().filter(|p| p.is_file()).cloned(),
             self.deck.compare_b.as_ref().filter(|p| p.is_file()).cloned(),
@@ -532,6 +538,7 @@ impl JinraiApp {
                     .llm
                     .repeat_penalty
                     .or_else(|| hint.as_ref().map(|h| h.recommended_rep)),
+                reasoning_effort: Some(self.llm.reasoning_effort),
                 ..Default::default()
             }
         } else {
@@ -539,6 +546,7 @@ impl JinraiApp {
                 num_ctx: None,
                 temperature: self.llm.temp_override,
                 repeat_penalty: None,
+                reasoning_effort: Some(self.llm.reasoning_effort),
                 ..Default::default()
             }
         }
@@ -2985,6 +2993,7 @@ impl JinraiApp {
             guide_footer,
             mut reply_turn_kind,
             consume_vision_images,
+            fresh_vision_context,
         }) = self.try_dispatch_slash_or_direct(&mut prompt, clear_main_prompt, window, cx) else {
             return;
         };
@@ -3318,6 +3327,7 @@ impl JinraiApp {
         };
         let include_workspace_context = self.workspace.dir.is_some()
             && !auto_render_after_draw
+            && !fresh_vision_context
             && reply_turn_kind != TurnKind::DrawPrompt
             && (ws_write_armed || turn_route.include_workspace_context);
 
@@ -3647,11 +3657,22 @@ impl JinraiApp {
             supports_prompt_cache,
         ));
         // Build context history excluding any failed prompt/error pairs (0 context tokens wasted);
-        // for in-place edits/retries, feed ONLY context up through the target user turn!
-        messages.extend(build_llm_context_messages(
-            &self.turns,
-            in_place_turn_id.as_deref(),
-        ));
+        // for one-shot Vision inspection commands (/describe, /critique, /reverse-prompt, /compare),
+        // isolate to the current turn & attached image(s) so prior model descriptions never bias
+        // a fresh visual read (e.g. when switching models in the same session).
+        if fresh_vision_context {
+            messages.extend(build_fresh_vision_context_messages(
+                &self.turns,
+                in_place_turn_id.as_deref(),
+                &prompt,
+                &attached_vision,
+            ));
+        } else {
+            messages.extend(build_llm_context_messages(
+                &self.turns,
+                in_place_turn_id.as_deref(),
+            ));
+        }
 
         // Private-by-default Online search: strictly respects IntentOverride::Chat lock AND
         // TurnRoute!

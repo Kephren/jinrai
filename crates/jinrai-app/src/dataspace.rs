@@ -152,6 +152,8 @@ impl JinraiApp {
             || is_table_path(std::path::Path::new(rel))
             || is_readonly_doc_path(std::path::Path::new(rel))
         {
+            self.doc.active_md_tree = MarkdownTree::default();
+            self.doc.active_md_node = None;
             self.doc.active_md_sections.clear();
             self.doc.active_md_section = None;
             self.doc.active_md_para = None;
@@ -159,16 +161,97 @@ impl JinraiApp {
             self.doc.active_md_word = None;
             return;
         }
+        let prev_path = self
+            .doc
+            .active_md_node
+            .and_then(|id| self.doc.active_md_tree.get(id))
+            .map(|n| n.path.clone());
         let prev_slug = self
             .doc.active_md_section
             .and_then(|i| self.doc.active_md_sections.get(i))
             .map(|s| s.slug.clone());
+        self.doc.active_md_tree = parse_markdown_tree(content);
         self.doc.active_md_sections = index_markdown_sections(content);
+        self.doc.active_md_node = prev_path.and_then(|p| {
+            self.doc
+                .active_md_tree
+                .nodes
+                .iter()
+                .find(|n| n.path == p)
+                .map(|n| n.id)
+        });
         self.doc.active_md_section = prev_slug.and_then(|slug| {
             self.doc.active_md_sections
                 .iter()
                 .position(|s| s.slug == slug)
         });
+    }
+
+    pub(crate) fn select_md_node(
+        &mut self,
+        node_id: Option<usize>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let valid_id = node_id.filter(|&id| id < self.doc.active_md_tree.nodes.len());
+        let changed = self.doc.active_md_node != valid_id
+            || self.doc.active_md_sent.is_some()
+            || self.doc.active_md_word.is_some();
+        self.doc.active_md_node = valid_id;
+        self.doc.active_md_sent = None;
+        self.doc.active_md_word = None;
+
+        if let Some(id) = valid_id {
+            let chain = self.doc.active_md_tree.ancestor_chain(id);
+            self.workspace.dataspace_depth = (chain.len() as u8).max(1);
+            // Mirror `active_md_section` (direct or closest enclosing Section) and `active_md_para`
+            let sec_line = chain.iter().rev().find_map(|&cid| {
+                let n = self.doc.active_md_tree.get(cid)?;
+                n.is_section().then_some(n.line_start)
+            });
+            self.doc.active_md_section = sec_line.and_then(|ls| {
+                self.doc
+                    .active_md_sections
+                    .iter()
+                    .position(|s| s.line_start == ls)
+            });
+            self.doc.active_md_para = match self.doc.active_md_tree.get(id).map(|n| &n.kind) {
+                Some(MarkdownNodeKind::Paragraph { index }) => Some(*index),
+                _ => None,
+            };
+        } else {
+            self.doc.active_md_section = None;
+            self.doc.active_md_para = None;
+        }
+
+        self.sync_doc_views(window, cx);
+        if changed {
+            self.reset_doc_md_scroll(cx);
+        }
+        let label = valid_id
+            .and_then(|id| self.doc.active_md_tree.get(id))
+            .map(|n| {
+                let down_hint = if !n.children.is_empty() {
+                    "Alt+↓ enters children"
+                } else if n.supports_prose_descent() {
+                    "Alt+↓ for sentences"
+                } else {
+                    "leaf block"
+                };
+                format!(
+                    "{} ({}) — {down_hint} • Alt+Shift+E to yank",
+                    n.path,
+                    n.line_span_label()
+                )
+            })
+            .unwrap_or_else(|| {
+                format!(
+                    "Outline ({} top-level)",
+                    self.doc.active_md_tree.roots.len()
+                )
+            });
+        self.status_text = SharedString::from(sc_hint(label));
+        cx.notify();
     }
 
 
@@ -178,35 +261,29 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(idx) = section_idx
+            && let Some(sec) = self.doc.active_md_sections.get(idx)
+            && let Some(node) = self
+                .doc
+                .active_md_tree
+                .nodes
+                .iter()
+                .find(|n| n.is_section() && n.line_start == sec.line_start)
+        {
+            let nid = node.id;
+            self.select_md_node(Some(nid), window, cx);
+            return;
+        }
+        if section_idx.is_none() {
+            self.select_md_node(None, window, cx);
+            return;
+        }
         let valid_idx = section_idx.filter(|&i| i < self.doc.active_md_sections.len());
-        let changed = self.doc.active_md_section != valid_idx
-            || self.doc.active_md_para.is_some()
-            || self.doc.active_md_sent.is_some()
-            || self.doc.active_md_word.is_some();
         self.doc.active_md_section = valid_idx;
         self.doc.active_md_para = None;
         self.doc.active_md_sent = None;
         self.doc.active_md_word = None;
-        if let Some(idx) = valid_idx {
-            let levels: Vec<usize> = self.doc.active_md_sections.iter().map(|s| s.level).collect();
-            let chain_len = heading_ancestor_chain(&levels, idx).len();
-            self.workspace.dataspace_depth = (chain_len as u8).max(1);
-        }
         self.sync_doc_views(window, cx);
-        if changed {
-            self.reset_doc_md_scroll(cx);
-        }
-        let label = valid_idx
-            .and_then(|i| self.doc.active_md_sections.get(i))
-            .map(|s| {
-                format!(
-                    "Section: {} ({}) — Alt+↓ for paragraphs • Alt+Shift+E to yank",
-                    s.slug,
-                    s.line_span_label()
-                )
-            })
-            .unwrap_or_else(|| format!("All sections ({})", self.doc.active_md_sections.len()));
-        self.status_text = SharedString::from(label);
         cx.notify();
     }
 
@@ -230,6 +307,18 @@ impl JinraiApp {
     }
 
     pub(crate) fn active_md_sentences(&self) -> Vec<MarkdownSentence> {
+        if let Some(nid) = self.doc.active_md_node
+            && self
+                .doc
+                .active_md_tree
+                .get(nid)
+                .is_some_and(|n| n.supports_prose_descent())
+        {
+            return self
+                .doc
+                .active_md_tree
+                .sentences_for_node(nid, self.doc.content.as_ref());
+        }
         let Some(p_idx) = self.doc.active_md_para else {
             return Vec::new();
         };
@@ -257,6 +346,47 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(p) = para_1b {
+            // Prefer selecting the real `Paragraph` node inside the current section (or doc root)
+            let parent_sec = self.doc.active_md_node.and_then(|nid| {
+                self.doc
+                    .active_md_tree
+                    .ancestor_chain(nid)
+                    .into_iter()
+                    .rev()
+                    .find(|&id| {
+                        self.doc
+                            .active_md_tree
+                            .get(id)
+                            .is_some_and(|n| n.is_section())
+                    })
+            });
+            let matching_node = self
+                .doc
+                .active_md_tree
+                .children_of(parent_sec)
+                .iter()
+                .copied()
+                .find(|&cid| {
+                    matches!(
+                        self.doc.active_md_tree.get(cid).map(|n| &n.kind),
+                        Some(MarkdownNodeKind::Paragraph { index }) if *index == p
+                    )
+                })
+                .or_else(|| {
+                    self.doc
+                        .active_md_tree
+                        .nodes
+                        .iter()
+                        .filter(|n| matches!(n.kind, MarkdownNodeKind::Paragraph { .. }))
+                        .nth(p.saturating_sub(1))
+                        .map(|n| n.id)
+                });
+            if let Some(nid) = matching_node {
+                self.select_md_node(Some(nid), window, cx);
+                return;
+            }
+        }
         let paras = self.active_md_paragraphs();
         let valid = para_1b.filter(|&p| p >= 1 && p <= paras.len());
         let changed = self.doc.active_md_para != valid
@@ -284,17 +414,6 @@ impl JinraiApp {
             )));
         } else {
             self.workspace.dataspace_depth = base_depth;
-            if let Some(sec) = self
-                .doc
-                .active_md_section
-                .and_then(|i| self.doc.active_md_sections.get(i))
-            {
-                self.status_text = SharedString::from(format!(
-                    "Section: {} ({}) — Alt+↓ for paragraphs",
-                    sec.slug,
-                    sec.line_span_label()
-                ));
-            }
         }
         self.sync_doc_views(window, cx);
         if changed {
@@ -314,24 +433,29 @@ impl JinraiApp {
         let changed = self.doc.active_md_sent != valid || self.doc.active_md_word.is_some();
         self.doc.active_md_sent = valid;
         self.doc.active_md_word = None;
-        let base_depth = self.md_ancestor_chain().len() as u8
-            + u8::from(self.doc.active_md_para.is_some());
+        let base_depth = self.md_ancestor_chain().len() as u8;
         if let Some(s) = valid {
             self.workspace.dataspace_depth = (base_depth + 1).max(2);
             let preview = sents
                 .get(s - 1)
                 .map(|ms| ms.preview.as_str())
                 .unwrap_or("");
-            self.status_text = SharedString::from(format!(
+            self.status_text = SharedString::from(sc_hint(format!(
                 "Sentence sentence[{s}/{}]: {preview} — Alt+↓ for words • Alt+Shift+E to yank",
                 sents.len()
-            ));
+            )));
         } else {
             self.workspace.dataspace_depth = base_depth.max(1);
-            if let Some(p) = self.doc.active_md_para {
-                self.status_text = SharedString::from(format!(
-                    "Paragraph paragraph[{p}] — Alt+←/→ steps paragraphs • Alt+↓ for sentences"
-                ));
+            if let Some(node) = self
+                .doc
+                .active_md_node
+                .and_then(|id| self.doc.active_md_tree.get(id))
+            {
+                self.status_text = SharedString::from(sc_hint(format!(
+                    "{} ({}) — Alt+↓ for sentences",
+                    node.path,
+                    node.line_span_label()
+                )));
             }
         }
         self.sync_doc_views(window, cx);
@@ -352,21 +476,20 @@ impl JinraiApp {
         let changed = self.doc.active_md_word != valid;
         self.doc.active_md_word = valid;
         let base_depth = self.md_ancestor_chain().len() as u8
-            + u8::from(self.doc.active_md_para.is_some())
             + u8::from(self.doc.active_md_sent.is_some());
         if let Some(w) = valid {
             self.workspace.dataspace_depth = (base_depth + 1).max(3);
             let w_txt = words.get(w - 1).map(|mw| mw.text.as_str()).unwrap_or("");
-            self.status_text = SharedString::from(format!(
+            self.status_text = SharedString::from(sc_hint(format!(
                 "Word word[{w}/{}]: {w_txt} — Alt+Shift+E to yank",
                 words.len()
-            ));
+            )));
         } else {
             self.workspace.dataspace_depth = base_depth.max(2);
             if let Some(s) = self.doc.active_md_sent {
-                self.status_text = SharedString::from(format!(
+                self.status_text = SharedString::from(sc_hint(format!(
                     "Sentence sentence[{s}] — Alt+←/→ steps sentences • Alt+↓ for words"
-                ));
+                )));
             }
         }
         self.sync_doc_views(window, cx);
@@ -610,64 +733,66 @@ impl JinraiApp {
             return true;
         }
 
-        // 4. Markdown / Prose Documents (ATX # heading sections & L<line> jumps!)
+        // 4. Markdown / Prose Documents (Hierarchical document-order MarkdownTree & L<line> jumps!)
         if let Some(rel) = self.workspace.active_doc.clone() {
-            if self.doc.active_md_sections.is_empty() {
+            if self.doc.active_md_tree.is_empty() {
                 let raw_doc = self.doc.content.clone();
                 self.refresh_active_md_sections(&rel, raw_doc.as_ref());
             }
-            let stripped_ln = q
-                .strip_prefix('L')
-                .or_else(|| q.strip_prefix('l'))
-                .unwrap_or(q);
-            if let Ok(line_num) = stripped_ln.parse::<usize>()
-                && line_num >= 1
-                && (q.starts_with('L') || q.starts_with('l'))
-            {
-                if let Some(sec) = self
-                    .doc.active_md_sections
-                    .iter()
-                    .find(|s| line_num >= s.line_start && line_num <= s.line_end)
-                    .cloned()
-                {
-                    self.select_md_section(Some(sec.index), None, cx);
-                    self.status_text = SharedString::from(format!(
-                        "Jumped to L{line_num} in section {} ({})",
-                        sec.slug,
-                        sec.line_span_label()
-                    ));
-                    cx.notify();
-                    return true;
-                }
-            }
-            if self.doc.active_md_sections.is_empty() {
-                self.status_text = SharedString::from(format!(
-                    "No # headings indexed in {rel} — press Alt+E to edit full file"
-                ));
-                cx.notify();
-                return false;
-            }
             if q.is_empty() {
                 self.status_text = SharedString::from(format!(
-                    "Usage: /path <#heading | title | L42 | all> ({} indexed sections in {rel})",
-                    self.doc.active_md_sections.len()
+                    "Usage: /go <section.sub.list[1].item[2] | #heading | L42 | all> ({} top-level nodes in {rel})",
+                    self.doc.active_md_tree.roots.len()
                 ));
                 cx.notify();
                 return false;
             }
             if q.eq_ignore_ascii_case("all") || q == "0" {
-                self.select_md_section(None, None, cx);
+                self.select_md_node(None, None, cx);
                 return true;
             }
-            if let Some(sec) = find_markdown_section(&self.doc.active_md_sections, q).cloned() {
-                self.select_md_section(Some(sec.index), None, cx);
+            if self.doc.active_md_tree.is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "No Markdown blocks indexed in {rel} — press Alt+E to edit full file"
+                ));
+                cx.notify();
+                return false;
+            }
+            if let Some((node_id, sent_range, word_range)) =
+                self.doc.active_md_tree.resolve_with_prose_tail(q)
+            {
+                let (node_path, node_span) = self
+                    .doc
+                    .active_md_tree
+                    .get(node_id)
+                    .map(|n| (n.path.clone(), n.line_span_label()))
+                    .unwrap_or_else(|| (q.to_string(), String::new()));
+                self.select_md_node(Some(node_id), None, cx);
+                if let Some((s1, _)) = sent_range {
+                    self.select_md_sent(Some(s1), None, cx);
+                }
+                if let Some((w1, _)) = word_range {
+                    self.select_md_word(Some(w1), None, cx);
+                }
+                let stripped_ln = q
+                    .strip_prefix('L')
+                    .or_else(|| q.strip_prefix('l'))
+                    .unwrap_or(q);
+                if (q.starts_with('L') || q.starts_with('l'))
+                    && let Ok(line_num) = stripped_ln.parse::<usize>()
+                {
+                    self.status_text = SharedString::from(format!(
+                        "Jumped to L{line_num} in {node_path} ({node_span})"
+                    ));
+                    cx.notify();
+                }
                 return true;
             }
             let msg = zero_based_axis_hint(q)
                 .map(str::to_string)
                 .unwrap_or_else(|| {
                     format!(
-                        "No Markdown section matching '{q}' in {rel} (use section[1], section[<slug>], or `/path all`)"
+                        "No Markdown node matching '{q}' in {rel} (use dotted paths like section.list[1].item[2], #slug, L42, or `/go all`)"
                     )
                 });
             self.status_text = SharedString::from(msg);
@@ -815,8 +940,13 @@ impl JinraiApp {
         self.doc.active_table_loading = false;
         self.doc.active_structured = None;
         self.doc.active_structured_node = None;
+        self.doc.active_md_tree = MarkdownTree::default();
+        self.doc.active_md_node = None;
         self.doc.active_md_sections.clear();
         self.doc.active_md_section = None;
+        self.doc.active_md_para = None;
+        self.doc.active_md_sent = None;
+        self.doc.active_md_word = None;
         self.doc.active_html = None;
         self.doc.active_html_section = None;
         self.doc.active_word = None;
@@ -1032,8 +1162,13 @@ impl JinraiApp {
                 self.doc.active_table_loading = false;
                 self.doc.active_structured = None;
                 self.doc.active_structured_node = None;
+                self.doc.active_md_tree = MarkdownTree::default();
+                self.doc.active_md_node = None;
                 self.doc.active_md_sections.clear();
                 self.doc.active_md_section = None;
+                self.doc.active_md_para = None;
+                self.doc.active_md_sent = None;
+                self.doc.active_md_word = None;
                 self.doc.active_pdf = None;
                 self.doc.active_pdf_loading = false;
                 self.doc.active_pdf_page_image = None;
@@ -1137,8 +1272,13 @@ impl JinraiApp {
                 self.doc.active_table_loading = false;
                 self.doc.active_structured = None;
                 self.doc.active_structured_node = None;
+                self.doc.active_md_tree = MarkdownTree::default();
+                self.doc.active_md_node = None;
                 self.doc.active_md_sections.clear();
                 self.doc.active_md_section = None;
+                self.doc.active_md_para = None;
+                self.doc.active_md_sent = None;
+                self.doc.active_md_word = None;
                 self.doc.active_pdf = None;
                 self.doc.active_pdf_loading = false;
                 self.doc.active_pdf_page_image = None;
@@ -1435,8 +1575,13 @@ impl JinraiApp {
         self.doc.active_table_loading = false;
         self.doc.active_structured = None;
         self.doc.active_structured_node = None;
+        self.doc.active_md_tree = MarkdownTree::default();
+        self.doc.active_md_node = None;
         self.doc.active_md_sections.clear();
         self.doc.active_md_section = None;
+        self.doc.active_md_para = None;
+        self.doc.active_md_sent = None;
+        self.doc.active_md_word = None;
         self.doc.active_pdf = None;
         self.doc.active_pdf_loading = false;
         self.doc.active_pdf_page_image = None;
@@ -1677,6 +1822,66 @@ impl JinraiApp {
             return true;
         }
 
+        // 2a-tree. Hierarchical MarkdownTree resolution (dotted paths, nested lists/blocks,
+        // `#slug`, `section[slug]`, `L42`, and optional `.sentence[N]` / `.word[N]` tail).
+        // Multi-paragraph ranges (`para[1..2]`) fall through to 2a's range handler below.
+        if self.is_plain_prose_doc() {
+            if self.doc.active_md_tree.is_empty()
+                && let Some(rel) = self.workspace.active_doc.clone()
+            {
+                let raw_doc = self.doc.content.clone();
+                self.refresh_active_md_sections(&rel, raw_doc.as_ref());
+            }
+            let sub_q = q
+                .split_once("::")
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or(q);
+            let is_multi_para_range = parsed
+                .as_ref()
+                .map(|a| a.to_markdown_prose_query())
+                .is_some_and(|pq| pq.para_range.is_some_and(|(a, b)| a != b));
+            if !sub_q.is_empty() && !is_multi_para_range {
+                if sub_q.eq_ignore_ascii_case("all") || sub_q == "0" {
+                    self.select_md_node(None, window.as_deref_mut(), cx);
+                    if pluck_into_editor && let Some(win) = window {
+                        self.start_edit_ws_file_in_prompt(None, win, cx);
+                    }
+                    return true;
+                }
+                if let Some((node_id, sent_range, word_range)) =
+                    self.doc.active_md_tree.resolve_with_prose_tail(sub_q)
+                {
+                    let valid_prose = if sent_range.is_some() || word_range.is_some() {
+                        self.doc
+                            .active_md_tree
+                            .slice_for_node_target(
+                                node_id,
+                                sent_range,
+                                word_range,
+                                self.doc.content.as_ref(),
+                            )
+                            .is_some()
+                    } else {
+                        true
+                    };
+                    if valid_prose {
+                        self.select_md_node(Some(node_id), window.as_deref_mut(), cx);
+                        if let Some((s1, _)) = sent_range {
+                            self.select_md_sent(Some(s1), window.as_deref_mut(), cx);
+                        }
+                        if let Some((w1, _)) = word_range {
+                            self.select_md_word(Some(w1), window.as_deref_mut(), cx);
+                        }
+                        if pluck_into_editor && let Some(win) = window {
+                            let _ = self.stash_active_editor_if_dirty(cx);
+                            self.start_edit_ws_snippet_in_prompt(Some(sub_q), win, cx);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+
         // 2a. Phase 1.2 Dataspace v2: Markdown / Plain-Text prose depth (`para[N]`, `para[A..B]`, `sent[N]`)
         if self.is_plain_prose_doc()
             && let Some(ref addr) = parsed
@@ -1762,11 +1967,12 @@ impl JinraiApp {
                 addr.to_structured_query(doc.format == StructuredFormat::Xml)
             } else if self.doc.active_pdf.is_some() || self.doc.active_deck.is_some() {
                 addr.to_page_or_slide_query()
-            } else if self.doc.active_html.is_some()
-                || self.doc.active_word.is_some()
-                || !self.doc.active_md_sections.is_empty()
-            {
+            } else if self.doc.active_html.is_some() || self.doc.active_word.is_some() {
                 addr.to_section_query()
+            } else if self.is_plain_prose_doc() {
+                q.split_once("::")
+                    .map(|(_, rest)| rest.trim().to_string())
+                    .unwrap_or_else(|| q.to_string())
             } else {
                 q.to_string()
             }
@@ -2151,7 +2357,7 @@ impl JinraiApp {
             return;
         }
 
-        // 6. Markdown & Plain Prose: Word -> Sentence -> Paragraph -> Heading sibling breadth
+        // 6. Markdown & Plain Prose: Word -> Sentence -> Document-Order Tree sibling breadth
         if self.is_plain_prose_doc() {
             if let Some(cur_word) = self.doc.active_md_word {
                 let words = self.active_md_words();
@@ -2171,44 +2377,30 @@ impl JinraiApp {
                 }
                 return;
             }
-            if let Some(cur_para) = self.doc.active_md_para {
-                let paras = self.active_md_paragraphs();
-                if !paras.is_empty() {
-                    let pos = cur_para.saturating_sub(1);
-                    let next = ((pos as i32 + delta).rem_euclid(paras.len() as i32) as usize) + 1;
-                    self.select_md_para(Some(next), Some(window), cx);
+            if !self.doc.active_md_tree.is_empty() {
+                let next_opt = if let Some(cur) = self.doc.active_md_node {
+                    let siblings = self.doc.active_md_tree.siblings_of(cur);
+                    siblings
+                        .iter()
+                        .position(|&i| i == cur)
+                        .map(|pos| {
+                            siblings
+                                [(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize]
+                        })
+                        .or_else(|| siblings.first().copied())
+                } else {
+                    let roots = &self.doc.active_md_tree.roots;
+                    if delta >= 0 {
+                        roots.first().copied()
+                    } else {
+                        roots.last().copied()
+                    }
+                };
+                if let Some(next) = next_opt {
+                    self.select_md_node(Some(next), Some(window), cx);
                 }
                 return;
             }
-        }
-        if !self.doc.active_md_sections.is_empty() {
-            let levels: Vec<usize> = self
-                .doc
-                .active_md_sections
-                .iter()
-                .map(|s| s.level)
-                .collect();
-            let next_opt = if let Some(cur) = self.doc.active_md_section {
-                let chain = heading_ancestor_chain(&levels, cur);
-                let parent = chain.len().checked_sub(2).and_then(|i| chain.get(i).copied());
-                let siblings = heading_direct_children(&levels, parent);
-                siblings
-                    .iter()
-                    .position(|&i| i == cur)
-                    .map(|pos| siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize])
-                    .or_else(|| siblings.first().copied())
-            } else {
-                let roots = heading_direct_children(&levels, None);
-                if delta >= 0 {
-                    roots.first().copied()
-                } else {
-                    roots.last().copied()
-                }
-            };
-            if let Some(next) = next_opt {
-                self.select_md_section(Some(next), Some(window), cx);
-            }
-            return;
         }
 
         self.cycle_workspace_doc(delta as isize, window, cx);
@@ -2433,27 +2625,21 @@ impl JinraiApp {
             return;
         }
 
-        // Markdown & Plain Prose: File(0) <-> Headings(1..N) <-> para[N] <-> sent[N]
+        // Markdown & Plain Prose: File(0) <-> Document-Order AST nodes (Sections, Lists, Items,
+        // Paragraphs, Quotes, Code, Tables, Rows) <-> sentence[N] <-> word[N]
         if self.is_plain_prose_doc() {
-            let levels: Vec<usize> = self
-                .doc
-                .active_md_sections
-                .iter()
-                .map(|s| s.level)
-                .collect();
             if ascend {
                 if self.doc.active_md_word.is_some() {
                     self.select_md_word(None, Some(window), cx);
                 } else if self.doc.active_md_sent.is_some() {
                     self.select_md_sent(None, Some(window), cx);
-                } else if self.doc.active_md_para.is_some() {
-                    self.select_md_para(None, Some(window), cx);
-                } else if let Some(cur) = self.doc.active_md_section {
-                    let chain = heading_ancestor_chain(&levels, cur);
-                    if chain.len() >= 2 {
-                        self.select_md_section(Some(chain[chain.len() - 2]), Some(window), cx);
+                } else if let Some(cur) = self.doc.active_md_node {
+                    if let Some(parent_id) =
+                        self.doc.active_md_tree.get(cur).and_then(|n| n.parent)
+                    {
+                        self.select_md_node(Some(parent_id), Some(window), cx);
                     } else {
-                        self.select_md_section(None, Some(window), cx);
+                        self.select_md_node(None, Some(window), cx);
                         self.workspace.dataspace_depth = 0;
                         let fname = self.workspace.active_doc.as_deref().unwrap_or("Workspace");
                         self.status_text = SharedString::from(sc_hint(format!(
@@ -2480,29 +2666,35 @@ impl JinraiApp {
                     self.status_text = SharedString::from("No words in this sentence");
                     cx.notify();
                 }
-            } else if self.doc.active_md_para.is_some() {
-                let sents = self.active_md_sentences();
-                if !sents.is_empty() {
-                    self.select_md_sent(Some(1), Some(window), cx);
+            } else if let Some(cur) = self.doc.active_md_node {
+                let first_child = self
+                    .doc
+                    .active_md_tree
+                    .get(cur)
+                    .and_then(|n| n.children.first().copied());
+                if let Some(child_id) = first_child {
+                    self.select_md_node(Some(child_id), Some(window), cx);
+                } else if self
+                    .doc
+                    .active_md_tree
+                    .get(cur)
+                    .is_some_and(|n| n.supports_prose_descent())
+                {
+                    let sents = self.active_md_sentences();
+                    if !sents.is_empty() {
+                        self.select_md_sent(Some(1), Some(window), cx);
+                    } else {
+                        self.status_text = SharedString::from("No sentences in this block");
+                        cx.notify();
+                    }
                 } else {
-                    self.status_text = SharedString::from("No sentences in this block");
+                    self.status_text = SharedString::from("Already at leaf block");
                     cx.notify();
                 }
-            } else if let Some(cur) = self.doc.active_md_section {
-                if let Some(first_child) = heading_direct_children(&levels, Some(cur)).into_iter().next() {
-                    self.select_md_section(Some(first_child), Some(window), cx);
-                } else if !self.active_md_paragraphs().is_empty() {
-                    self.select_md_para(Some(1), Some(window), cx);
-                } else {
-                    self.status_text = SharedString::from("Already at leaf heading");
-                    cx.notify();
-                }
-            } else if let Some(first_root) = heading_direct_children(&levels, None).into_iter().next() {
-                self.select_md_section(Some(first_root), Some(window), cx);
-            } else if !self.active_md_paragraphs().is_empty() {
-                self.select_md_para(Some(1), Some(window), cx);
+            } else if let Some(&first_root) = self.doc.active_md_tree.roots.first() {
+                self.select_md_node(Some(first_root), Some(window), cx);
             } else {
-                self.status_text = SharedString::from("No headings or paragraphs in this document");
+                self.status_text = SharedString::from("No blocks indexed in this document");
                 cx.notify();
             }
             return;
@@ -2670,15 +2862,23 @@ impl JinraiApp {
                 .map(|s| format!("section[{}]", s.slug))
         } else if self.is_plain_prose_doc() {
             let mut parts: Vec<String> = Vec::new();
-            if let Some(sec) = self
+            if let Some(node) = self
                 .doc
-                .active_md_section
-                .and_then(|i| self.doc.active_md_sections.get(i))
+                .active_md_node
+                .and_then(|id| self.doc.active_md_tree.get(id))
             {
-                parts.push(format!("section[{}]", sec.slug.trim_start_matches('#')));
-            }
-            if let Some(p) = self.doc.active_md_para {
-                parts.push(format!("paragraph[{p}]"));
+                parts.push(node.path.clone());
+            } else {
+                if let Some(sec) = self
+                    .doc
+                    .active_md_section
+                    .and_then(|i| self.doc.active_md_sections.get(i))
+                {
+                    parts.push(sec.slug.trim_start_matches('#').to_string());
+                }
+                if let Some(p) = self.doc.active_md_para {
+                    parts.push(format!("para[{p}]"));
+                }
             }
             if let Some(s) = self.doc.active_md_sent {
                 parts.push(format!("sentence[{s}]"));
@@ -2989,40 +3189,64 @@ impl JinraiApp {
             return out;
         }
 
-        // 3. Markdown headings (`section[slug]` + `#slug`) & Dataspace v2 paragraphs (`para[N]`)
-        for sec in self.doc.active_md_sections.iter().take(80) {
-            let bare = sec.slug.trim_start_matches('#');
-            push(&format!("section[{bare}]"), MAX_DOC_STRUCTURES);
-            if !push(&sec.slug, MAX_DOC_STRUCTURES) {
-                break;
+        // 3. Markdown hierarchical document-order paths (`section.sub.list[1].item[2]`, etc.)
+        if !self.doc.active_md_tree.is_empty() {
+            // 3a. Prioritize currently focused node & its immediate children
+            if let Some(cur_id) = self.doc.active_md_node
+                && let Some(cur) = self.doc.active_md_tree.get(cur_id)
+            {
+                push(&cur.path, MAX_DOC_STRUCTURES);
+                for &cid in &cur.children {
+                    if let Some(ch) = self.doc.active_md_tree.get(cid) {
+                        push(&ch.path, MAX_DOC_STRUCTURES);
+                    }
+                }
+                if cur.supports_prose_descent() {
+                    let sents = self.active_md_sentences();
+                    for s in sents.iter().take(16) {
+                        push(&format!("{}.sentence[{}]", cur.path, s.index), MAX_DOC_STRUCTURES);
+                    }
+                    let words = self.active_md_words();
+                    if let Some(s_idx) = self.doc.active_md_sent {
+                        for w in words.iter().take(16) {
+                            push(
+                                &format!("{}.sentence[{}].word[{}]", cur.path, s_idx, w.index),
+                                MAX_DOC_STRUCTURES,
+                            );
+                        }
+                    }
+                }
             }
-        }
-        if self.is_plain_prose_doc() {
-            let paras = self.active_md_paragraphs();
-            for p in paras.iter().take(24) {
-                if !push(&format!("paragraph[{}]", p.index), MAX_DOC_STRUCTURES) {
+            // 3b. Breadth-first scan across all MarkdownTree nodes (shallower paths first)
+            let mut order: Vec<usize> = (0..self.doc.active_md_tree.nodes.len()).collect();
+            order.sort_by_key(|&i| (self.doc.active_md_tree.ancestor_chain(i).len(), i));
+            for i in order {
+                let n = &self.doc.active_md_tree.nodes[i];
+                if !push(&n.path, MAX_DOC_STRUCTURES) {
                     break;
                 }
             }
-            let sents = self.active_md_sentences();
-            if !sents.is_empty() {
-                for s in sents.iter().take(16) {
-                    if !push(&format!("sentence[{}]", s.index), MAX_DOC_STRUCTURES) {
-                        break;
-                    }
+        } else {
+            for sec in self.doc.active_md_sections.iter().take(80) {
+                let bare = sec.slug.trim_start_matches('#');
+                push(&format!("section[{bare}]"), MAX_DOC_STRUCTURES);
+                if !push(&sec.slug, MAX_DOC_STRUCTURES) {
+                    break;
                 }
-            } else if !paras.is_empty() {
-                push("sentence[1]", MAX_DOC_STRUCTURES);
+            }
+        }
+        if self.is_plain_prose_doc() {
+            let sents = self.active_md_sentences();
+            for s in sents.iter().take(16) {
+                if !push(&format!("sentence[{}]", s.index), MAX_DOC_STRUCTURES) {
+                    break;
+                }
             }
             let words = self.active_md_words();
-            if !words.is_empty() {
-                for w in words.iter().take(16) {
-                    if !push(&format!("word[{}]", w.index), MAX_DOC_STRUCTURES) {
-                        break;
-                    }
+            for w in words.iter().take(16) {
+                if !push(&format!("word[{}]", w.index), MAX_DOC_STRUCTURES) {
+                    break;
                 }
-            } else if !paras.is_empty() {
-                push("word[1]", MAX_DOC_STRUCTURES);
             }
         }
         out
@@ -3171,10 +3395,11 @@ impl JinraiApp {
                             }
                         }
                     } else {
-                        for sec in index_markdown_sections(&content).iter().take(80) {
-                            let bare = sec.slug.trim_start_matches('#');
-                            push(&format!("section[{bare}]"));
-                            if !push(&sec.slug) {
+                        let tree = parse_markdown_tree(&content);
+                        let mut order: Vec<usize> = (0..tree.nodes.len()).collect();
+                        order.sort_by_key(|&i| (tree.ancestor_chain(i).len(), i));
+                        for i in order {
+                            if !push(&tree.nodes[i].path) {
                                 break;
                             }
                         }
@@ -3379,43 +3604,32 @@ impl JinraiApp {
         raw_path
     }
 
-    /// Returns the heading ancestor chain `[h1_idx, ..., active_idx]` for Markdown (empty at Depth 0).
+    /// Returns the document-order Markdown AST ancestor chain `[root_id, ..., active_node_id]`
+    /// (empty at Depth 0).
     pub(crate) fn md_ancestor_chain(&self) -> Vec<usize> {
-        if self.workspace.dataspace_depth == 0 || self.doc.active_md_sections.is_empty() {
+        if self.workspace.dataspace_depth == 0 || self.doc.active_md_tree.is_empty() {
             return Vec::new();
         }
         let Some(cur) = self
             .doc
-            .active_md_section
-            .filter(|&i| i < self.doc.active_md_sections.len())
+            .active_md_node
+            .filter(|&id| id < self.doc.active_md_tree.nodes.len())
         else {
             return Vec::new();
         };
-        let levels: Vec<usize> = self
-            .doc
-            .active_md_sections
-            .iter()
-            .map(|s| s.level)
-            .collect();
-        heading_ancestor_chain(&levels, cur)
+        self.doc.active_md_tree.ancestor_chain(cur)
     }
 
     pub(crate) fn md_siblings_at_level(&self, level: usize) -> Vec<usize> {
-        if self.doc.active_md_sections.is_empty() {
+        if self.doc.active_md_tree.is_empty() {
             return Vec::new();
         }
-        let levels: Vec<usize> = self
-            .doc
-            .active_md_sections
-            .iter()
-            .map(|s| s.level)
-            .collect();
         if level == 0 {
-            return heading_direct_children(&levels, None);
+            return self.doc.active_md_tree.roots.clone();
         }
         let chain = self.md_ancestor_chain();
         if let Some(&parent) = chain.get(level - 1) {
-            heading_direct_children(&levels, Some(parent))
+            self.doc.active_md_tree.children_of(Some(parent)).to_vec()
         } else {
             Vec::new()
         }

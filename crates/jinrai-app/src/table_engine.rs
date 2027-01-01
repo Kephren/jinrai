@@ -24,8 +24,13 @@ impl JinraiApp {
         self.doc.active_structured = None;
         self.doc.active_structured_node = None;
         self.doc.active_structured_page = 0;
+        self.doc.active_md_tree = MarkdownTree::default();
+        self.doc.active_md_node = None;
         self.doc.active_md_sections.clear();
         self.doc.active_md_section = None;
+        self.doc.active_md_para = None;
+        self.doc.active_md_sent = None;
+        self.doc.active_md_word = None;
         self.doc.active_pdf = None;
         self.doc.active_pdf_loading = false;
         self.doc.active_pdf_page_image = None;

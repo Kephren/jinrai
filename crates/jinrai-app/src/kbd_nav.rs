@@ -260,12 +260,12 @@ impl JinraiApp {
             if self.doc.active_md_sent.is_some() {
                 return PickerKind::MarkdownSent;
             }
-            if self.doc.active_md_para.is_some() {
-                return PickerKind::MarkdownPara;
-            }
-            if !self.doc.active_md_sections.is_empty() {
+            if !self.doc.active_md_tree.is_empty() {
                 let chain = self.md_ancestor_chain();
                 return PickerKind::MarkdownLevel(chain.len().saturating_sub(1));
+            }
+            if self.doc.active_md_para.is_some() {
+                return PickerKind::MarkdownPara;
             }
         }
         PickerKind::WorkspaceDoc
@@ -351,7 +351,7 @@ impl JinraiApp {
         } else if self.doc.active_deck.is_some() {
             out.push(PickerKind::DeckSlide);
         } else if self.is_plain_prose_doc() {
-            if !self.doc.active_md_sections.is_empty() {
+            if !self.doc.active_md_tree.is_empty() {
                 let chain = self.md_ancestor_chain();
                 if chain.is_empty() {
                     out.push(PickerKind::MarkdownLevel(0));
@@ -360,9 +360,6 @@ impl JinraiApp {
                         out.push(PickerKind::MarkdownLevel(lvl));
                     }
                 }
-            }
-            if self.doc.active_md_para.is_some() {
-                out.push(PickerKind::MarkdownPara);
             }
             if self.doc.active_md_sent.is_some() {
                 out.push(PickerKind::MarkdownSent);

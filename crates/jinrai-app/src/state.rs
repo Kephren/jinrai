@@ -327,7 +327,11 @@ pub(crate) enum ActiveSnippetEdit {
         start_line: usize,
         end_line: usize,
     },
-    MarkdownSection(String),
+    MarkdownNode {
+        path: String,
+        byte_start: usize,
+        byte_end: usize,
+    },
     MarkdownProse {
         section_slug: Option<String>,
         para_range: Option<(usize, usize)>,
@@ -348,7 +352,7 @@ impl ActiveSnippetEdit {
                 start_line,
                 end_line,
             } => format!("lines {start_line}-{end_line}"),
-            Self::MarkdownSection(slug) => slug.clone(),
+            Self::MarkdownNode { path, .. } => path.clone(),
             Self::MarkdownProse {
                 section_slug,
                 para_range,
@@ -513,6 +517,7 @@ pub(crate) enum PickerKind {
     Provider,
     ComfyBar,
     Model,
+    ReasoningEffort,
     ProviderEditProfile,
     ProviderAddPreset,
     ProviderProtocol,
@@ -615,6 +620,7 @@ impl PickerKind {
             Self::ComfyAuthMode => "Filter ComfyUI auth method…",
             Self::ComfyTimeout => "Choose preset or type seconds (e.g. 900, 0 = Unlimited)…",
             Self::Model => "Filter models…",
+            Self::ReasoningEffort => "Filter reasoning effort (Auto, Low, Medium, High, Max)…",
             Self::WorkspaceDoc => "Filter workspace files…",
             Self::ZenReferenceDoc => "Filter reference docs (Preview, Workspace, External)…",
             Self::ComfyWorkflow => "Filter Create workflows…",
@@ -679,6 +685,7 @@ impl PickerKind {
             Self::ComfyAuthMode => "ComfyUI Authentication",
             Self::ComfyTimeout => "Render & Request Timeout",
             Self::Model => "Models",
+            Self::ReasoningEffort => "Reasoning Effort",
             Self::WorkspaceDoc => "Workspace Files",
             Self::ZenReferenceDoc => "Reference Document",
             Self::ComfyWorkflow => "Image Create Workflow",
@@ -743,6 +750,7 @@ impl PickerKind {
             Self::ComfyAuthMode => 240.0,
             Self::ComfyTimeout => 240.0,
             Self::Model => 320.0,
+            Self::ReasoningEffort => 220.0,
             Self::WorkspaceDoc => 300.0,
             Self::ZenReferenceDoc => 320.0,
             Self::ComfyWorkflow
@@ -794,6 +802,7 @@ impl PickerKind {
             Self::ComfyAuthMode => "Select authentication method for this ComfyUI server",
             Self::ComfyTimeout => "Select render & HTTP request timeout (or type custom seconds)",
             Self::Model => "Select active LLM model (Alt+M • F5 refreshes list)",
+            Self::ReasoningEffort => "Reasoning effort for thinking models (per session: Auto ✦ / Low / Medium / High / Max)",
             Self::WorkspaceDoc => "Switch active Workspace file (Ctrl+P • Alt+←/→ cycles files)",
             Self::ZenReferenceDoc => "Pick read-only Reference document or current Preview (Alt+Shift+P)",
             Self::ComfyWorkflow => "Select ComfyUI Image Create workflow",
@@ -1396,6 +1405,8 @@ pub(crate) struct LlmState {
     /// for a non-thinking model flips `thinking_enabled = false` without overwriting this, so
     /// switching back to a thinking model automatically restores the user's session preference.
     pub(crate) session_thinking_pref: bool,
+    /// Per-session reasoning effort (`sessions.reasoning_effort`), mapped natively per provider/model.
+    pub(crate) reasoning_effort: ReasoningEffort,
     pub(crate) online_enabled: bool,
     pub(crate) ctx_override: Option<u32>,
     pub(crate) temp_override: Option<f32>,
@@ -1790,6 +1801,8 @@ pub(crate) struct DocViewState {
     pub(crate) active_structured_page: usize,
     pub(crate) structured_scroll: ScrollHandle,
     pub(crate) pending_structured_scroll: Option<(usize, bool)>,
+    pub(crate) active_md_tree: MarkdownTree,
+    pub(crate) active_md_node: Option<usize>,
     pub(crate) active_md_sections: Vec<MarkdownSection>,
     pub(crate) active_md_section: Option<usize>,
     /// Phase 1.2 Dataspace v2: 1-based paragraph focus inside active section (or whole doc).

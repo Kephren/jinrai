@@ -4124,7 +4124,7 @@ fn doc_double_click_broken_file_fallback_header_empty_tail_and_shift_yank(
         assert!(
             matches!(
                 app_entity.read(cx).workspace.editing_snippet,
-                Some(ActiveSnippetEdit::MarkdownSection(_))
+                Some(ActiveSnippetEdit::MarkdownNode { .. })
             ),
             "Plain double-click with active section must still yank section"
         );

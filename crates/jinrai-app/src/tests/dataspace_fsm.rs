@@ -77,11 +77,18 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
             assert_eq!(app.current_document_view_state(), DocumentViewState::Preview);
         }
 
-        // Alt+Right selects top-level # Strategy; Alt+Down descends to ## Risks; Alt+Right steps sibling ## Goals!
+        // Alt+Right selects top-level # Strategy; Alt+Down descends in true document order to
+        // `strategy.para[1]` (Intro.), then Alt+Right steps sibling `## Risks` (`strategy.risks`)!
         window.press("alt-right", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0));
         window.press("alt-down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(false).as_deref(),
+            Some("strategy.para[1]")
+        );
+        window.press("alt-right", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1));
         app_entity.update(cx, |app, cx| {
@@ -92,7 +99,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "Review section[risks]"
+            "Review strategy.risks"
         );
         app_entity.update(cx, |app, cx| {
             let draft = "Compare".to_string();
@@ -102,7 +109,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "Compare notes.md::section[risks]"
+            "Compare notes.md::strategy.risks"
         );
         // Alt+Up ascends ## Risks -> # Strategy (drops tail level), then Alt+Up ascends # Strategy -> Depth 0 (Files)
         window.press("alt-up", cx);
@@ -961,35 +968,47 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0)); // # Plan
         assert_eq!(
             app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
-            Some("section[plan]")
+            Some("plan")
         );
         assert!(window.try_find("md-crumb-0").is_none());
         assert!(window.find("md-section-select").visible());
 
-        // Alt+Down reveals Level 1 (## Summary) with `Plan ▾` as its own level-0 crumb!
+        // Alt+Down reveals Level 1 in true document order (`plan.para[1]` -> Alt+Right -> `plan.summary`)!
         window.press(nav_down, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("para[1]")
+        );
+        window.press(nav_right, cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1)); // ## Summary
         assert_eq!(
             app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
-            Some("section[summary]")
+            Some("summary")
         );
         assert!(window.find("md-crumb-0").visible());
         assert!(window.find("md-section-select").visible());
 
-        // Alt+Down reveals Level 2 (### Milestones) with `Plan ▾ . Summary ▾ . [section[milestones] | ▾]`!
+        // Alt+Down reveals Level 2 (`plan.summary.para[1]` -> Alt+Right -> `plan.summary.milestones`)!
         window.press(nav_down, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("para[1]")
+        );
+        window.press(nav_right, cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.active_md_section, Some(2)); // ### Milestones
         assert_eq!(
             app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
-            Some("section[milestones]")
+            Some("milestones")
         );
         assert!(window.find("md-crumb-0").visible());
         assert!(window.find("md-crumb-1").visible());
         assert!(window.find("md-section-select").visible());
 
-        // Clicking `md-crumb-1` (## Summary) opens ONLY H2 siblings under # Plan (NOT H1 or H3)!
+        // Clicking `md-crumb-1` (## Summary) opens ONLY siblings under # Plan (NOT # Plan or ### Milestones)!
         window.click("md-crumb-1", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -999,9 +1018,10 @@ fn alt_arrow_depth_breadth_and_clean_breadcrumbs_across_all_formats(cx: &mut Tes
         {
             let items = &app_entity.read(cx).overlays.picker_all_items;
             assert!(items.iter().any(|s| s.contains("Summary")));
+            assert!(items.iter().any(|s| s.contains("Risks")));
             assert!(
                 !items.iter().any(|s| s.contains("Plan") || s.contains("Milestones")),
-                "H2 level picker must contain ONLY H2 children of # Plan: {items:?}"
+                "Level-1 picker must contain ONLY direct children of # Plan: {items:?}"
             );
         }
         window.press("escape", cx);
@@ -2133,28 +2153,28 @@ fn phase_1_2_dataspace_v2_para_sent_navigation_breadcrumbs_and_range_yank_splice
         let right_key = if cfg!(target_os = "macos") { "cmd-alt-right" } else { "alt-right" };
         let slash_key = if cfg!(target_os = "macos") { "cmd-alt-/" } else { "alt-/" };
 
-        // Depth 0 -> Alt+Down -> section[opening]
+        // Depth 0 -> Alt+Down -> opening
         window.press(down_key, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening]")
+            Some("story.md::opening")
         );
 
-        // Alt+Down -> section[opening].paragraph[1]
+        // Alt+Down -> opening.para[1]
         window.press(down_key, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[1]")
+            Some("story.md::opening.para[1]")
         );
 
-        // Alt+Down -> section[opening].paragraph[1].sentence[1]
+        // Alt+Down -> opening.para[1].sentence[1]
         window.press(down_key, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[1].sentence[1]")
+            Some("story.md::opening.para[1].sentence[1]")
         );
 
         // Alt+Right -> sentence[2]
@@ -2162,21 +2182,21 @@ fn phase_1_2_dataspace_v2_para_sent_navigation_breadcrumbs_and_range_yank_splice
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[1].sentence[2]")
+            Some("story.md::opening.para[1].sentence[2]")
         );
 
-        // Alt+Down -> section[opening].paragraph[1].sentence[2].word[1], Alt+Right -> word[2]
+        // Alt+Down -> opening.para[1].sentence[2].word[1], Alt+Right -> word[2]
         window.press(down_key, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[1].sentence[2].word[1]")
+            Some("story.md::opening.para[1].sentence[2].word[1]")
         );
         window.press(right_key, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[1].sentence[2].word[2]")
+            Some("story.md::opening.para[1].sentence[2].word[2]")
         );
 
         // Alt+/ opens MarkdownWord breadcrumb picker cleanly!
@@ -2194,7 +2214,7 @@ fn phase_1_2_dataspace_v2_para_sent_navigation_breadcrumbs_and_range_yank_splice
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[1].sentence[2]")
+            Some("story.md::opening.para[1].sentence[2]")
         );
         window.press(slash_key, cx);
         window.render_frame(cx);
@@ -2205,18 +2225,18 @@ fn phase_1_2_dataspace_v2_para_sent_navigation_breadcrumbs_and_range_yank_splice
         window.press("escape", cx);
         window.render_frame(cx);
 
-        // Alt+Up ascends sentence -> paragraph[1], then Alt+Right -> paragraph[2]
+        // Alt+Up ascends sentence -> para[1], then Alt+Right -> para[2]
         window.press(up_key, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[1]")
+            Some("story.md::opening.para[1]")
         );
         window.press(right_key, cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).focused_dataspace_address(true).as_deref(),
-            Some("story.md::section[opening].paragraph[2]")
+            Some("story.md::opening.para[2]")
         );
 
         // `/yank story.md::section[opening].paragraph[1..2]` yanks both paragraphs & splices surgically!
@@ -2271,6 +2291,216 @@ fn phase_1_2_dataspace_v2_para_sent_navigation_breadcrumbs_and_range_yank_splice
                 && csv_yanked.contains("Beta\t30\t40")
                 && !csv_yanked.contains("Gamma"),
             "row[1..2] yank must contain exact 2-row slice, got: {csv_yanked:?}"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn hierarchical_markdown_tree_doc_order_nested_lists_breadcrumbs_and_splice(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-md-tree-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let arch_path = ws_dir.join("architecture.md");
+    std::fs::write(
+        &arch_path,
+        concat!(
+            "# Architecture\n\n",
+            "Top-level overview paragraph.\n\n",
+            "- Primary goal\n",
+            "  - First nested detail. Second nested sentence.\n",
+            "  - Second nested detail\n",
+            "- Secondary goal\n\n",
+            "## Storage\n\n",
+            "### Cache\n\n",
+            "```rust\nfn hit() -> bool { true }\n```\n\n",
+            "| Layer | Latency |\n",
+            "| --- | --- |\n",
+            "| L1 | 1ns |\n",
+            "| L2 | 4ns |\n",
+        ),
+    )
+    .unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = tmp_dir.join("out").to_string_lossy().to_string();
+    cfg.ollama.default_url = "http://127.0.0.1:1".to_string();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    let down_key = if cfg!(target_os = "macos") { "cmd-alt-down" } else { "alt-down" };
+    let up_key = if cfg!(target_os = "macos") { "cmd-alt-up" } else { "alt-up" };
+    let right_key = if cfg!(target_os = "macos") { "cmd-alt-right" } else { "alt-right" };
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.open_workspace_doc("architecture.md", Some(window), cx);
+            app.workspace.dataspace_depth = 0;
+            app.select_md_node(None, Some(window), cx);
+            app.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        });
+        window.render_frame(cx);
+
+        // Document-order descent:
+        // Depth 0 -> # Architecture -> para[1] -> list[1] -> item[1] -> nested item[1] -> sentence[2]
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture")
+        );
+
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.para[1]")
+        );
+
+        window.press(right_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.list[1]")
+        );
+
+        // Direct item-to-subitem descent (no redundant nested list wrapper!)
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.list[1].item[1]")
+        );
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.list[1].item[1].item[1]")
+        );
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_subfocus_label().as_deref(),
+            Some("item[1]")
+        );
+
+        // Leaf nested list item descends cleanly into sentences!
+        window.press(down_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.list[1].item[1].item[1].sentence[1]")
+        );
+        window.press(right_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.list[1].item[1].item[1].sentence[2]")
+        );
+
+        // Ascend back to nested item[1], step right to item[2], yank & splice-back surgically!
+        window.press(up_key, cx);
+        window.render_frame(cx);
+        window.press(right_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.list[1].item[1].item[2]")
+        );
+
+        // Clicking md-crumb-1 (`list[1]`) opens siblings under `# Architecture` (para[1], list[1], ## Storage)
+        window.click("md-crumb-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::MarkdownLevel(1))
+        );
+        {
+            let items = &app_entity.read(cx).overlays.picker_all_items;
+            assert!(items.iter().any(|s| s.contains("para[1]")));
+            assert!(items.iter().any(|s| s.contains("list[1]")));
+            assert!(items.iter().any(|s| s.contains("Storage")));
+            assert!(
+                !items.iter().any(|s| s.contains("Cache")),
+                "Level-1 picker under # Architecture must NOT leak grandchildren like ### Cache: {items:?}"
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Yank nested item[2] via Alt+Shift+E (or start_edit_ws_snippet_in_prompt), edit, Ctrl+Enter splice!
+        app_entity.update(cx, |app, cx| {
+            app.start_edit_ws_snippet_in_prompt(None, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "  - Second nested detail"
+        );
+        app_entity.update(cx, |app, cx| {
+            let next = "  - Updated nested detail".to_string();
+            app.set_prompt_text_at(next.clone(), next.len(), true, window, cx);
+        });
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        let on_disk = std::fs::read_to_string(&arch_path).unwrap();
+        assert!(
+            on_disk.contains("- Primary goal\n  - First nested detail. Second nested sentence.\n  - Updated nested detail\n- Secondary goal"),
+            "Nested list item splice must preserve exact indentation & surrounding items, got:\n{on_disk}"
+        );
+
+        // `/go` dotted path to code block & GFM table row + legacy `#cache` fallback!
+        app_entity.update(cx, |app, cx| {
+            assert!(app.navigate_to_dataspace_address(
+                "architecture.storage.cache.table[1].row[2]",
+                false,
+                Some(window),
+                cx,
+            ));
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.storage.cache.table[1].row[2]")
+        );
+        app_entity.update(cx, |app, cx| {
+            assert!(app.navigate_to_dataspace_address(
+                "#cache",
+                false,
+                Some(window),
+                cx,
+            ));
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).focused_dataspace_address(true).as_deref(),
+            Some("architecture.md::architecture.storage.cache")
         );
     })
     .unwrap();

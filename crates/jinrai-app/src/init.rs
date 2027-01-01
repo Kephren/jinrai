@@ -154,6 +154,7 @@ impl JinraiApp {
             PickerKind::ComfyAuthMode,
             PickerKind::ComfyTimeout,
             PickerKind::Model,
+            PickerKind::ReasoningEffort,
             PickerKind::WorkspaceDoc,
             PickerKind::ZenReferenceDoc,
             PickerKind::ComfyWorkflow,
@@ -202,11 +203,13 @@ impl JinraiApp {
                 Rc::new(Cell::new(Bounds::default())),
             );
         }
-        for lvl in 0..=6 {
+        for lvl in 0..=16 {
             picker_trigger_bounds.insert(
                 PickerKind::MarkdownLevel(lvl),
                 Rc::new(Cell::new(Bounds::default())),
             );
+        }
+        for lvl in 0..=6 {
             picker_trigger_bounds.insert(
                 PickerKind::HtmlLevel(lvl),
                 Rc::new(Cell::new(Bounds::default())),
@@ -1741,6 +1744,7 @@ impl JinraiApp {
                 api_input,
                 thinking_enabled: active.thinking,
                 session_thinking_pref: active.thinking,
+                reasoning_effort: active.reasoning_effort,
                 online_enabled: active.online,
                 ctx_override: initial_profile.ctx_override,
                 temp_override: initial_profile.temp_override,
@@ -1952,6 +1956,8 @@ impl JinraiApp {
                 active_structured_page: 0,
                 structured_scroll: ScrollHandle::new(),
                 pending_structured_scroll: None,
+                active_md_tree: MarkdownTree::default(),
+                active_md_node: None,
                 active_md_sections: Vec::new(),
                 active_md_section: None,
                 active_md_para: None,

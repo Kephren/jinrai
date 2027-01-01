@@ -138,6 +138,33 @@ impl JinraiApp {
             && self.doc.active_word.is_none()
             && self.doc.active_deck.is_none();
         let md_content = if is_plain_markdown
+            && let Some(node) = self
+                .doc
+                .active_md_node
+                .and_then(|id| self.doc.active_md_tree.get(id))
+        {
+            if let Some(s_idx) = self.doc.active_md_sent {
+                let sents = self.active_md_sentences();
+                let raw_doc = self.doc.content.as_ref();
+                if let Some(w_idx) = self.doc.active_md_word {
+                    let words = self.active_md_words();
+                    words
+                        .get(w_idx.saturating_sub(1))
+                        .map(|w| w.text.clone())
+                        .unwrap_or_else(|| node.snippet(raw_doc).to_string())
+                } else {
+                    sents
+                        .get(s_idx.saturating_sub(1))
+                        .map(|s| {
+                            raw_doc[s.byte_start.min(raw_doc.len())..s.byte_end.min(raw_doc.len())]
+                                .to_string()
+                        })
+                        .unwrap_or_else(|| node.snippet(raw_doc).to_string())
+                }
+            } else {
+                node.snippet(self.doc.content.as_ref()).to_string()
+            }
+        } else if is_plain_markdown
             && (self.doc.active_md_para.is_some()
                 || self.doc.active_md_sent.is_some()
                 || self.doc.active_md_word.is_some())
@@ -289,6 +316,29 @@ impl JinraiApp {
             s.images = self.results.images_enabled;
             s.comfy_enabled = self.comfy.diffusion_enabled;
         }
+    }
+
+    pub(crate) fn set_reasoning_effort(
+        &mut self,
+        effort: ReasoningEffort,
+        cx: &mut Context<Self>,
+    ) {
+        self.llm.reasoning_effort = effort;
+        let _ = self
+            .store
+            .update_session_reasoning_effort(&self.active_session_id, effort);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.reasoning_effort = effort;
+        }
+        self.status_text = SharedString::from(format!(
+            "Reasoning Effort: {}",
+            effort.display_label()
+        ));
+        cx.notify();
     }
 
 
@@ -713,13 +763,27 @@ impl JinraiApp {
             self.cancel_edit_ws_file(window, cx);
             return;
         }
+        let had_armed = self.prompt.armed_action.take().is_some();
+        if had_armed {
+            self.prompt.command_palette_open = false;
+            self.prompt.command_palette_in_params = false;
+            self.prompt.command_palette_browse_all = false;
+            self.prompt.command_palette_anchor = None;
+            self.sync_prompt_placeholder(window, cx);
+        }
         let cur = self.prompt.input.read(cx).value().to_string();
         if !cur.trim().is_empty() {
             self.prompt.last_cleared_prompt = cur;
             self.prompt.input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
             });
-            self.status_text = SharedString::from("Prompt cleared (Ctrl+L again to restore)");
+            self.status_text = SharedString::from(if had_armed {
+                "Cleared prompt & primed command (Ctrl+L again to restore text)"
+            } else {
+                "Prompt cleared (Ctrl+L again to restore)"
+            });
+        } else if had_armed {
+            self.status_text = SharedString::from("Cleared primed command");
         } else if !self.prompt.last_cleared_prompt.is_empty() {
             let restored = std::mem::take(&mut self.prompt.last_cleared_prompt);
             self.set_prompt_text_at_end(restored, false, window, cx);
@@ -4174,6 +4238,7 @@ impl JinraiApp {
                 });
             }
             self.llm.session_thinking_pref = sess.thinking;
+            self.llm.reasoning_effort = sess.reasoning_effort;
             self.sync_thinking_to_active_model();
             self.probe_active_model_thinking_async(cx);
             self.llm.online_enabled = sess.online;
@@ -4223,6 +4288,11 @@ impl JinraiApp {
                 self.clear_doc_panel(false, Some(window), cx);
             }
             self.prompt.editing_turn = None;
+            if self.prompt.armed_action.take().is_some() {
+                self.sync_prompt_placeholder(window, cx);
+            }
+            self.prompt.command_palette_open = false;
+            self.prompt.command_palette_anchor = None;
             self.results.thinking_overrides.clear();
             self.results.error_details_expanded.clear();
             self.results.render_prompt_expanded.clear();
@@ -4290,6 +4360,7 @@ impl JinraiApp {
             }
             self.turns.clear();
             self.llm.session_thinking_pref = rec.thinking;
+            self.llm.reasoning_effort = rec.reasoning_effort;
             self.sync_thinking_to_active_model();
             self.probe_active_model_thinking_async(cx);
             self.llm.online_enabled = rec.online;
@@ -4320,6 +4391,11 @@ impl JinraiApp {
             self.clear_doc_panel(true, Some(window), cx);
             self.reset_deck_for_session_switch(cx);
             self.prompt.editing_turn = None;
+            if self.prompt.armed_action.take().is_some() {
+                self.sync_prompt_placeholder(window, cx);
+            }
+            self.prompt.command_palette_open = false;
+            self.prompt.command_palette_anchor = None;
             self.results.thinking_overrides.clear();
             self.results.error_details_expanded.clear();
             self.results.render_prompt_expanded.clear();
@@ -4365,10 +4441,16 @@ impl JinraiApp {
                 self.workspace.editing_file = None;
                 self.refresh_pinned_context_cache();
                 self.sync_session_skills_and_comfy_state(&dup);
+                self.llm.reasoning_effort = dup.reasoning_effort;
                 self.apply_model_profile_for_active_model();
                 self.apply_session_layout(&dup);
                 self.reset_deck_for_session_switch(cx);
                 self.prompt.editing_turn = None;
+                if self.prompt.armed_action.take().is_some() {
+                    self.sync_prompt_placeholder(window, cx);
+                }
+                self.prompt.command_palette_open = false;
+                self.prompt.command_palette_anchor = None;
                 self.llm.last_tok_per_sec = None;
                 self.llm.last_prompt_tokens = None;
                 self.sync_results_views(Some(window), cx);
@@ -4582,6 +4664,7 @@ impl JinraiApp {
         self.workspace.disk_conflict_file = None;
         self.refresh_pinned_context_cache();
         self.llm.session_thinking_pref = next.thinking;
+        self.llm.reasoning_effort = next.reasoning_effort;
         self.sync_thinking_to_active_model();
         self.llm.online_enabled = next.online;
         self.results.images_enabled = next.images;
@@ -4623,6 +4706,11 @@ impl JinraiApp {
             self.clear_doc_panel(false, Some(window), cx);
         }
         self.prompt.editing_turn = None;
+        if self.prompt.armed_action.take().is_some() {
+            self.sync_prompt_placeholder(window, cx);
+        }
+        self.prompt.command_palette_open = false;
+        self.prompt.command_palette_anchor = None;
         self.llm.last_tok_per_sec = None;
         self.llm.last_prompt_tokens = None;
         if !next.api_base.is_empty() && next.api_base != self.llm.api_base {

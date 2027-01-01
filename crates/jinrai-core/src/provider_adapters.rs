@@ -262,6 +262,8 @@ pub fn is_known_thinking_model(model: &str) -> bool {
         || low.contains("qwq")
         || low.contains("gemma4")
         || low.contains("gemma-4")
+        || low.contains("muse-glimmer")
+        || low.contains("muse_glimmer")
         || low.contains("gpt-oss")
         || low.contains("magistral")
         || low.contains("cogito")
@@ -594,13 +596,35 @@ impl OpenAiAdapter {
             payload.insert("stream_options".into(), json!({ "include_usage": true }));
         }
 
+        let effort = options
+            .reasoning_effort
+            .unwrap_or(crate::ReasoningEffort::Auto);
         if is_official_oai && is_reasoning {
             if think == Some(true) {
-                payload.insert("reasoning_effort".into(), json!("medium"));
+                let eff_str = match effort {
+                    crate::ReasoningEffort::Low => "low",
+                    crate::ReasoningEffort::Auto | crate::ReasoningEffort::Medium => "medium",
+                    crate::ReasoningEffort::High | crate::ReasoningEffort::Max => "high",
+                };
+                payload.insert("reasoning_effort".into(), json!(eff_str));
             }
             // Do NOT send `temperature` on official OpenAI reasoning models (returns HTTP 400).
-        } else if let Some(temp) = options.temperature {
-            payload.insert("temperature".into(), json!(temp.clamp(0.0, 2.0)));
+        } else {
+            if let Some(temp) = options.temperature {
+                payload.insert("temperature".into(), json!(temp.clamp(0.0, 2.0)));
+            }
+            // OpenAI-compatible servers (llama-server, OpenRouter, LM Studio, vLLM) accept
+            // `reasoning_effort` when an explicit non-Auto effort is chosen with Thinking ON.
+            if think == Some(true) && effort != crate::ReasoningEffort::Auto {
+                let eff_str = match effort {
+                    crate::ReasoningEffort::Auto => "medium",
+                    crate::ReasoningEffort::Low => "low",
+                    crate::ReasoningEffort::Medium => "medium",
+                    crate::ReasoningEffort::High => "high",
+                    crate::ReasoningEffort::Max => "xhigh",
+                };
+                payload.insert("reasoning_effort".into(), json!(eff_str));
+            }
         }
 
         if let Some(ref schema) = options.structured_schema {
@@ -672,7 +696,19 @@ impl AnthropicAdapter {
             })
             .collect();
 
-        let max_tokens: u32 = if enable_thinking { 8192 } else { 4096 };
+        let effort = options
+            .reasoning_effort
+            .unwrap_or(crate::ReasoningEffort::Auto);
+        let (budget_tokens, max_tokens): (u32, u32) = if enable_thinking {
+            match effort {
+                crate::ReasoningEffort::Low => (1024, 8192),
+                crate::ReasoningEffort::Auto | crate::ReasoningEffort::Medium => (2048, 8192),
+                crate::ReasoningEffort::High => (8192, 16384),
+                crate::ReasoningEffort::Max => (16384, 24576),
+            }
+        } else {
+            (0, 4096)
+        };
         let mut payload = Map::new();
         payload.insert("model".into(), json!(model));
         payload.insert("max_tokens".into(), json!(max_tokens));
@@ -719,7 +755,7 @@ impl AnthropicAdapter {
             // Anthropic requires `budget_tokens < max_tokens` and forbids custom `temperature`.
             payload.insert(
                 "thinking".into(),
-                json!({ "type": "enabled", "budget_tokens": 2048 }),
+                json!({ "type": "enabled", "budget_tokens": budget_tokens }),
             );
         } else if let Some(temp) = options.temperature {
             payload.insert("temperature".into(), json!(temp.clamp(0.0, 1.0)));
@@ -806,14 +842,22 @@ impl GeminiAdapter {
             gen_cfg.insert("responseSchema".into(), schema.clone());
         }
 
+        let effort = options
+            .reasoning_effort
+            .unwrap_or(crate::ReasoningEffort::Auto);
         match gemini_thinking_mode(model_clean) {
             GeminiThinkingMode::Level3 => {
                 if think == Some(true) {
+                    let level = match effort {
+                        crate::ReasoningEffort::Low => "LOW",
+                        crate::ReasoningEffort::Auto | crate::ReasoningEffort::Medium => "MEDIUM",
+                        crate::ReasoningEffort::High | crate::ReasoningEffort::Max => "HIGH",
+                    };
                     gen_cfg.insert(
                         "thinkingConfig".into(),
                         json!({
                             "includeThoughts": true,
-                            "thinkingLevel": "MEDIUM"
+                            "thinkingLevel": level
                         }),
                     );
                 } else if think == Some(false) {
@@ -831,10 +875,23 @@ impl GeminiAdapter {
             GeminiThinkingMode::Budget25 => {
                 let low_name = model_clean.to_ascii_lowercase();
                 if think == Some(true) {
-                    if low_name.contains("flash-lite") {
+                    let explicit_budget: Option<i32> = match effort {
+                        crate::ReasoningEffort::Auto => {
+                            if low_name.contains("flash-lite") {
+                                Some(-1)
+                            } else {
+                                None
+                            }
+                        }
+                        crate::ReasoningEffort::Low => Some(1024),
+                        crate::ReasoningEffort::Medium => Some(4096),
+                        crate::ReasoningEffort::High => Some(16384),
+                        crate::ReasoningEffort::Max => Some(24576),
+                    };
+                    if let Some(budget) = explicit_budget {
                         gen_cfg.insert(
                             "thinkingConfig".into(),
-                            json!({ "includeThoughts": true, "thinkingBudget": -1 }),
+                            json!({ "includeThoughts": true, "thinkingBudget": budget }),
                         );
                     } else {
                         gen_cfg.insert(
@@ -1351,5 +1408,82 @@ mod tests {
         );
         assert_eq!(gem["generationConfig"]["responseMimeType"], "application/json");
         assert_eq!(gem["generationConfig"]["responseSchema"], schema);
+    }
+
+    #[test]
+    fn reasoning_effort_maps_across_openai_anthropic_and_gemini() {
+        let msgs = vec![msg("user", "Solve 2+2")];
+        let low = ChatOptions {
+            reasoning_effort: Some(crate::ReasoningEffort::Low),
+            ..Default::default()
+        };
+        let high = ChatOptions {
+            reasoning_effort: Some(crate::ReasoningEffort::High),
+            ..Default::default()
+        };
+        let max = ChatOptions {
+            reasoning_effort: Some(crate::ReasoningEffort::Max),
+            ..Default::default()
+        };
+
+        // OpenAI official reasoning model
+        let oai_low = OpenAiAdapter::build_chat_payload(
+            "https://api.openai.com/v1",
+            "o3-mini",
+            &msgs,
+            Some(true),
+            &low,
+        );
+        assert_eq!(oai_low["reasoning_effort"], "low");
+        let oai_max = OpenAiAdapter::build_chat_payload(
+            "https://api.openai.com/v1",
+            "o3-mini",
+            &msgs,
+            Some(true),
+            &max,
+        );
+        assert_eq!(oai_max["reasoning_effort"], "high");
+
+        // OpenAI-compatible (llama-server / OpenRouter) forwards explicit effort including xhigh
+        let compat_max = OpenAiAdapter::build_chat_payload(
+            "http://127.0.0.1:8080/v1",
+            "muse-glimmer-1.5-30b",
+            &msgs,
+            Some(true),
+            &max,
+        );
+        assert_eq!(compat_max["reasoning_effort"], "xhigh");
+
+        // Anthropic scales budget_tokens and max_tokens safely
+        let ant_low = AnthropicAdapter::build_messages_payload(
+            "claude-sonnet-4-6",
+            &msgs,
+            Some(true),
+            &low,
+        );
+        assert_eq!(ant_low["thinking"]["budget_tokens"], 1024);
+        let ant_high = AnthropicAdapter::build_messages_payload(
+            "claude-sonnet-4-6",
+            &msgs,
+            Some(true),
+            &high,
+        );
+        assert_eq!(ant_high["thinking"]["budget_tokens"], 8192);
+        assert_eq!(ant_high["max_tokens"], 16384);
+
+        // Gemini 3 (thinkingLevel) & Gemini 2.5 (thinkingBudget)
+        let g3_low =
+            GeminiAdapter::build_generate_payload("gemini-3-flash-preview", &msgs, Some(true), &low);
+        assert_eq!(g3_low["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW");
+        let g3_high =
+            GeminiAdapter::build_generate_payload("gemini-3-flash-preview", &msgs, Some(true), &high);
+        assert_eq!(g3_high["generationConfig"]["thinkingConfig"]["thinkingLevel"], "HIGH");
+
+        let g25_low =
+            GeminiAdapter::build_generate_payload("gemini-2.5-pro", &msgs, Some(true), &low);
+        assert_eq!(g25_low["generationConfig"]["thinkingConfig"]["thinkingBudget"], 1024);
+        let g25_max =
+            GeminiAdapter::build_generate_payload("gemini-2.5-pro", &msgs, Some(true), &max);
+        assert_eq!(g25_max["generationConfig"]["thinkingConfig"]["thinkingBudget"], 24576);
     }
 }

@@ -118,3 +118,76 @@ if [[ "$BUILD" -eq 1 ]]; then
     "$ROOT_DIR/packaging/linux/install-local.sh" "$ROOT_DIR/target/release/jinrai"
   fi
 fi
+
+# Auto-prune stale version-hashed `jinrai-*` caches (Cargo never GCs old crate version hashes,
+# which otherwise accumulate 1-2 GB per build bump). Keeps the 2 newest hashes per bucket and
+# never touches third-party dependency caches so incremental rebuilds remain warm.
+python3 - "$ROOT_DIR/target" <<'PY'
+import os, pathlib, shutil, sys
+
+target = pathlib.Path(sys.argv[1])
+if not target.is_dir():
+    raise SystemExit(0)
+
+KEEP = 2
+removed = 0
+freed_bytes = 0
+
+def dir_size(p: pathlib.Path) -> int:
+    total = 0
+    try:
+        if p.is_file() or p.is_symlink():
+            return p.lstat().st_size
+        for root, _, files in os.walk(p):
+            for f in files:
+                try:
+                    total += os.lstat(os.path.join(root, f)).st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+def prune_entries(entries):
+    global removed, freed_bytes
+    if len(entries) <= KEEP:
+        return
+    entries.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    for stale in entries[KEEP:]:
+        freed_bytes += dir_size(stale)
+        try:
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+
+for prof in ("debug", "release"):
+    prof_dir = target / prof
+    if not prof_dir.is_dir():
+        continue
+    # 1. Cargo 1.9x+ per-crate hashed output dirs: target/<prof>/build/jinrai-{app,core}/<hash>
+    for crate_name in ("jinrai-app", "jinrai-core"):
+        crate_dir = prof_dir / "build" / crate_name
+        if crate_dir.is_dir():
+            prune_entries([p for p in crate_dir.iterdir() if p.is_dir()])
+    # 2. Classic Cargo build-script dirs: target/<prof>/build/jinrai-{app,core}-<hash>
+    build_dir = prof_dir / "build"
+    if build_dir.is_dir():
+        for prefix in ("jinrai-app-", "jinrai-core-"):
+            prune_entries([p for p in build_dir.iterdir() if p.is_dir() and p.name.startswith(prefix)])
+    # 3. Incremental compilation caches: target/<prof>/incremental/jinrai{,_core,_app}-<hash>
+    inc_dir = prof_dir / "incremental"
+    if inc_dir.is_dir():
+        for prefix in ("jinrai-", "jinrai_core-", "jinrai_app-"):
+            prune_entries([p for p in inc_dir.iterdir() if p.is_dir() and p.name.startswith(prefix)])
+
+if removed > 0:
+    gib = freed_bytes / (1024 ** 3)
+    if gib >= 0.1:
+        print(f"==> Pruned {removed} stale jinrai build caches (freed {gib:.2f} GiB)")
+    else:
+        print(f"==> Pruned {removed} stale jinrai build caches (freed {freed_bytes / (1024 ** 2):.1f} MiB)")
+PY

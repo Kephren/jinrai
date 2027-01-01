@@ -11,6 +11,7 @@ pub(crate) struct SlashPromptPrep {
     pub(crate) guide_footer: Option<String>,
     pub(crate) reply_turn_kind: TurnKind,
     pub(crate) consume_vision_images: bool,
+    pub(crate) fresh_vision_context: bool,
 }
 
 impl JinraiApp {
@@ -34,6 +35,7 @@ impl JinraiApp {
         let mut guide_footer: Option<String> = None;
         let mut reply_turn_kind = TurnKind::Chat;
         let mut consume_vision_images = false;
+        let mut fresh_vision_context = false;
 
         // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
         // re-execute directly through their original engine instead of being sent to Ollama LLM!
@@ -453,6 +455,7 @@ impl JinraiApp {
                     extra_system_prompt = Some(sys);
                     lock_online_off_for_turn = true;
                     consume_vision_images = true;
+                    fresh_vision_context = true;
                     if kind == VisionActionKind::ReversePrompt {
                         reply_turn_kind = TurnKind::DrawPrompt;
                     }
@@ -509,6 +512,7 @@ impl JinraiApp {
                     extra_system_prompt = Some(sys);
                     lock_online_off_for_turn = true;
                     consume_vision_images = true;
+                    fresh_vision_context = true;
                     *prompt = usr;
                 }
                 "/diverge" => {
@@ -748,6 +752,12 @@ impl JinraiApp {
                                         )
                                         .is_some()
                                 })
+                                || (!self.doc.active_md_tree.is_empty()
+                                    && self
+                                        .doc
+                                        .active_md_tree
+                                        .resolve_with_prose_tail(&arg)
+                                        .is_some())
                                 || (!self.doc.active_md_sections.is_empty()
                                     && find_markdown_section(&self.doc.active_md_sections, &arg)
                                         .is_some());
@@ -770,6 +780,7 @@ impl JinraiApp {
                                 || (!looks_like_file_path
                                     && (self.doc.active_structured.is_some()
                                         || self.doc.active_table.is_some()
+                                        || !self.doc.active_md_tree.is_empty()
                                         || !self.doc.active_md_sections.is_empty()
                                         || self.doc.active_pdf.is_some()
                                         || self.doc.active_html.is_some()
@@ -1352,6 +1363,7 @@ impl JinraiApp {
                                 guide_footer,
                                 reply_turn_kind: TurnKind::Report,
                                 consume_vision_images: false,
+                                fresh_vision_context: false,
                             });
                         }
                         "/vim" => {
@@ -1446,6 +1458,7 @@ impl JinraiApp {
                                         guide_footer: None,
                                         reply_turn_kind: TurnKind::Report,
                                         consume_vision_images: false,
+                                        fresh_vision_context: false,
                                     });
                                 }
                                 GrammarCommand::CheckDefault => {
@@ -1582,6 +1595,7 @@ impl JinraiApp {
                                 guide_footer: None,
                                 reply_turn_kind: TurnKind::Report,
                                 consume_vision_images: false,
+                                fresh_vision_context: false,
                             });
                         }
                         "/font" => {
@@ -1760,6 +1774,7 @@ impl JinraiApp {
             guide_footer,
             reply_turn_kind,
             consume_vision_images,
+            fresh_vision_context,
         })
     }
 }

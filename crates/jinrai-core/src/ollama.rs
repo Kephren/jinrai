@@ -88,32 +88,63 @@ pub fn parse_ollama_show_vision(val: &serde_json::Value) -> Option<bool> {
 }
 
 /// Parses Ollama `POST /api/show` JSON to determine whether a model supports thinking traces.
-/// Prefers the native `capabilities` array (Ollama 0.9+), falling back to inspecting `template`.
+/// Prefers the native `capabilities` array (Ollama 0.9+), falling back to inspecting `template`
+/// (including Jinja templates like `muse-glimmer` that declare `reasoning_effort` / `Reasoning strength:`
+/// even when Ollama's `capabilities` list omits `"thinking"`).
 pub fn parse_ollama_show_thinking(val: &serde_json::Value) -> Option<bool> {
+    let tpl_has_thinking = val
+        .get("template")
+        .and_then(|t| t.as_str())
+        .map(|tpl| {
+            let trimmed = tpl.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            let low = trimmed.to_ascii_lowercase();
+            trimmed.contains(".Thinking")
+                || low.contains("<think>")
+                || low.contains("<|thought|>")
+                || low.contains("enable_thinking")
+                || low.contains("reasoning_effort")
+                || low.contains("reasoning strength:")
+        });
     if let Some(caps) = val.get("capabilities").and_then(|c| c.as_array()) {
         let has_thinking = caps.iter().any(|item| {
             item.as_str()
                 .is_some_and(|s| s.eq_ignore_ascii_case("thinking"))
         });
-        return Some(has_thinking);
-    }
-    if let Some(tpl) = val.get("template").and_then(|t| t.as_str()) {
-        let trimmed = tpl.trim();
-        if !trimmed.is_empty() {
-            let low = trimmed.to_ascii_lowercase();
-            let has_thinking = trimmed.contains(".Thinking")
-                || low.contains("<think>")
-                || low.contains("<|thought|>")
-                || low.contains("enable_thinking");
-            return Some(has_thinking);
+        if has_thinking {
+            return Some(true);
         }
+        if tpl_has_thinking == Some(true) {
+            return Some(true);
+        }
+        return Some(false);
     }
-    None
+    tpl_has_thinking
 }
 
 fn is_ollama_unsupported_thinking_error(status: reqwest::StatusCode, body: &str) -> bool {
     status == reqwest::StatusCode::BAD_REQUEST
         && body.to_ascii_lowercase().contains("does not support thinking")
+}
+
+fn is_ollama_string_think_rejected(status: reqwest::StatusCode, body: &str) -> bool {
+    if status != reqwest::StatusCode::BAD_REQUEST {
+        return false;
+    }
+    let low = body.to_ascii_lowercase();
+    low.contains("think")
+        || low.contains("invalid")
+        || low.contains("unmarshal")
+        || low.contains("does not support")
+}
+
+/// Returns `true` for Meta's `Muse-Glimmer` model family whose Jinja chat template controls
+/// thinking budget via `Reasoning strength: <8|32|256|512>.` in the leading system message.
+pub fn is_muse_glimmer_model(model: &str) -> bool {
+    let low = model.trim().to_ascii_lowercase();
+    low.contains("muse-glimmer") || low.contains("muse_glimmer")
 }
 
 /// Returns `true` when an Ollama model routes traffic to an online/cloud host rather than running
@@ -138,6 +169,72 @@ pub fn is_ollama_cloud_model(name: &str, remote_host: Option<&str>) -> bool {
     false
 }
 
+/// Cross-provider reasoning/thinking effort level persisted per session.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Low, Self::Medium, Self::High, Self::Max];
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "med" | "medium" => Self::Medium,
+            "high" => Self::High,
+            "max" | "xhigh" => Self::Max,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Low => "Low",
+            Self::Medium => "Med",
+            Self::High => "High",
+            Self::Max => "Max",
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto ✦",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Max => "Max",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Low,
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High => Self::Max,
+            Self::Max => Self::Auto,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ChatOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +250,9 @@ pub struct ChatOptions {
     /// Optional schema identifier for OpenAI `json_schema.name` (defaults to `"jinrai_output"`).
     #[serde(skip)]
     pub structured_schema_name: Option<String>,
+    /// Optional reasoning/thinking effort level (`Auto`, `Low`, `Medium`, `High`, `Max`).
+    #[serde(skip)]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 impl ChatOptions {
@@ -294,11 +394,84 @@ struct ChatRequest<'a> {
     messages: &'a [OllamaWireMessage],
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    think: Option<bool>,
+    think: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     options: Option<&'a ChatOptions>,
+}
+
+/// Resolves Ollama wire messages and the `think` JSON value for a given `(model, think, options)`
+/// tuple. Handles `muse-glimmer`'s template-level `Reasoning strength: <8|32|256|512>.` injection
+/// cleanly and maps `ReasoningEffort` (`Low`/`Medium`/`High`/`Max`) to Ollama's string `think`
+/// parameter (with runtime fallback to bool `true` for models that only accept booleans).
+pub fn prepare_ollama_chat_request(
+    model: &str,
+    messages: &[ChatMessage],
+    think: Option<bool>,
+    options: Option<&ChatOptions>,
+) -> (Vec<OllamaWireMessage>, Option<serde_json::Value>) {
+    let effort = options
+        .and_then(|o| o.reasoning_effort)
+        .unwrap_or(ReasoningEffort::Auto);
+    let mut wire_messages =
+        build_ollama_wire_messages(messages, crate::provider_adapters::VISION_MAX_EDGE_PX);
+
+    if is_muse_glimmer_model(model) {
+        let strength: Option<u32> = match think {
+            Some(false) => Some(8),
+            Some(true) => match effort {
+                ReasoningEffort::Auto => None,
+                ReasoningEffort::Low => Some(8),
+                ReasoningEffort::Medium => Some(32),
+                ReasoningEffort::High => Some(256),
+                ReasoningEffort::Max => Some(512),
+            },
+            None => match effort {
+                ReasoningEffort::Auto => None,
+                ReasoningEffort::Low => Some(8),
+                ReasoningEffort::Medium => Some(32),
+                ReasoningEffort::High => Some(256),
+                ReasoningEffort::Max => Some(512),
+            },
+        };
+        if let Some(n) = strength {
+            let directive = format!("Reasoning strength: {n}.");
+            if let Some(first) = wire_messages.first_mut()
+                && first.role == "system"
+            {
+                if !first.content.to_ascii_lowercase().contains("reasoning strength:") {
+                    first.content = format!("{directive}\n\n{}", first.content);
+                }
+            } else {
+                wire_messages.insert(
+                    0,
+                    OllamaWireMessage {
+                        role: "system".to_string(),
+                        content: directive,
+                        images: Vec::new(),
+                    },
+                );
+            }
+        }
+        // Ollama rejects string `think` with HTTP 400 on custom `muse-glimmer` GGUFs whose
+        // capabilities omit `"thinking"`; controlling it via the template directive avoids 400s.
+        return (wire_messages, None);
+    }
+
+    let think_val = match think {
+        Some(false) => Some(serde_json::Value::Bool(false)),
+        Some(true) => Some(match effort {
+            ReasoningEffort::Auto => serde_json::Value::Bool(true),
+            ReasoningEffort::Low => serde_json::Value::String("low".to_string()),
+            ReasoningEffort::Medium => serde_json::Value::String("medium".to_string()),
+            ReasoningEffort::High | ReasoningEffort::Max => {
+                serde_json::Value::String("high".to_string())
+            }
+        }),
+        None => None,
+    };
+    (wire_messages, think_val)
 }
 
 #[derive(Debug, Deserialize)]
@@ -516,49 +689,39 @@ impl OllamaClient {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
         let format_ref = options.and_then(|o| o.structured_schema.as_ref());
-        let wire_messages = build_ollama_wire_messages(
-            messages,
-            crate::provider_adapters::VISION_MAX_EDGE_PX,
-        );
-        let mut resp = self
-            .apply_timeout(self.http.post(&url), 180)
-            .json(&ChatRequest {
-                model,
-                messages: &wire_messages,
-                stream: false,
-                think,
-                format: format_ref,
-                options: opt_ref,
-            })
-            .send()
-            .await
-            .with_context(|| format!("failed to POST {url}"))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            if think.is_some() && is_ollama_unsupported_thinking_error(status, &body) {
-                resp = self
-                    .apply_timeout(self.http.post(&url), 180)
-                    .json(&ChatRequest {
-                        model,
-                        messages: &wire_messages,
-                        stream: false,
-                        think: None,
-                        format: format_ref,
-                        options: opt_ref,
-                    })
-                    .send()
-                    .await
-                    .with_context(|| format!("failed to POST {url}"))?;
-                if !resp.status().is_success() {
-                    let s2 = resp.status();
-                    let b2 = resp.text().await.unwrap_or_default();
-                    return Err(anyhow!("Ollama HTTP {s2}: {}", b2.trim()));
-                }
-            } else {
-                return Err(anyhow!("Ollama HTTP {status}: {}", body.trim()));
+        let (wire_messages, mut think_val) =
+            prepare_ollama_chat_request(model, messages, think, options);
+        let resp = loop {
+            let r = self
+                .apply_timeout(self.http.post(&url), 180)
+                .json(&ChatRequest {
+                    model,
+                    messages: &wire_messages,
+                    stream: false,
+                    think: think_val.clone(),
+                    format: format_ref,
+                    options: opt_ref,
+                })
+                .send()
+                .await
+                .with_context(|| format!("failed to POST {url}"))?;
+            if r.status().is_success() {
+                break r;
             }
-        }
+            let status = r.status();
+            let body = r.text().await.unwrap_or_default();
+            if matches!(think_val, Some(serde_json::Value::String(_)))
+                && is_ollama_string_think_rejected(status, &body)
+            {
+                think_val = Some(serde_json::Value::Bool(true));
+                continue;
+            }
+            if think_val.is_some() && is_ollama_unsupported_thinking_error(status, &body) {
+                think_val = None;
+                continue;
+            }
+            return Err(anyhow!("Ollama HTTP {status}: {}", body.trim()));
+        };
         let chunk: RawStreamChunk = resp.json().await.context("invalid /api/chat JSON")?;
         if let Some(err) = chunk.error {
             return Err(anyhow!(err));
@@ -578,56 +741,42 @@ impl OllamaClient {
         let url = format!("{}/api/chat", self.base_url);
         let opt_ref = options.filter(|o| !o.is_empty());
         let format_ref = options.and_then(|o| o.structured_schema.as_ref());
-        let wire_messages = build_ollama_wire_messages(
-            messages,
-            crate::provider_adapters::VISION_MAX_EDGE_PX,
-        );
-        let mut resp = self
-            .http
-            .post(&url)
-            .json(&ChatRequest {
-                model,
-                messages: &wire_messages,
-                stream: true,
-                think,
-                format: format_ref,
-                options: opt_ref,
-            })
-            .send()
-            .await
-            .with_context(|| format!("failed to POST {url}"))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            if think.is_some() && is_ollama_unsupported_thinking_error(status, &body) {
-                resp = self
-                    .http
-                    .post(&url)
-                    .json(&ChatRequest {
-                        model,
-                        messages: &wire_messages,
-                        stream: true,
-                        think: None,
-                        format: format_ref,
-                        options: opt_ref,
-                    })
-                    .send()
-                    .await
-                    .with_context(|| format!("failed to POST {url}"))?;
-                if !resp.status().is_success() {
-                    let s2 = resp.status();
-                    let b2 = resp.text().await.unwrap_or_default();
-                    let msg = format!("Ollama HTTP {s2}: {}", b2.trim());
-                    let _ = tx.send(StreamDelta::Error(msg.clone()));
-                    return Err(anyhow!(msg));
-                }
-            } else {
-                let msg = format!("Ollama HTTP {status}: {}", body.trim());
-                let _ = tx.send(StreamDelta::Error(msg.clone()));
-                return Err(anyhow!(msg));
+        let (wire_messages, mut think_val) =
+            prepare_ollama_chat_request(model, messages, think, options);
+        let resp = loop {
+            let r = self
+                .http
+                .post(&url)
+                .json(&ChatRequest {
+                    model,
+                    messages: &wire_messages,
+                    stream: true,
+                    think: think_val.clone(),
+                    format: format_ref,
+                    options: opt_ref,
+                })
+                .send()
+                .await
+                .with_context(|| format!("failed to POST {url}"))?;
+            if r.status().is_success() {
+                break r;
             }
-        }
+            let status = r.status();
+            let body = r.text().await.unwrap_or_default();
+            if matches!(think_val, Some(serde_json::Value::String(_)))
+                && is_ollama_string_think_rejected(status, &body)
+            {
+                think_val = Some(serde_json::Value::Bool(true));
+                continue;
+            }
+            if think_val.is_some() && is_ollama_unsupported_thinking_error(status, &body) {
+                think_val = None;
+                continue;
+            }
+            let msg = format!("Ollama HTTP {status}: {}", body.trim());
+            let _ = tx.send(StreamDelta::Error(msg.clone()));
+            return Err(anyhow!(msg));
+        };
 
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
@@ -836,5 +985,79 @@ mod tests {
                 .is_ok(),
             "Ollama Cloud model must be allowed when Global Online is ON"
         );
+    }
+
+    #[test]
+    fn reasoning_effort_and_muse_glimmer_ollama_mapping() {
+        // 1. parse_ollama_show_thinking detects Muse-Glimmer template even when capabilities omits "thinking"
+        let muse_show = serde_json::json!({
+            "capabilities": ["tools", "completion", "vision"],
+            "template": "{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}"
+        });
+        assert_eq!(parse_ollama_show_thinking(&muse_show), Some(true));
+
+        let plain_show = serde_json::json!({
+            "capabilities": ["completion"],
+            "template": "{{ .Prompt }}"
+        });
+        assert_eq!(parse_ollama_show_thinking(&plain_show), Some(false));
+
+        // 2. Muse-Glimmer injects `Reasoning strength: N.` and sends think=None (avoids Ollama HTTP 400)
+        let msgs = vec![
+            ChatMessage::text("system", "Be concise."),
+            ChatMessage::text("user", "Hello"),
+        ];
+        let opts_low = ChatOptions {
+            reasoning_effort: Some(ReasoningEffort::Low),
+            ..Default::default()
+        };
+        let (wire_low, think_low) = prepare_ollama_chat_request(
+            "muse-glimmer-30b-uncensored:IQ3_S_RCO",
+            &msgs,
+            Some(true),
+            Some(&opts_low),
+        );
+        assert!(think_low.is_none());
+        assert_eq!(wire_low[0].role, "system");
+        assert!(wire_low[0].content.starts_with("Reasoning strength: 8."));
+        assert!(wire_low[0].content.contains("Be concise."));
+
+        let opts_max = ChatOptions {
+            reasoning_effort: Some(ReasoningEffort::Max),
+            ..Default::default()
+        };
+        let (wire_max, _) = prepare_ollama_chat_request(
+            "muse-glimmer-30b-uncensored:IQ3_S_RCO",
+            &msgs,
+            Some(true),
+            Some(&opts_max),
+        );
+        assert!(wire_max[0].content.starts_with("Reasoning strength: 512."));
+
+        // Thinking OFF on Muse-Glimmer pins to lowest trained bucket (8)
+        let (wire_off, think_off) = prepare_ollama_chat_request(
+            "muse-glimmer-30b-uncensored:IQ3_S_RCO",
+            &[ChatMessage::text("user", "Hello")],
+            Some(false),
+            Some(&opts_max),
+        );
+        assert!(think_off.is_none());
+        assert_eq!(wire_off[0].role, "system");
+        assert_eq!(wire_off[0].content, "Reasoning strength: 8.");
+
+        // 3. Standard Ollama models map Low/Medium/High to string think and Auto to bool true
+        let (_, std_low) =
+            prepare_ollama_chat_request("gpt-oss:20b", &msgs, Some(true), Some(&opts_low));
+        assert_eq!(std_low, Some(serde_json::json!("low")));
+        let (_, std_auto) = prepare_ollama_chat_request(
+            "qwen3.5-9b",
+            &msgs,
+            Some(true),
+            Some(&ChatOptions::default()),
+        );
+        assert_eq!(std_auto, Some(serde_json::json!(true)));
+        let (_, std_false) =
+            prepare_ollama_chat_request("qwen3.5-9b", &msgs, Some(false), Some(&opts_max));
+        assert_eq!(std_false, Some(serde_json::json!(false)));
     }
 }

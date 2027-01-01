@@ -16,7 +16,8 @@ mkdir -p "$HOME/.local/bin" \
          "$HOME/.local/share/icons/hicolor/64x64/apps" \
          "$HOME/.local/share/jinrai"
 
-ln -sfn "$BIN_SRC" "$HOME/.local/bin/jinrai"
+rm -f "$HOME/.local/bin/jinrai"
+install -m 755 "$BIN_SRC" "$HOME/.local/bin/jinrai"
 install -m 644 "$ROOT_DIR/packaging/linux/jinrai.desktop" "$HOME/.local/share/applications/jinrai.desktop"
 rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/jinrai.svg"
 install -m 644 "$ROOT_DIR/assets/jinrai-256.png" "$HOME/.local/share/icons/hicolor/256x256/apps/jinrai.png"

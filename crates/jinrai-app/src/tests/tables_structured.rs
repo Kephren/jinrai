@@ -834,8 +834,20 @@ Launch Q3.
             {
                 let app = app_entity.read(cx);
                 assert_eq!(app.doc.active_md_sections.len(), 4);
-                assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "#visual-themes"));
-                assert!(!app.prompt.cached_doc_structures.iter().any(|s| s == "#not-a-heading"));
+                assert!(
+                    app.prompt
+                        .cached_doc_structures
+                        .iter()
+                        .any(|s| s == "design-concept.visual-themes"),
+                    "Expected hierarchical dotted path in cached_doc_structures, got: {:?}",
+                    app.prompt.cached_doc_structures
+                );
+                assert!(
+                    !app.prompt
+                        .cached_doc_structures
+                        .iter()
+                        .any(|s| s.contains("not-a-heading"))
+                );
             }
 
             // `/go section[visual-themes]` focuses the section & shows Pluck + Show All
@@ -857,9 +869,14 @@ Launch Q3.
             window.render_frame(cx);
             {
                 let app = app_entity.read(cx);
-                assert_eq!(
-                    app.workspace.editing_snippet,
-                    Some(ActiveSnippetEdit::MarkdownSection("#dark-mode".into()))
+                assert!(
+                    matches!(
+                        &app.workspace.editing_snippet,
+                        Some(ActiveSnippetEdit::MarkdownNode { path, .. })
+                            if path == "design-concept.visual-themes.dark-mode"
+                    ),
+                    "Expected MarkdownNode edit for dark-mode, got: {:?}",
+                    app.workspace.editing_snippet
                 );
                 assert_eq!(
                     app.prompt.input.read(cx).value().as_ref(),
@@ -1549,12 +1566,12 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
             app.cancel_edit_ws_file(window, cx);
             assert_eq!(app.doc.active_md_section, Some(3));
 
-            // `/go L<line>` inside section 5 jumps straight to section 5!
+            // `/go L<line>` inside section 5 jumps straight to the exact paragraph in section 5!
             let sec5_line = app.doc.active_md_sections[4].line_start + 2;
             assert!(app.jump_to_structured_target(&format!("L{sec5_line}"), cx));
             assert_eq!(app.doc.active_md_section, Some(4));
             let (addr, _) = app.doc_breadcrumb_address();
-            assert_eq!(addr, "guide.md::section[sec-5]");
+            assert_eq!(addr, "guide.md::sec-5.para[1]");
 
             // --- D. Option 1B: Collapsible 1-line Prompt Bar below rendered ComfyUI images ---
             let sid = app.active_session_id.clone();
@@ -3720,13 +3737,13 @@ fn e2e_all_formats_breadcrumb_leaf_click_double_click_yank_and_commit(cx: &mut T
         assert!(window.try_find("jinrai-edit-commit-error").is_none());
         assert!(std::fs::read_to_string(ws_dir.join("order.xml")).unwrap().contains("<method>overnight</method>"));
 
-        // 7. Markdown: nested section `## Summary` -> leaf pill `#summary` + yank & commit
+        // 7. Markdown: nested section `## Summary` -> leaf pill `summary` + dotted canonical address `guide.md::plan.summary`
         app_entity.update(cx, |app, cx| {
             app.open_workspace_doc("guide.md", Some(window), cx);
             app.select_md_section(Some(1), Some(window), cx);
         });
         window.render_frame(cx);
-        assert_leaf_pill_inserts(&app_entity, window, cx, "section[summary]", "guide.md::section[summary]");
+        assert_leaf_pill_inserts(&app_entity, window, cx, "summary", "guide.md::plan.summary");
         app_entity.update(cx, |app, cx| {
             app.start_edit_ws_snippet_in_prompt(None, window, cx);
             app.prompt.input.update(cx, |ed, cx| {

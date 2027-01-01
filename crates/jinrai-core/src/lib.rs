@@ -16,6 +16,7 @@ pub mod guide;
 pub mod image_ref;
 pub mod lexicon;
 pub mod manuscript;
+pub mod markdown_tree;
 pub mod ollama;
 pub mod online;
 pub mod output_normalizer;
@@ -172,10 +173,15 @@ pub use manuscript::{
     scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
     upsert_chapter_summary,
 };
+pub use markdown_tree::{
+    MarkdownNode, MarkdownNodeKind, MarkdownTree, markdown_node_slug, parse_markdown_tree,
+    splice_markdown_node,
+};
 pub use ollama::{
-    ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, OllamaWireMessage, RunningModelPs,
-    StreamDelta, build_compaction_messages, build_ollama_wire_messages, is_ollama_cloud_model,
-    parse_ollama_show_thinking, parse_ollama_show_vision,
+    ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, OllamaWireMessage, ReasoningEffort,
+    RunningModelPs, StreamDelta, build_compaction_messages, build_ollama_wire_messages,
+    is_muse_glimmer_model, is_ollama_cloud_model, parse_ollama_show_thinking,
+    parse_ollama_show_vision, prepare_ollama_chat_request,
 };
 pub use online::{
     OnlineClient, WEB_FETCH_MAX_CHARS, WebSearchResult, WikimediaPhoto, build_search_query,

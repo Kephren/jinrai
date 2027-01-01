@@ -2135,20 +2135,41 @@ impl JinraiApp {
                             .gap_y_1()
                             .child({
                                 let caps = self.active_provider_capabilities();
-                                self.render_toggle_switch(
-                                    "toggle-thinking",
-                                    IconName::Lightbulb,
-                                    "Thinking",
-                                    self.llm.thinking_enabled && caps.supports_thinking,
-                                    !caps.supports_thinking,
-                                    if caps.supports_thinking {
-                                        "Enable/disable model thinking traces (Ctrl+Shift+T)"
-                                    } else {
-                                        "Selected model does not expose thinking traces"
-                                    },
-                                    |this, _, _, cx| this.toggle_thinking(cx),
-                                    cx,
-                                )
+                                let show_effort = caps.supports_thinking && self.llm.thinking_enabled;
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(self.render_toggle_switch(
+                                        "toggle-thinking",
+                                        IconName::Lightbulb,
+                                        "Thinking",
+                                        self.llm.thinking_enabled && caps.supports_thinking,
+                                        !caps.supports_thinking,
+                                        if caps.supports_thinking {
+                                            "Enable/disable model thinking traces (Ctrl+Shift+T)"
+                                        } else {
+                                            "Selected model does not expose thinking traces"
+                                        },
+                                        |this, _, _, cx| this.toggle_thinking(cx),
+                                        cx,
+                                    ))
+                                    .when(show_effort, |el| {
+                                        let eff_w = self.picker_trigger_width(
+                                            PickerKind::ReasoningEffort,
+                                            74.0,
+                                            116.0,
+                                        );
+                                        el.child(div().w(px(eff_w)).flex_shrink_0().child(
+                                            self.render_picker_trigger(
+                                                PickerKind::ReasoningEffort,
+                                                "reasoning-effort-select",
+                                                "Auto ✦",
+                                                false,
+                                                cx,
+                                            ),
+                                        ))
+                                    })
                             })
                             .child(self.render_toggle_switch(
                                 "toggle-diffusion",

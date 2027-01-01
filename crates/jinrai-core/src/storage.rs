@@ -23,6 +23,7 @@ pub struct SessionRecord {
     pub api_base: String,
     pub model: String,
     pub thinking: bool,
+    pub reasoning_effort: crate::ReasoningEffort,
     pub online: bool,
     pub images: bool,
     pub comfy_enabled: bool,
@@ -684,6 +685,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN active_comfy_negative TEXT",
             "ALTER TABLE sessions ADD COLUMN active_comfy_image TEXT",
             "ALTER TABLE sessions ADD COLUMN prompt_history_seeded INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'",
             "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'",
             "ALTER TABLE turns ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
         ] {
@@ -796,7 +798,7 @@ impl JinraiStore {
                     sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
                     provider_id, provider_models_json, pinned_context_json, collage_mode,
                     active_comfy_prompt, active_comfy_prompt_source, active_comfy_negative,
-                    active_comfy_image
+                    active_comfy_image, reasoning_effort
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -834,6 +836,11 @@ impl JinraiStore {
                 api_base: row.get(3)?,
                 model,
                 thinking: row.get::<_, i64>(5)? != 0,
+                reasoning_effort: row
+                    .get::<_, Option<String>>(32)?
+                    .as_deref()
+                    .map(crate::ReasoningEffort::from_str_lossy)
+                    .unwrap_or_default(),
                 online: row.get::<_, i64>(6)? != 0,
                 images: row.get::<_, i64>(7)? != 0,
                 comfy_enabled: row.get::<_, i64>(8)? != 0,
@@ -892,6 +899,7 @@ impl JinraiStore {
             api_base: api_base.to_string(),
             model: model.to_string(),
             thinking: true,
+            reasoning_effort: crate::ReasoningEffort::Auto,
             online: false,
             images: true,
             comfy_enabled: true,
@@ -1241,6 +1249,7 @@ impl JinraiStore {
             src.images,
             src.comfy_enabled,
         )?;
+        let _ = self.update_session_reasoning_effort(&dup.id, src.reasoning_effort);
         let _ = self.update_session_model_params(
             &dup.id,
             src.ctx_override,
@@ -1414,6 +1423,18 @@ impl JinraiStore {
                 Utc::now().to_rfc3339(),
                 session_id,
             ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_reasoning_effort(
+        &self,
+        session_id: &str,
+        effort: crate::ReasoningEffort,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET reasoning_effort = ?1, updated_at = ?2 WHERE id = ?3",
+            params![effort.as_str(), Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }

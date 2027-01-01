@@ -2430,7 +2430,10 @@ impl JinraiApp {
                             && this.workspace.active_doc.is_some()
                             && this.workspace.pending_approvals.is_empty()
                         {
-                            if this.doc.active_md_section.is_some() && !ev.modifiers.shift {
+                            if (this.doc.active_md_node.is_some()
+                                || this.doc.active_md_section.is_some())
+                                && !ev.modifiers.shift
+                            {
                                 this.start_edit_ws_snippet_in_prompt(None, window, cx);
                             } else {
                                 this.start_edit_ws_file_in_prompt(None, window, cx);
@@ -2499,7 +2502,10 @@ impl JinraiApp {
                             && this.workspace.active_doc.is_some()
                             && this.workspace.pending_approvals.is_empty()
                         {
-                            if this.doc.active_md_section.is_some() && !ev.modifiers.shift {
+                            if (this.doc.active_md_node.is_some()
+                                || this.doc.active_md_section.is_some())
+                                && !ev.modifiers.shift
+                            {
                                 this.start_edit_ws_snippet_in_prompt(None, window, cx);
                             } else {
                                 this.start_edit_ws_file_in_prompt(None, window, cx);
@@ -3438,15 +3444,22 @@ impl JinraiApp {
                         .child(body_wrap.child(doc_view))
                         .into_any_element()
                 } else {
-                    let focused_md = self
-                        .doc.active_md_section
-                        .and_then(|i| self.doc.active_md_sections.get(i))
-                        .cloned();
+                    let focused_md_header = self
+                        .doc
+                        .active_md_node
+                        .and_then(|id| self.doc.active_md_tree.get(id))
+                        .map(|n| format!("{}  ({})", n.picker_label(), n.path))
+                        .or_else(|| {
+                            self.doc
+                                .active_md_section
+                                .and_then(|i| self.doc.active_md_sections.get(i))
+                                .map(|sec| format!("{}  ({})", sec.picker_label(), sec.slug))
+                        });
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
                     if let Some(ref fam) = doc_font_override {
                         body_wrap = body_wrap.font_family(fam.clone());
                     }
-                    if let Some(sec) = focused_md
+                    if let Some(header_label) = focused_md_header
                         && self.workspace.pending_approvals.is_empty()
                         && self.results.markdown_formatted
                     {
@@ -3477,11 +3490,7 @@ impl JinraiApp {
                                             .text_base()
                                             .text_color(fg)
                                             .truncate()
-                                            .child(format!(
-                                                "{}  ({})",
-                                                sec.picker_label(),
-                                                sec.slug
-                                            )),
+                                            .child(header_label),
                                     )
                                     .child(
                                         div()
@@ -3496,7 +3505,7 @@ impl JinraiApp {
                                                     .label("Show All")
                                                     .tooltip("Show full Markdown document (/path all)")
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.select_md_section(
+                                                        this.select_md_node(
                                                             None,
                                                             Some(window),
                                                             cx,

@@ -4962,6 +4962,12 @@ impl JinraiApp {
                     .clone()
                     .unwrap_or_default(),
             ),
+            PickerKind::ReasoningEffort => {
+                SharedString::from(match self.llm.reasoning_effort {
+                    ReasoningEffort::Auto => format!("Auto {AUTO_SYMBOL}"),
+                    other => other.short_label().to_string(),
+                })
+            }
             PickerKind::ComfyEditRes => {
                 let wf = self.active_comfy_edit_workflow_summary();
                 let saved_res = wf
@@ -5303,13 +5309,14 @@ impl JinraiApp {
                 SharedString::from(lbl)
             }
             PickerKind::MarkdownSection => {
-                let lbl = if let Some(sec) = self
-                    .doc.active_md_section
-                    .and_then(|i| self.doc.active_md_sections.get(i))
+                let lbl = if let Some(node) = self
+                    .doc
+                    .active_md_node
+                    .and_then(|id| self.doc.active_md_tree.get(id))
                 {
-                    sec.picker_label()
+                    node.picker_label()
                 } else {
-                    format!("All sections ({})", self.doc.active_md_sections.len())
+                    format!("Outline ({})", self.doc.active_md_tree.roots.len())
                 };
                 SharedString::from(lbl)
             }
@@ -5317,8 +5324,8 @@ impl JinraiApp {
                 let chain = self.md_ancestor_chain();
                 let lbl = chain
                     .get(lvl)
-                    .and_then(|&i| self.doc.active_md_sections.get(i))
-                    .map(|s| s.picker_label())
+                    .and_then(|&id| self.doc.active_md_tree.get(id))
+                    .map(|n| n.picker_label())
                     .unwrap_or_default();
                 SharedString::from(lbl)
             }
@@ -5715,6 +5722,17 @@ impl JinraiApp {
                         let target = format_edit_res_label(r);
                         items.iter().enumerate().skip(1).find(|(_, it)| it.as_ref() == target).map(|(i, _)| i)
                     })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ReasoningEffort => {
+                let items: Vec<SharedString> = ReasoningEffort::ALL
+                    .iter()
+                    .map(|e| SharedString::from(e.display_label()))
+                    .collect();
+                let idx = ReasoningEffort::ALL
+                    .iter()
+                    .position(|&e| e == self.llm.reasoning_effort)
                     .unwrap_or(0);
                 (items, idx)
             }
@@ -6462,19 +6480,22 @@ impl JinraiApp {
                 }
             }
             PickerKind::MarkdownSection => {
-                if !self.doc.active_md_sections.is_empty() {
+                if !self.doc.active_md_tree.is_empty() {
                     let mut items = vec![SharedString::from(format!(
-                        "All sections ({})",
-                        self.doc.active_md_sections.len()
+                        "Full document ({} nodes)",
+                        self.doc.active_md_tree.nodes.len()
                     ))];
                     items.extend(
-                        self.doc.active_md_sections
+                        self.doc
+                            .active_md_tree
+                            .nodes
                             .iter()
-                            .map(|s| SharedString::from(s.picker_label())),
+                            .map(|n| SharedString::from(n.picker_label())),
                     );
                     let idx = self
-                        .doc.active_md_section
-                        .map(|i| i + 1)
+                        .doc
+                        .active_md_node
+                        .map(|id| id + 1)
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
                     (items, idx)
@@ -6483,27 +6504,27 @@ impl JinraiApp {
                 }
             }
             PickerKind::MarkdownLevel(lvl) => {
-                if !self.doc.active_md_sections.is_empty() {
+                if !self.doc.active_md_tree.is_empty() {
                     let chain = self.md_ancestor_chain();
                     let sibs = self.md_siblings_at_level(lvl);
                     let cur_at_lvl = chain.get(lvl).copied();
                     let mut items = Vec::new();
                     let offset = if lvl == 0 {
                         items.push(SharedString::from(format!(
-                            "All sections ({})",
-                            self.doc.active_md_sections.len()
+                            "Full document ({} top-level)",
+                            self.doc.active_md_tree.roots.len()
                         )));
                         1
                     } else {
                         0
                     };
-                    for &idx in &sibs {
-                        if let Some(s) = self.doc.active_md_sections.get(idx) {
-                            items.push(SharedString::from(s.picker_label()));
+                    for &id in &sibs {
+                        if let Some(n) = self.doc.active_md_tree.get(id) {
+                            items.push(SharedString::from(n.picker_label()));
                         }
                     }
                     let sel_pos = cur_at_lvl
-                        .and_then(|c| sibs.iter().position(|&i| i == c))
+                        .and_then(|c| sibs.iter().position(|&id| id == c))
                         .map(|p| p + offset)
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
@@ -7126,6 +7147,10 @@ impl JinraiApp {
                 }
                 self.persist_config();
             }
+            PickerKind::ReasoningEffort => {
+                let effort = ReasoningEffort::from_str_lossy(chosen.as_ref());
+                self.set_reasoning_effort(effort, cx);
+            }
             PickerKind::ComfyUpscaleScale => {
                 let s = chosen.as_ref().trim();
                 let sc_val = if is_auto_dropdown_label(s) {
@@ -7594,40 +7619,50 @@ impl JinraiApp {
                 }
             }
             PickerKind::MarkdownSection => {
-                if chosen.as_ref().starts_with("All sections") {
-                    self.select_md_section(None, Some(window), cx);
-                } else if let Some(idx) = self
-                    .doc.active_md_sections
+                if chosen.as_ref().starts_with("Full document")
+                    || chosen.as_ref().starts_with("All sections")
+                {
+                    self.select_md_node(None, Some(window), cx);
+                } else if let Some(id) = self
+                    .doc
+                    .active_md_tree
+                    .nodes
                     .iter()
-                    .position(|s| s.picker_label() == chosen.as_ref())
+                    .position(|n| n.picker_label() == chosen.as_ref())
                     .or_else(|| {
-                        find_markdown_section(&self.doc.active_md_sections, chosen.as_ref())
-                            .map(|s| s.index)
+                        self.doc
+                            .active_md_tree
+                            .resolve(chosen.as_ref())
+                            .map(|n| n.id)
                     })
                 {
-                    self.select_md_section(Some(idx), Some(window), cx);
+                    self.select_md_node(Some(id), Some(window), cx);
                 }
             }
             PickerKind::MarkdownLevel(lvl) => {
-                if chosen.as_ref().starts_with("All sections") {
-                    self.select_md_section(None, Some(window), cx);
+                if chosen.as_ref().starts_with("Full document")
+                    || chosen.as_ref().starts_with("All sections")
+                {
+                    self.select_md_node(None, Some(window), cx);
                 } else {
                     let sibs = self.md_siblings_at_level(lvl);
-                    let found_idx = sibs
+                    let found_id = sibs
                         .iter()
                         .copied()
-                        .find(|&i| {
+                        .find(|&id| {
                             self.doc
-                                .active_md_sections
-                                .get(i)
-                                .is_some_and(|s| s.picker_label() == chosen.as_ref())
+                                .active_md_tree
+                                .get(id)
+                                .is_some_and(|n| n.picker_label() == chosen.as_ref())
                         })
                         .or_else(|| {
-                            find_markdown_section(&self.doc.active_md_sections, chosen.as_ref())
-                                .map(|s| s.index)
+                            self.doc
+                                .active_md_tree
+                                .resolve(chosen.as_ref())
+                                .map(|n| n.id)
                         });
-                    if let Some(idx) = found_idx {
-                        self.select_md_section(Some(idx), Some(window), cx);
+                    if let Some(id) = found_id {
+                        self.select_md_node(Some(id), Some(window), cx);
                     }
                 }
             }
@@ -12784,6 +12819,9 @@ impl JinraiApp {
     }
 
     pub(crate) fn execute_armed_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.llm.busy {
+            return;
+        }
         let Some(act) = self.prompt.armed_action.clone() else {
             return;
         };

@@ -2023,7 +2023,7 @@ impl JinraiApp {
             && !is_readonly
             && no_approvals
             && self.results.markdown_formatted
-            && self.doc.active_md_section.is_some();
+            && (self.doc.active_md_node.is_some() || self.doc.active_md_section.is_some());
 
         div()
             .flex()
@@ -2261,12 +2261,25 @@ impl JinraiApp {
                 + 1;
             return Some(format!("slide[{s}]"));
         }
+        if let Some(w) = self.doc.active_md_word {
+            return Some(format!("word[{w}]"));
+        }
+        if let Some(s) = self.doc.active_md_sent {
+            return Some(format!("sentence[{s}]"));
+        }
+        if let Some(node) = self
+            .doc
+            .active_md_node
+            .and_then(|id| self.doc.active_md_tree.get(id))
+        {
+            return Some(node.segment.clone());
+        }
         if let Some(sec) = self
             .doc
             .active_md_section
             .and_then(|i| self.doc.active_md_sections.get(i))
         {
-            return Some(format!("section[{}]", sec.slug.trim_start_matches('#')));
+            return Some(sec.slug.trim_start_matches('#').to_string());
         }
         None
     }
@@ -2964,14 +2977,13 @@ impl JinraiApp {
             // 7. Markdown / Plain Prose (.md / .txt): file ▾ :: H1 ▾ . H2 ▾ . para[N] ▾ . sent[N] ▾
             else if self.is_plain_prose_doc() {
                 let chain = self.md_ancestor_chain();
-                let has_prose_tail = self.doc.active_md_para.is_some()
-                    || self.doc.active_md_sent.is_some()
-                    || self.doc.active_md_word.is_some();
-                if !self.doc.active_md_sections.is_empty() {
+                let has_prose_tail =
+                    self.doc.active_md_sent.is_some() || self.doc.active_md_word.is_some();
+                if !self.doc.active_md_tree.is_empty() {
                     if chain.is_empty() && !has_prose_tail {
                         let lbl = SharedString::from(format!(
-                            "All sections ({})",
-                            self.doc.active_md_sections.len()
+                            "Outline ({})",
+                            self.doc.active_md_tree.roots.len()
                         ));
                         trail.push(make_sep("::").into_any_element());
                         trail.push(
@@ -2979,7 +2991,7 @@ impl JinraiApp {
                                 PickerKind::MarkdownLevel(0),
                                 "md-section-select",
                                 lbl,
-                                "Sections…",
+                                "Outline…",
                                 SharedString::from(sc_hint(PickerKind::MarkdownLevel(0).tooltip())),
                                 crumb_max_w,
                                 true,
@@ -2989,15 +3001,18 @@ impl JinraiApp {
                         );
                     } else {
                         let last_lvl = chain.len().saturating_sub(1);
-                        for (lvl, &sec_idx) in chain.iter().enumerate() {
-                            let Some(sec) = self.doc.active_md_sections.get(sec_idx) else {
+                        for (lvl, &node_id) in chain.iter().enumerate() {
+                            let Some(node) = self.doc.active_md_tree.get(node_id) else {
                                 continue;
                             };
-                            trail.push(make_sep(if lvl == 0 { "::" } else { "." }).into_any_element());
+                            trail.push(
+                                make_sep(if lvl == 0 { "::" } else { "." }).into_any_element(),
+                            );
                             let kind = PickerKind::MarkdownLevel(lvl);
                             let lvl_tip = SharedString::from(sc_hint(format!(
-                                "{} — {}",
-                                sec.title,
+                                "{} ({}) — {}",
+                                node.path,
+                                node.line_span_label(),
                                 kind.tooltip()
                             )));
                             if lvl < last_lvl || has_prose_tail {
@@ -3005,7 +3020,7 @@ impl JinraiApp {
                                     self.render_breadcrumb_picker_crumb(
                                         kind,
                                         format!("md-crumb-{lvl}"),
-                                        SharedString::from(sec.title.clone()),
+                                        SharedString::from(node.ancestor_crumb_label()),
                                         "",
                                         lvl_tip,
                                         crumb_max_w,
@@ -3015,10 +3030,9 @@ impl JinraiApp {
                                     .into_any_element(),
                                 );
                             } else {
-                                let slug_lbl = format!("section[{}]", sec.slug.trim_start_matches('#'));
                                 trail.push(
                                     self.render_breadcrumb_active_leaf_crumb(
-                                        slug_lbl,
+                                        node.segment.clone(),
                                         tip_chip.clone(),
                                         kind,
                                         "md-section-select",
@@ -3031,7 +3045,9 @@ impl JinraiApp {
                         }
                     }
                 }
-                if let Some(p_idx) = self.doc.active_md_para {
+                if self.doc.active_md_node.is_none()
+                    && let Some(p_idx) = self.doc.active_md_para
+                {
                     let sep = if chain.is_empty() { "::" } else { "." };
                     trail.push(make_sep(sep).into_any_element());
                     let para_lbl = format!("paragraph[{p_idx}]");

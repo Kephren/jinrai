@@ -4805,7 +4805,12 @@ fn phase_1_4a_unified_pane_focus_alt_f_shadowed_shortcuts_and_perf_caches(cx: &m
     let db_path = tmp_dir.join("jinrai.db");
 
     let cfg_path = tmp_dir.join("config.toml");
-    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = tmp_dir.join("out").to_string_lossy().to_string();
+    cfg.ollama.default_url = "http://127.0.0.1:1".to_string();
+    for p in &mut cfg.providers.llm {
+        p.base_url = "http://127.0.0.1:1".to_string();
+    }
     let store = JinraiStore::open(&db_path).unwrap();
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let mut app_entity: Option<Entity<JinraiApp>> = None;
@@ -5018,7 +5023,12 @@ fn phase_1_4b_command_palette_and_hairline_action_row(cx: &mut TestAppContext) {
     let db_path = tmp_dir.join("jinrai.db");
 
     let cfg_path = tmp_dir.join("config.toml");
-    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = tmp_dir.join("out").to_string_lossy().to_string();
+    cfg.ollama.default_url = "http://127.0.0.1:1".to_string();
+    for p in &mut cfg.providers.llm {
+        p.base_url = "http://127.0.0.1:1".to_string();
+    }
     let store = JinraiStore::open(&db_path).unwrap();
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let mut app_entity: Option<Entity<JinraiApp>> = None;
@@ -5599,7 +5609,12 @@ fn phase_1_4c_unified_turn_route_chat_lock_trace_and_fence_folding(cx: &mut Test
     std::fs::write(ws_dir.join("notes.md"), "# Notes\nOriginal text.\n").unwrap();
     let cfg_path = tmp_dir.join("config.toml");
     let db_path = tmp_dir.join("jinrai.db");
-    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = tmp_dir.join("out").to_string_lossy().to_string();
+    cfg.ollama.default_url = "http://127.0.0.1:1".to_string();
+    for p in &mut cfg.providers.llm {
+        p.base_url = "http://127.0.0.1:1".to_string();
+    }
     let store = JinraiStore::open(&db_path).unwrap();
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let mut app_entity: Option<Entity<JinraiApp>> = None;
@@ -5969,6 +5984,278 @@ fn phase_1_4c_non_sticky_pose_edit_and_layer3_image_resolution(cx: &mut TestAppC
             "Direct Pin via Ctrl+Enter must update Active Image with 0 LLM tokens"
         );
         assert!(!app_entity.read(cx).llm.busy);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn vision_inspection_isolates_history_and_armed_action_clears_cleanly(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-vis-arm-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let sample_png = tmp_dir.join("subject.png");
+    std::fs::write(&sample_png, b"png").unwrap();
+
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = tmp_dir.join("out").to_string_lossy().to_string();
+    cfg.ollama.default_url = "http://127.0.0.1:1".to_string();
+    for p in &mut cfg.providers.llm {
+        p.base_url = "http://127.0.0.1:1".to_string();
+    }
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Vision inspection isolation: prior Gemma4 /describe reply must NOT leak into a fresh
+        //    /describe context (preventing cross-model copy/anchoring when switching models).
+        app_entity.update(cx, |app, cx| {
+            let sid = app.active_session_id.clone();
+            let img_str = sample_png.to_string_lossy().to_string();
+            let _ = app.store.append_turn_with_kind_and_images(
+                &sid,
+                "user",
+                "/describe",
+                "",
+                "",
+                TurnKind::Chat,
+                std::slice::from_ref(&img_str),
+            );
+            let _ = app.store.append_turn(
+                &sid,
+                "assistant",
+                "SENTINEL_GEMMA4_DESCRIPTION: olive-green polo shirt",
+                "",
+                "gemma4-12B-heretic:Q8_0",
+            );
+            let _ = app.store.append_turn_with_kind_and_images(
+                &sid,
+                "user",
+                "/describe",
+                "",
+                "",
+                TurnKind::Chat,
+                std::slice::from_ref(&img_str),
+            );
+            app.turns = app.store.list_turns(&sid).unwrap_or_default();
+
+            let fresh = build_fresh_vision_context_messages(&app.turns, None, "/describe", &[img_str.clone()]);
+            assert_eq!(fresh.len(), 1, "Fresh vision inspection must send only the current user turn");
+            assert_eq!(fresh[0].role, "user");
+            assert_eq!(fresh[0].content, "/describe");
+            assert_eq!(fresh[0].images, vec![img_str.clone()]);
+            assert!(
+                !fresh.iter().any(|m| m.content.contains("SENTINEL_GEMMA4_DESCRIPTION")),
+                "Prior model description must never bleed into fresh /describe context"
+            );
+
+            // Regular follow-up chat still sees full history including prior descriptions.
+            let full = build_llm_context_messages(&app.turns, None);
+            assert!(
+                full.iter().any(|m| m.content.contains("SENTINEL_GEMMA4_DESCRIPTION")),
+                "Normal chat turns must retain full session history"
+            );
+
+            // Slash dispatch marks /describe as fresh_vision_context = true.
+            app.prompt.vision_images = vec![sample_png.clone()];
+            let mut p = "/describe".to_string();
+            let prep = app
+                .try_dispatch_slash_or_direct(&mut p, true, window, cx)
+                .expect("/describe returns SlashPromptPrep");
+            assert!(prep.fresh_vision_context);
+            assert!(prep.consume_vision_images);
+        });
+        window.render_frame(cx);
+
+        // 2. Ctrl+L clears both prompt text AND any primed armed_action (/search-picture).
+        app_entity.update(cx, |app, cx| {
+            app.prime_command_mode(
+                "/search-picture",
+                &[],
+                "Olympic weightlifting".to_string(),
+                true,
+                window,
+                cx,
+            );
+            assert_eq!(
+                app.prompt.armed_action.as_ref().map(|a| a.cmd),
+                Some("/search-picture")
+            );
+        });
+        window.render_frame(cx);
+        window.press("ctrl-l", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).prompt.armed_action.is_none(),
+            "Ctrl+L must disarm any primed command so subsequent plain chat never re-runs it"
+        );
+        assert!(app_entity.read(cx).prompt.input.read(cx).value().is_empty());
+
+        // 3. Direct context-menu Vision action clears any primed /search-picture command underneath.
+        app_entity.update(cx, |app, cx| {
+            app.prime_command_mode("/search-picture", &[], String::new(), true, window, cx);
+            assert!(app.prompt.armed_action.is_some());
+            app.llm.selected_model.clear(); // stop before network while still verifying disarm
+            app.run_vision_action_on_image(sample_png.clone(), VisionActionKind::Describe, window, cx);
+            assert!(
+                app.prompt.armed_action.is_none(),
+                "Running a direct context-menu Vision action must disarm any lingering command"
+            );
+        });
+        window.render_frame(cx);
+
+        // 4. Switching / creating a session clears any primed armed_action.
+        app_entity.update(cx, |app, cx| {
+            app.prime_command_mode("/search-picture", &[], String::new(), true, window, cx);
+            assert!(app.prompt.armed_action.is_some());
+            app.create_new_session(window, cx);
+            assert!(
+                app.prompt.armed_action.is_none(),
+                "Creating or switching sessions must disarm any primed command"
+            );
+        });
+        window.render_frame(cx);
+
+        // 5. execute_armed_action must not drop a primed command while llm.busy is true.
+        app_entity.update(cx, |app, cx| {
+            app.prime_command_mode("/search-picture", &[], "snow leopard".to_string(), true, window, cx);
+            app.llm.busy = true;
+            app.execute_armed_action(window, cx);
+            assert_eq!(
+                app.prompt.armed_action.as_ref().map(|a| a.cmd),
+                Some("/search-picture"),
+                "Pressing Ctrl+Enter while LLM is busy must preserve armed_action instead of dropping it"
+            );
+            app.llm.busy = false;
+        });
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn reasoning_effort_picker_persists_per_session_and_hides_when_thinking_off(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-effort-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = tmp_dir.join("out").to_string_lossy().to_string();
+    cfg.ollama.default_url = "http://127.0.0.1:1".to_string();
+    for p in &mut cfg.providers.llm {
+        p.base_url = "http://127.0.0.1:1".to_string();
+    }
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.llm.selected_model = "muse-glimmer-30b-uncensored:IQ3_S_RCO".to_string();
+            app.llm.session_thinking_pref = true;
+            app.sync_thinking_to_active_model();
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 1. Effort dropdown is visible beside Thinking switch when Thinking is ON on a thinking model
+        assert!(window.find("reasoning-effort-select").visible());
+        assert_eq!(app_entity.read(cx).llm.reasoning_effort, ReasoningEffort::Auto);
+
+        // 2. Drive real mouse click + keyboard nav (Down -> Enter) to pick "Low"
+        window.click("reasoning-effort-select", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.reasoning_effort, ReasoningEffort::Low);
+
+        let prov = app_entity.read(cx).active_llm_provider();
+        assert_eq!(
+            app_entity.read(cx).effective_chat_options(&prov).reasoning_effort,
+            Some(ReasoningEffort::Low)
+        );
+
+        // 3. Per-session persistence: new session defaults to Auto, switching back restores Low
+        let first_sid = app_entity.read(cx).active_session_id.clone();
+        app_entity.update(cx, |app, cx| app.create_new_session(window, cx));
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.reasoning_effort, ReasoningEffort::Auto);
+
+        app_entity.update(cx, |app, cx| app.select_session(first_sid.clone(), window, cx));
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.reasoning_effort, ReasoningEffort::Low);
+
+        // Also verify SQLite persistence directly
+        let persisted = app_entity
+            .read(cx)
+            .store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == first_sid)
+            .unwrap();
+        assert_eq!(persisted.reasoning_effort, ReasoningEffort::Low);
+
+        // 4. Toggling Thinking OFF via real Ctrl+Shift+T hides the Effort picker cleanly
+        window.press("ctrl-shift-t", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).llm.thinking_enabled);
+        assert!(window.try_find("reasoning-effort-select").is_none());
+
+        // Toggling Thinking back ON shows the Effort picker again with Low preserved
+        window.press("ctrl-shift-t", cx);
+        window.render_frame(cx);
+        assert!(window.find("reasoning-effort-select").visible());
+        assert_eq!(app_entity.read(cx).llm.reasoning_effort, ReasoningEffort::Low);
     })
     .unwrap();
 

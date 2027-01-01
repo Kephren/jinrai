@@ -2200,6 +2200,37 @@ pub(crate) fn build_llm_context_messages(
     msgs
 }
 
+/// Builds a single isolated user message for one-shot Vision inspection commands
+/// (`/describe`, `/critique`, `/reverse-prompt`, `/compare`) so prior model descriptions or
+/// unrelated session turns never contaminate or bias a fresh visual read (e.g. when switching
+/// between vision models in the same session).
+pub(crate) fn build_fresh_vision_context_messages(
+    turns: &[TurnRecord],
+    stop_at_user_turn_id: Option<&str>,
+    fallback_prompt: &str,
+    fallback_images: &[String],
+) -> Vec<ChatMessage> {
+    let target_turn = match stop_at_user_turn_id {
+        Some(id) => turns.iter().find(|t| t.id == id),
+        None => turns.iter().rev().find(|t| t.role == "user"),
+    };
+    let (content, images) = if let Some(t) = target_turn {
+        let imgs = if !fallback_images.is_empty() {
+            fallback_images.to_vec()
+        } else {
+            t.images.clone()
+        };
+        (t.content.clone(), imgs)
+    } else {
+        (fallback_prompt.to_string(), fallback_images.to_vec())
+    };
+    vec![ChatMessage::with_images(
+        "user".to_string(),
+        content,
+        images,
+    )]
+}
+
 /// Returns `true` when a persisted user turn is a direct ComfyUI Studio slash command
 /// (`/create-image`, `/edit-image`, `/pose-image`, `/upscale-image`, or legacy `/comfy`, `/pose`,
 /// `/upscale`). Excluding these unconditionally prevents orphaned ComfyUI commands (whose render
