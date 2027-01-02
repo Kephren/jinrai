@@ -61,19 +61,17 @@ pub enum SemanticEngineMode {
 impl SemanticEngineMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Fast => "Fast (Model2Vec)",
-            Self::Hybrid => "Hybrid Cascade",
-            Self::Precision => "Precision (Candle CPU)",
+            Self::Fast => "Fast",
+            Self::Hybrid => "Hybrid",
+            Self::Precision => "Precision",
         }
     }
 
     pub fn summary(self) -> &'static str {
         match self {
-            Self::Fast => "Model2Vec on CPU — < 1 s full index, < 1 ms queries.",
-            Self::Hybrid => {
-                "Model2Vec instant recall + Candle CPU rerank on top hits (auto-warming cache)."
-            }
-            Self::Precision => "Full Candle bge-small-en-v1.5 on CPU — highest offline accuracy.",
+            Self::Fast => "Instant local indexing and concept search.",
+            Self::Hybrid => "Fast recall with deep reranking on top matches.",
+            Self::Precision => "Full local neural search for highest offline accuracy.",
         }
     }
 
@@ -137,8 +135,8 @@ impl LocalModelKind {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::FastModel2Vec => "Fast · potion-retrieval-32M (Model2Vec)",
-            Self::PrecisionCandleBge => "Precision · bge-small-en-v1.5 (Candle CPU)",
+            Self::FastModel2Vec => "Fast · potion-retrieval-32M",
+            Self::PrecisionCandleBge => "Precision · bge-small-en-v1.5",
         }
     }
 

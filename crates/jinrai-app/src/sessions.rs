@@ -314,6 +314,7 @@ impl JinraiApp {
         self.kobo.crop_rect = (0.05, 0.05, 0.95, 0.95);
         self.kobo.crop_aspect = None;
         self.kobo.crop_drag = None;
+        self.kobo.crop_hover_handle = None;
         self.kobo.drag = None;
         self.kobo.active_resize = None;
         self.kobo.zoom = 1.0;
@@ -3178,6 +3179,24 @@ impl JinraiApp {
 
 
     pub(crate) fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.kobo_mode && (self.kobo.has_active_drag() || self.kobo.mask_painting) {
+            self.kobo.mask_painting = false;
+            self.kobo.outpaint_drag = None;
+            self.kobo.cutout_drag = None;
+            self.kobo.crop_drag = None;
+            self.kobo.crop_hover_handle = None;
+            if let Some(tdrag) = self.kobo.transform_drag.take() {
+                self.kobo.finish_recipe = tdrag.start_recipe;
+                self.kobo_recompute_finish_preview(cx);
+            }
+            self.kobo.transform_hover_handle = None;
+            self.kobo.active_slider_drag = None;
+            self.kobo.split_wipe_dragging = false;
+            self.kobo.active_resize = None;
+            self.kobo.drag = None;
+            cx.notify();
+            return;
+        }
         let mut changed = false;
         if self.overlays.active_picker.is_some() {
             self.close_picker(window, cx);
@@ -3219,6 +3238,21 @@ impl JinraiApp {
             return;
         } else if self.overlays.kobo_milestone_context_menu.is_some() {
             self.close_kobo_milestone_context_menu(window, cx);
+            return;
+        } else if self.kobo.vision_reader_open {
+            self.kobo.vision_reader_open = false;
+            self.kobo.focus_handle.focus(window, cx);
+            cx.notify();
+            return;
+        } else if self.kobo.sliders_popover_open {
+            self.kobo.sliders_popover_open = false;
+            self.kobo.focus_handle.focus(window, cx);
+            cx.notify();
+            return;
+        } else if self.kobo.export_popover_open {
+            self.kobo.export_popover_open = false;
+            self.kobo.focus_handle.focus(window, cx);
+            cx.notify();
             return;
         } else if self.overlays.workspace_context_menu.is_some() {
             self.close_workspace_context_menu(window, cx);
@@ -3935,6 +3969,7 @@ impl JinraiApp {
     pub(crate) fn arm_pointer_release_shield(&mut self, cx: &mut Context<Self>) {
         gpui_kit::base::GlobalState::suppress_text_selection(cx);
         self.overlays.swallow_pointer_until_up = true;
+        cx.notify();
     }
 
     /// Disarms the pointer-release shield once the button release (`MouseUp`) has been swallowed.

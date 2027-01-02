@@ -3675,10 +3675,6 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
         let ctx_pos = window.find("ctx-select").bounds().center();
         human_click_at(window, ctx_pos, cx);
         assert!(gpui_kit::base::GlobalState::is_in_deferred_context(cx));
-        // If `ctx-select` opens over `live_link_pos`, click at `live_link_pos` first to verify
-        // interacting inside the open Select menu never fires the Markdown link behind it, then
-        // click an outside Markdown link position (y = doc_surface_bounds.bottom() - 80) or
-        // directly on `live_link_pos` if outside.
         let outside_link_pos = if (live_link_pos.x - ctx_pos.x).abs() < px(140.)
             && live_link_pos.y < px(360.)
         {
@@ -3686,6 +3682,15 @@ fn breadcrumb_dropdowns_isolate_all_mouse_scroll_hover_and_click_from_document_p
         } else {
             live_link_pos
         };
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: outside_link_pos,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
         human_click_at(window, outside_link_pos, cx);
         assert!(
             !gpui_kit::base::GlobalState::is_in_deferred_context(cx),

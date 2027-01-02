@@ -378,6 +378,9 @@ pub enum InpaintStitchPlan {
         crop_w: u32,
         crop_h: u32,
         full_mask_path: PathBuf,
+        /// When true (e.g. Masked Qwen 2.1 Edit), ALWAYS enforce mask compositing even on
+        /// full-frame crops and apply perimeter RGB/exposure harmonization to prevent seam steps.
+        harmonize_seam: bool,
     },
     /// Resolution-bounded Outpaint: scale ComfyUI's crisp outpainted border back to the full
     /// target `(orig_w + pad.left + pad.right, orig_h + pad.top + pad.bottom)` canvas and
@@ -503,16 +506,19 @@ pub fn prepare_inpaint_crop_and_mask(
 
     let mask_w = max_x - min_x + 1;
     let mask_h = max_y - min_y + 1;
-    // Give FLUX.1-Fill rich surrounding context (at least 1× mask span & ≥256px per side,
-    // ensuring at least a 768px square context window when the source image allows it).
-    let pad_x = mask_w.max(256);
-    let pad_y = mask_h.max(256);
+    let mask_span = mask_w.max(mask_h);
+    // Native-scale context window around the painted mask:
+    // Tight 0.70x padding per side (clamp 64..=256) and 2.5x minimum context span (clamp 384..=768)
+    // keep crops compact enough for 1-4s native-scale Qwen 2.1 sampling while preserving clear
+    // surrounding anatomy, lighting, and perimeter anchors.
+    let pad_x = ((mask_w as f32 * 0.70).round() as u32).clamp(64, 256);
+    let pad_y = ((mask_h as f32 * 0.70).round() as u32).clamp(64, 256);
     let mut cx0 = min_x.saturating_sub(pad_x);
     let mut cy0 = min_y.saturating_sub(pad_y);
     let mut cx1 = (max_x + 1 + pad_x).min(src_w);
     let mut cy1 = (max_y + 1 + pad_y).min(src_h);
 
-    let min_ctx = 768u32;
+    let min_ctx = (mask_span.saturating_mul(2) + mask_span / 2).clamp(384, 768);
     if cx1 - cx0 < min_ctx && src_w > (cx1 - cx0) {
         let need = min_ctx.min(src_w) - (cx1 - cx0);
         let left_add = need / 2;
@@ -541,7 +547,32 @@ pub fn prepare_inpaint_crop_and_mask(
     let cropped_img = imageops::crop_imm(&src_img, cx0, cy0, crop_w, crop_h).to_image();
     let cropped_mask = imageops::crop_imm(&full_mask, cx0, cy0, crop_w, crop_h).to_image();
 
-    let (work_w, work_h) = cap_working_dimensions(crop_w, crop_h, MAX_INPAINT_WORK_PIXELS);
+    // Native-scale pixel-locked working crop:
+    // - Only gently upscale ultra-tiny micro-crops (< 512px long edge) up to 512px (max 2.0x)
+    //   so diffusion gets crisp latent tokens without burning 16x quadratic DiT attention at 1024px.
+    // - Crops in 512..=1024px stay at 1:1 native pixel scale (snapped to multiples of 16) for
+    //   sub-pixel lock and 3-4x faster sampling.
+    // - Oversized crops (> MAX_INPAINT_WORK_PIXELS) still cap cleanly via `cap_working_dimensions`.
+    let is_sub_crop = crop_w < src_w || crop_h < src_h;
+    let (raw_work_w, raw_work_h) = if is_sub_crop && crop_w.max(crop_h) < 512 {
+        let max_edge = crop_w.max(crop_h).max(1) as f64;
+        let scale = (512.0 / max_edge).min(2.0);
+        let uw = (((crop_w as f64 * scale) / 16.0).round() as u32 * 16).clamp(256, 512);
+        let uh = (((crop_h as f64 * scale) / 16.0).round() as u32 * 16).clamp(256, 512);
+        cap_working_dimensions(uw, uh, MAX_INPAINT_WORK_PIXELS)
+    } else {
+        cap_working_dimensions(crop_w, crop_h, MAX_INPAINT_WORK_PIXELS)
+    };
+    // Always snap real working crops (>=32px) to exact multiples of 16 so 16x-stride patchified
+    // VAEs (Qwen 2.1 VAEEncode + SetLatentNoiseMask) never pad or truncate even 1 pixel.
+    let snap16 = |v: u32| -> u32 {
+        if v < 32 || v.is_multiple_of(16) {
+            v
+        } else {
+            (((v as f64 / 16.0).round() as u32).max(2)) * 16
+        }
+    };
+    let (work_w, work_h) = (snap16(raw_work_w), snap16(raw_work_h));
     let work_img = if (work_w, work_h) != (crop_w, crop_h) {
         imageops::resize(&cropped_img, work_w, work_h, imageops::FilterType::Lanczos3)
     } else {
@@ -574,6 +605,7 @@ pub fn prepare_inpaint_crop_and_mask(
         crop_w,
         crop_h,
         full_mask_path: out_full_mask_path.to_path_buf(),
+        harmonize_seam: false,
     };
     Ok((work_w, work_h, plan))
 }
@@ -708,7 +740,7 @@ pub fn build_outpaint_canvas_and_mask(
 /// Extracts raw PNG text metadata chunks (`tEXt`, `zTXt`, `iTXt`) verbatim (including length,
 /// type, data, and CRC) so stitched PNGs preserve ComfyUI `prompt`/`workflow` chunks for Deck
 /// Inspect and Pull Prompt.
-fn extract_png_text_chunks(png_bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn extract_png_text_chunks(png_bytes: &[u8]) -> Vec<u8> {
     const SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
     if png_bytes.len() < 8 || png_bytes[..8] != SIG {
         return Vec::new();
@@ -736,7 +768,7 @@ fn extract_png_text_chunks(png_bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Writes `img` as a PNG to `out_path`, injecting raw `extra_text_chunks` right before `IEND`.
-fn write_rgba_png_with_chunks(
+pub(crate) fn write_rgba_png_with_chunks(
     img: &RgbaImage,
     extra_text_chunks: &[u8],
     out_path: &Path,
@@ -808,16 +840,17 @@ pub fn apply_inpaint_stitch_plan(
             crop_w,
             crop_h,
             full_mask_path,
+            harmonize_seam,
         } => {
             let mut out = image::open(orig_path)
                 .with_context(|| format!("Failed to open original image {}", orig_path.display()))?
                 .to_rgba8();
             let (orig_w, orig_h) = out.dimensions();
-            // When ComfyUI already rendered at exact full resolution (no sub-crop / downscale),
-            // both `sdxl-fooocus-inpaint` (48px Gaussian feather) and `lama-remove` (4px feather)
-            // already end with bit-exact `ImageCompositeMasked` — avoid re-masking and clipping
-            // the workflow's own wide feather!
-            if *crop_x == 0
+            // When ComfyUI already rendered at exact full resolution via a mask-compositing
+            // workflow (NOT Masked Qwen Edit which edits the full crop without masking!),
+            // preserve the workflow's own internal composite directly.
+            if !*harmonize_seam
+                && *crop_x == 0
                 && *crop_y == 0
                 && *crop_w == orig_w
                 && *crop_h == orig_h
@@ -825,7 +858,7 @@ pub fn apply_inpaint_stitch_plan(
             {
                 return Ok((orig_w, orig_h));
             }
-            let patch = if rendered.dimensions() != (*crop_w, *crop_h) {
+            let mut patch = if rendered.dimensions() != (*crop_w, *crop_h) {
                 imageops::resize(&rendered, *crop_w, *crop_h, imageops::FilterType::Lanczos3)
             } else {
                 rendered
@@ -833,13 +866,42 @@ pub fn apply_inpaint_stitch_plan(
             let full_mask_gray = image::open(full_mask_path)
                 .with_context(|| format!("Failed to open mask {}", full_mask_path.display()))?
                 .to_luma8();
-            // Extract crop region of the mask, dilate generously (+14px) and feather softly
-            // (sigma=8.0) so wide Fooocus Gaussian transitions stay intact while unmasked pixels
-            // outside the brush remain 100% bit-exact original.
             let mask_crop =
                 imageops::crop_imm(&full_mask_gray, *crop_x, *crop_y, *crop_w, *crop_h).to_image();
+
+            // Measure mask bounding span inside the crop for tight, proportional feathering
+            // (prevents a small 48px eye/watch edit from smearing 30px outside the stroke!).
+            let mut mx0 = *crop_w;
+            let mut my0 = *crop_h;
+            let mut mx1 = 0u32;
+            let mut my1 = 0u32;
+            for y in 0..*crop_h {
+                for x in 0..*crop_w {
+                    if mask_crop.get_pixel(x, y).0[0] > 0 {
+                        mx0 = mx0.min(x);
+                        my0 = my0.min(y);
+                        mx1 = mx1.max(x);
+                        my1 = my1.max(y);
+                    }
+                }
+            }
+            let mask_span = if mx1 >= mx0 && my1 >= my0 {
+                (mx1 - mx0 + 1).max(my1 - my0 + 1)
+            } else {
+                64
+            };
+            let r: i32 = if *harmonize_seam {
+                (mask_span / 28).clamp(2, 5) as i32
+            } else {
+                (mask_span / 18).clamp(4, 10) as i32
+            };
+            let sigma: f32 = if *harmonize_seam {
+                ((r as f32) * 0.90).clamp(2.0, 4.5)
+            } else {
+                ((r as f32) * 0.85).clamp(3.5, 7.0)
+            };
+
             let mut dilated = image::GrayImage::from_pixel(*crop_w, *crop_h, Luma([0u8]));
-            let r = 14i32;
             for y in 0..*crop_h {
                 for x in 0..*crop_w {
                     if mask_crop.get_pixel(x, y).0[0] > 0 {
@@ -855,7 +917,141 @@ pub fn apply_inpaint_stitch_plan(
                     }
                 }
             }
-            let feathered = imageops::blur(&dilated, 8.0);
+
+            // Perimeter anchor registration + exposure/color harmonization for Masked Qwen 2.1:
+            // 1. Measure residual translation `(dx, dy)` in `-4..=4` across the strictly UNMASKED
+            //    anchor ring via mean-centered luminance SAD; if a non-zero offset cuts anchor
+            //    residual by >= 18%, realign `patch` back before feather compositing.
+            // 2. Remove any residual perimeter DC color offset (clamped ±20/255) so seams vanish.
+            if *harmonize_seam {
+                let outer_r = (r + 16).min(28);
+                let mut outer_ring = image::GrayImage::from_pixel(*crop_w, *crop_h, Luma([0u8]));
+                for y in 0..*crop_h {
+                    for x in 0..*crop_w {
+                        if dilated.get_pixel(x, y).0[0] > 0 {
+                            let y0 = (y as i32 - outer_r).max(0) as u32;
+                            let y1 = (y as i32 + outer_r).min(*crop_h as i32 - 1) as u32;
+                            let x0 = (x as i32 - outer_r).max(0) as u32;
+                            let x1 = (x as i32 + outer_r).min(*crop_w as i32 - 1) as u32;
+                            for dy in y0..=y1 {
+                                for dx in x0..=x1 {
+                                    outer_ring.put_pixel(dx, dy, Luma([255u8]));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                const SEARCH_R: i32 = 4;
+                let luma_of = |p: [u8; 4]| -> f32 {
+                    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+                };
+                let mut anchors: Vec<(i32, i32, f32)> = Vec::new();
+                let stride = if (*crop_w).max(*crop_h) >= 400 { 2 } else { 1 };
+                for y in (SEARCH_R as u32..crop_h.saturating_sub(SEARCH_R as u32)).step_by(stride)
+                {
+                    let oy = crop_y + y;
+                    if oy >= orig_h {
+                        break;
+                    }
+                    for x in
+                        (SEARCH_R as u32..crop_w.saturating_sub(SEARCH_R as u32)).step_by(stride)
+                    {
+                        let ox = crop_x + x;
+                        if ox >= orig_w {
+                            break;
+                        }
+                        if outer_ring.get_pixel(x, y).0[0] > 0 && dilated.get_pixel(x, y).0[0] == 0 {
+                            anchors.push((x as i32, y as i32, luma_of(out.get_pixel(ox, oy).0)));
+                        }
+                    }
+                }
+                if anchors.len() >= 32 {
+                    let eval_shift = |dx: i32, dy: i32| -> f32 {
+                        let mut sum_diff = 0.0f32;
+                        for &(ax, ay, orig_l) in &anchors {
+                            let pl = luma_of(patch.get_pixel((ax + dx) as u32, (ay + dy) as u32).0);
+                            sum_diff += pl - orig_l;
+                        }
+                        let mean_dc = sum_diff / anchors.len() as f32;
+                        let mut sad = 0.0f32;
+                        for &(ax, ay, orig_l) in &anchors {
+                            let pl = luma_of(patch.get_pixel((ax + dx) as u32, (ay + dy) as u32).0);
+                            sad += (pl - orig_l - mean_dc).abs();
+                        }
+                        sad / anchors.len() as f32
+                    };
+                    let zero_sad = eval_shift(0, 0);
+                    if zero_sad >= 2.0 {
+                        let mut best_dx = 0i32;
+                        let mut best_dy = 0i32;
+                        let mut best_sad = zero_sad;
+                        for dy in -SEARCH_R..=SEARCH_R {
+                            for dx in -SEARCH_R..=SEARCH_R {
+                                if dx == 0 && dy == 0 {
+                                    continue;
+                                }
+                                let s = eval_shift(dx, dy);
+                                if s < best_sad {
+                                    best_sad = s;
+                                    best_dx = dx;
+                                    best_dy = dy;
+                                }
+                            }
+                        }
+                        if (best_dx != 0 || best_dy != 0) && best_sad <= zero_sad * 0.82 {
+                            let mut aligned = RgbaImage::new(*crop_w, *crop_h);
+                            let max_x = *crop_w as i32 - 1;
+                            let max_y = *crop_h as i32 - 1;
+                            for y in 0..*crop_h {
+                                let sy = (y as i32 + best_dy).clamp(0, max_y) as u32;
+                                for x in 0..*crop_w {
+                                    let sx = (x as i32 + best_dx).clamp(0, max_x) as u32;
+                                    aligned.put_pixel(x, y, *patch.get_pixel(sx, sy));
+                                }
+                            }
+                            patch = aligned;
+                        }
+                    }
+                }
+
+                let mut sum_delta = [0.0f64; 3];
+                let mut count = 0u64;
+                for y in 0..*crop_h {
+                    let oy = crop_y + y;
+                    if oy >= orig_h {
+                        break;
+                    }
+                    for x in 0..*crop_w {
+                        let ox = crop_x + x;
+                        if ox >= orig_w {
+                            break;
+                        }
+                        if outer_ring.get_pixel(x, y).0[0] > 0 && dilated.get_pixel(x, y).0[0] == 0 {
+                            let op = out.get_pixel(ox, oy).0;
+                            let pp = patch.get_pixel(x, y).0;
+                            sum_delta[0] += op[0] as f64 - pp[0] as f64;
+                            sum_delta[1] += op[1] as f64 - pp[1] as f64;
+                            sum_delta[2] += op[2] as f64 - pp[2] as f64;
+                            count += 1;
+                        }
+                    }
+                }
+                if count >= 64 {
+                    let dr = (sum_delta[0] / count as f64).clamp(-20.0, 20.0) as f32;
+                    let dg = (sum_delta[1] / count as f64).clamp(-20.0, 20.0) as f32;
+                    let db = (sum_delta[2] / count as f64).clamp(-20.0, 20.0) as f32;
+                    if dr.abs() > 0.5 || dg.abs() > 0.5 || db.abs() > 0.5 {
+                        for p in patch.pixels_mut() {
+                            p.0[0] = (p.0[0] as f32 + dr).round().clamp(0.0, 255.0) as u8;
+                            p.0[1] = (p.0[1] as f32 + dg).round().clamp(0.0, 255.0) as u8;
+                            p.0[2] = (p.0[2] as f32 + db).round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
+
+            let feathered = imageops::blur(&dilated, sigma);
             for y in 0..*crop_h {
                 let oy = crop_y + y;
                 if oy >= orig_h {
@@ -1857,5 +2053,179 @@ mod tests {
         let full_img = image::open(&cut_full).unwrap().to_rgba8();
         assert_eq!(full_img.get_pixel(5, 5).0[3], 0, "Outside region must stay fully transparent");
         assert_eq!(full_img.get_pixel(40 + 30, 30 + 30).0[3], 255, "Subject pixel placed at exact orig coords");
+    }
+
+    #[test]
+    fn zoom_in_inpaint_crop_upscales_micro_masks_and_harmonizes_seam() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orig_path = tmp.path().join("wide.png");
+        let work_img = tmp.path().join("work_img.png");
+        let work_mask = tmp.path().join("work_mask.png");
+        let full_mask = tmp.path().join("full_mask.png");
+
+        // 1600x900 photo with clean mid-tone background
+        let base_px = Rgba([110, 140, 170, 255]);
+        RgbaImage::from_pixel(1600, 900, base_px)
+            .save(&orig_path)
+            .unwrap();
+
+        // Small 40x40 micro-edit brush stroke near center
+        let strokes = vec![MaskStroke {
+            mode: MaskBrushMode::Paint,
+            radius_px: 20.0,
+            points: vec![(800.0, 450.0), (820.0, 450.0)],
+        }];
+        let (work_w, work_h, mut plan) = prepare_inpaint_crop_and_mask(
+            &orig_path,
+            &strokes,
+            false,
+            &work_img,
+            &work_mask,
+            &full_mask,
+        )
+        .unwrap();
+
+        let (crop_w, crop_h) = match &mut plan {
+            InpaintStitchPlan::Crop {
+                crop_w,
+                crop_h,
+                harmonize_seam,
+                ..
+            } => {
+                *harmonize_seam = true;
+                (*crop_w, *crop_h)
+            }
+            other => panic!("expected Crop plan, got {other:?}"),
+        };
+        assert!(
+            crop_w < 500 && crop_h < 500,
+            "Micro-mask must crop tightly around the painted subject, got {crop_w}x{crop_h}"
+        );
+        assert!(
+            work_w > crop_w && work_w.max(work_h) == 512 && work_w.is_multiple_of(16) && work_h.is_multiple_of(16),
+            "Native-scale crop must gently upscale ultra-tiny micro-edits to 512px (not 1024px) snapped to 16px (crop={crop_w}x{crop_h}, work={work_w}x{work_h})"
+        );
+
+        // Simulate Qwen 2.1 Edit output with a uniform +14 RGB exposure drift across the crop,
+        // plus a crisp edited gold object strictly inside the painted mask!
+        let mut edited = RgbaImage::from_pixel(work_w, work_h, Rgba([124, 154, 184, 255]));
+        let half_box = (work_w / 24).max(12);
+        for y in (work_h / 2 - half_box)..(work_h / 2 + half_box) {
+            for x in (work_w / 2 - half_box)..(work_w / 2 + half_box) {
+                edited.put_pixel(x, y, Rgba([220, 180, 70, 255]));
+            }
+        }
+        let ren_path = tmp.path().join("qwen_out.png");
+        edited.save(&ren_path).unwrap();
+
+        let (out_w, out_h) = apply_inpaint_stitch_plan(&plan, &ren_path).unwrap();
+        assert_eq!((out_w, out_h), (1600, 900));
+        let final_img = image::open(&ren_path).unwrap().to_rgba8();
+
+        // Negative invariant: pixels outside the mask must be 100% bit-exact untouched!
+        assert_eq!(final_img.get_pixel(10, 10).0, base_px.0);
+        assert_eq!(final_img.get_pixel(600, 450).0, base_px.0);
+
+        // Center of mask must carry the gold edit (harmonized by -14 RGB to match original exposure)
+        let center = final_img.get_pixel(810, 450).0;
+        assert!(
+            (center[0] as i32 - 206).abs() <= 4
+                && (center[1] as i32 - 166).abs() <= 4
+                && (center[2] as i32 - 56).abs() <= 4,
+            "Harmonized Masked Qwen stitch must preserve edited subject while removing +14 perimeter drift (got {center:?})"
+        );
+    }
+
+    #[test]
+    fn inpaint_stitch_perimeter_registration_corrects_residual_pixel_shift() {
+        let tmp = tempfile::tempdir().unwrap();
+        let orig_path = tmp.path().join("textured.png");
+        let work_img = tmp.path().join("work_img.png");
+        let work_mask = tmp.path().join("work_mask.png");
+        let full_mask = tmp.path().join("full_mask.png");
+
+        // 1024x1024 textured checkerboard/stripe image so perimeter anchor features are sharp
+        let mut orig = RgbaImage::new(1024, 1024);
+        for y in 0..1024u32 {
+            for x in 0..1024u32 {
+                let v = if ((x / 16) + (y / 16)) % 2 == 0 {
+                    210u8
+                } else {
+                    45u8
+                };
+                orig.put_pixel(x, y, Rgba([v, v.saturating_sub(10), v.saturating_sub(20), 255]));
+            }
+        }
+        orig.save(&orig_path).unwrap();
+
+        // Medium 220x220 mask near center -> native 1:1 crop (>= 512px, NO upscaling!)
+        let strokes = vec![MaskStroke {
+            mode: MaskBrushMode::Paint,
+            radius_px: 110.0,
+            points: vec![(512.0, 512.0)],
+        }];
+        let (work_w, work_h, mut plan) = prepare_inpaint_crop_and_mask(
+            &orig_path,
+            &strokes,
+            false,
+            &work_img,
+            &work_mask,
+            &full_mask,
+        )
+        .unwrap();
+        let (crop_x, crop_y, crop_w, crop_h) = match &mut plan {
+            InpaintStitchPlan::Crop {
+                crop_x,
+                crop_y,
+                crop_w,
+                crop_h,
+                harmonize_seam,
+                ..
+            } => {
+                *harmonize_seam = true;
+                (*crop_x, *crop_y, *crop_w, *crop_h)
+            }
+            other => panic!("expected Crop plan, got {other:?}"),
+        };
+        assert!(
+            crop_w >= 512 && work_w <= crop_w + 16 && work_w.is_multiple_of(16) && work_h.is_multiple_of(16),
+            "Medium 220px mask crop must run at 1:1 native pixel scale (crop={crop_w}x{crop_h}, work={work_w}x{work_h})"
+        );
+
+        // Simulate a synthetic (+3px, -2px) shift across the rendered crop PLUS a crisp red dot
+        // inside the mask whose unshifted location should land dead-center at (512, 512).
+        let shift_x: i32 = 3;
+        let shift_y: i32 = -2;
+        let mut shifted = RgbaImage::new(crop_w, crop_h);
+        for y in 0..crop_h {
+            for x in 0..crop_w {
+                let src_x = (crop_x as i32 + x as i32 - shift_x).clamp(0, 1023) as u32;
+                let src_y = (crop_y as i32 + y as i32 - shift_y).clamp(0, 1023) as u32;
+                shifted.put_pixel(x, y, *orig.get_pixel(src_x, src_y));
+            }
+        }
+        // Place crisp crimson target inside the shifted patch at (512 - crop_x + shift_x, 512 - crop_y + shift_y)
+        let cx = (512i32 - crop_x as i32 + shift_x) as u32;
+        let cy = (512i32 - crop_y as i32 + shift_y) as u32;
+        for dy in 0..=2u32 {
+            for dx in 0..=2u32 {
+                shifted.put_pixel(cx - 1 + dx, cy - 1 + dy, Rgba([235, 30, 30, 255]));
+            }
+        }
+        let ren_path = tmp.path().join("shifted_out.png");
+        shifted.save(&ren_path).unwrap();
+
+        apply_inpaint_stitch_plan(&plan, &ren_path).unwrap();
+        let final_img = image::open(&ren_path).unwrap().to_rgba8();
+
+        // After perimeter anchor registration shifts patch back by (-3, +2), the crimson target
+        // must land squarely back on (512, 512)!
+        let center_px = final_img.get_pixel(512, 512).0;
+        assert!(
+            center_px[0] > 210 && center_px[1] < 55 && center_px[2] < 55,
+            "Perimeter anchor registration must realign (+3,-2) shifted crimson target back to (512,512), got {center_px:?}"
+        );
+        // Unmasked exterior stays bit-exact untouched
+        assert_eq!(final_img.get_pixel(20, 20).0, orig.get_pixel(20, 20).0);
     }
 }

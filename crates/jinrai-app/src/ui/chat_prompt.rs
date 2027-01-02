@@ -155,7 +155,7 @@ impl JinraiApp {
         let total_hits = self.global_search_total_len();
         if total_hits == 0 {
             let msg = if self.workspace.index_busy && !query_str.is_empty() {
-                "Indexing Workspace files with SQLite FTS5…"
+                "Indexing Workspace files…"
             } else if query_str.is_empty() {
                 "Type to search Help & Guides, Workspace files, sessions & metadata (prefixes: guide:, help:, ws:, chat:, meta:)…"
             } else {
@@ -3125,8 +3125,8 @@ impl JinraiApp {
                 let path_up = active_img_path.clone();
                 let cut_tip = self
                     .active_comfy_cutout_workflow_stem()
-                    .map(|w| format!("Cutout Active Image to transparent PNG ({w})"))
-                    .unwrap_or_else(|| "Cutout Active Image (transparent PNG)".to_string());
+                    .map(|w| format!("Cutout Active Image ({w})"))
+                    .unwrap_or_else(|| "Cutout Active Image (transparent background)".to_string());
                 let up_tip = self
                     .active_comfy_upscale_workflow_stem()
                     .map(|w| format!("Upscale Active Image ({w})"))
@@ -4376,7 +4376,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::ShieldCheck))
-                                    .tooltip("Pre-Flight Proofread Checklist (/preflight — 0-tk local audit)")
+                                    .tooltip("Pre-Flight Proofread Checklist (/preflight)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if this.prompt.preflight_open {
                                             this.prompt.preflight_open = false;
@@ -6019,17 +6019,7 @@ impl JinraiApp {
                             .child(preview_btn)
                             .child(theme_btn)
                             .child(div().w(px(1.)).h(px(18.)).bg(border.opacity(0.6)))
-                            .child(
-                                Button::new("zen-exit-btn")
-                                    .outline()
-                                    .primary()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Minimize2))
-                                    .tooltip(sc_hint("Return from Shosai (書斎) Mode (Ctrl+Alt+Z / F11)"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_zen_mode(window, cx);
-                                    })),
-                            ),
+                            .child(self.render_workspace_mode_switcher(true, cx)),
                     ),
             )
             .children(self.render_zen_strips(cx))
@@ -6825,7 +6815,7 @@ impl JinraiApp {
                             .h(px(26.))
                             .px_1p5()
                             .label("Radar")
-                            .tooltip("Run instant 0-tk Prose Radar (repetition, pacing, clichés)")
+                            .tooltip("Run local Prose Radar (repetition, pacing, clichés)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.run_ai_drawer_command("/radar".to_string(), window, cx);
                             })),
@@ -8142,7 +8132,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::ShieldCheck))
-                            .tooltip("Pre-Flight Proofread Checklist (/preflight — 0-tk local audit)")
+                            .tooltip("Pre-Flight Proofread Checklist (/preflight)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.prompt.preflight_open {
                                     this.prompt.preflight_open = false;

@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+image.workspace = true
 gpui-kit = { version = "1.0.0", features = [
     "component",
     "assets",
@@ -27,6 +28,7 @@ jinrai-core = { path = "../jinrai-core" }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 regex.workspace = true
 serde_json.workspace = true
+smallvec.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

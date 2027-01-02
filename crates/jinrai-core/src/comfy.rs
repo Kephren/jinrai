@@ -25,6 +25,20 @@ use crate::storage::TurnRecord;
 use crate::thumbs::{default_thumbs_cache_dir, ensure_thumbnail};
 
 pub const DEFAULT_COMFY_URL: &str = "http://127.0.0.1:8188";
+
+type ComfyUploadCacheMap = std::collections::HashMap<(String, [u8; 32]), (String, Instant)>;
+
+fn comfy_upload_dedup_cache() -> &'static std::sync::Mutex<ComfyUploadCacheMap> {
+    static CACHE: OnceLock<std::sync::Mutex<ComfyUploadCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Clears the ComfyUI image upload content-hash deduplication cache (e.g., on server switch or error).
+pub fn clear_comfy_upload_cache() {
+    if let Ok(mut c) = comfy_upload_dedup_cache().lock() {
+        c.clear();
+    }
+}
 pub const DEFAULT_COMFY_MAX_MP: f64 = 3.0;
 pub const DEFAULT_COMFY_THUMB_PX: u32 = 320;
 pub const MIN_COMFY_THUMB_PX: u32 = 120;
@@ -394,6 +408,11 @@ pub struct ComfyPatchOptions {
     pub denoise: Option<f64>,
     /// Optional scale multiplier override (e.g. `2.0`, `4.0`) for Upscale workflows.
     pub scale_factor: Option<f64>,
+    /// When true (surgical Masked Inpaint, NOT Outpaint or Erase), tightens Outpaint-tuned
+    /// SDXL Fooocus graphs: clamps `INPAINT_ExpandMask` (`grow<=4, blur<=8`), bypasses 256px
+    /// LaMa pre-fill on `INPAINT_VAEEncodeInpaintConditioning` by wiring original `LoadImage`,
+    /// and defaults `denoise` to `0.88` unless explicitly overridden.
+    pub inpaint_tight_mask: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -817,6 +836,80 @@ pub fn workflows_for_role(
 pub fn is_object_removal_workflow(wf: &ComfyWorkflowSummary) -> bool {
     wf.info.role == WorkflowRole::Inpaint
         && (wf.info.is_promptless_inpaint() || wf.stem.to_ascii_lowercase().contains("remove"))
+}
+
+/// Returns generative Inpaint / Outpaint workflows (`WorkflowRole::Inpaint` excluding dedicated
+/// object-removal workflows such as `sdxl-fooocus-remove` and `lama-remove`). Falls back to all
+/// `WorkflowRole::Inpaint` workflows only when no generative inpaint workflows exist.
+pub fn workflows_for_generative_inpaint(
+    workflows: &[ComfyWorkflowSummary],
+) -> Vec<ComfyWorkflowSummary> {
+    let all = workflows_for_role(workflows, WorkflowRole::Inpaint);
+    let gen_only: Vec<ComfyWorkflowSummary> = all
+        .iter()
+        .filter(|w| !is_object_removal_workflow(w))
+        .cloned()
+        .collect();
+    if gen_only.is_empty() { all } else { gen_only }
+}
+
+/// Returns workflows eligible for **Outpaint** (strictly generative non-Qwen Inpaint/Outpaint
+/// workflows such as `sdxl-fooocus-inpaint`; never Qwen Inpaint/Edit or Erase workflows).
+pub fn workflows_for_outpaint(workflows: &[ComfyWorkflowSummary]) -> Vec<ComfyWorkflowSummary> {
+    workflows_for_generative_inpaint(workflows)
+        .into_iter()
+        .filter(|w| {
+            w.info.qwen_edit_encoder_id.is_none()
+                && !w.stem.to_ascii_lowercase().contains("qwen")
+        })
+        .collect()
+}
+
+/// Returns real mask-conditioned generative workflows for Kōbō **Inpaint**
+/// (`WorkflowRole::Inpaint` excluding dedicated Erase workflows — never mixes full-frame
+/// `WorkflowRole::Edit` workflows into the Inpaint selector).
+pub fn workflows_for_masked_inpaint(
+    workflows: &[ComfyWorkflowSummary],
+) -> Vec<ComfyWorkflowSummary> {
+    let mut out = workflows_for_generative_inpaint(workflows);
+    out.sort_by(|a, b| {
+        let rank = |w: &ComfyWorkflowSummary| -> u8 {
+            if w.stem.eq_ignore_ascii_case("sdxl-fooocus-inpaint") {
+                0
+            } else {
+                1
+            }
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.stem.cmp(&b.stem))
+    });
+    out
+}
+
+/// Returns dedicated Erase / Object Removal workflows (`sdxl-fooocus-remove`, `lama-remove`, etc.),
+/// ordered with generative removal first and fast spot-heal second. Falls back to all
+/// `WorkflowRole::Inpaint` workflows only when no dedicated removal workflows exist.
+pub fn workflows_for_erase(workflows: &[ComfyWorkflowSummary]) -> Vec<ComfyWorkflowSummary> {
+    let all = workflows_for_role(workflows, WorkflowRole::Inpaint);
+    let mut rem: Vec<ComfyWorkflowSummary> = all
+        .iter()
+        .filter(|w| is_object_removal_workflow(w))
+        .cloned()
+        .collect();
+    if rem.is_empty() {
+        return all;
+    }
+    rem.sort_by_key(|w| {
+        if w.stem.eq_ignore_ascii_case("sdxl-fooocus-remove") {
+            0
+        } else if !w.info.is_promptless_inpaint() {
+            1
+        } else if w.stem.eq_ignore_ascii_case("lama-remove") {
+            2
+        } else {
+            3
+        }
+    });
+    rem
 }
 
 /// Resolves a workflow request restricted to `role` (e.g. only Edit, Inpaint, Cutout, or Upscale
@@ -1892,6 +1985,215 @@ pub fn patch_workflow_json(
     {
         let clamped = den.clamp(0.05, 1.0);
         den_inputs.insert(info.denoise_field.clone(), Value::from(clamped));
+    }
+
+    // Surgical Masked Inpaint tuning (ONLY when `inpaint_tight_mask == true`; Outpaint & Erase
+    // leave their calibrated wide-blur / LaMa / telea graph parameters completely untouched):
+    // 1. Tighten `INPAINT_ExpandMask` from Outpaint's wide `grow=18, blur=28` to surgical `grow<=4, blur<=8`.
+    // 2. Bypass 256px `INPAINT_InpaintWithModel` (big-lama.pt) on `INPAINT_VAEEncodeInpaintConditioning`
+    //    by rewiring `pixels` straight to `LoadImage` so SDXL sees crisp original pixels at lower Strength
+    //    and zero 256px LaMa smudge at high Strength.
+    // 3. Default Inpaint `denoise` to `0.88` (when user hasn't set an explicit Strength override).
+    if opts.inpaint_tight_mask
+        && info.role == WorkflowRole::Inpaint
+        && info.qwen_edit_encoder_id.is_none()
+        && !info.is_promptless_inpaint()
+    {
+        let lama_ids: std::collections::HashSet<String> = nodes
+            .iter()
+            .filter_map(|(nid, node)| {
+                let ct = node.get("class_type").and_then(Value::as_str)?;
+                (ct == "INPAINT_InpaintWithModel").then(|| nid.clone())
+            })
+            .collect();
+        let load_img_id = info.load_image_id.clone();
+        for node in nodes.values_mut() {
+            let ct = node
+                .get("class_type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let Some(inp) = node.get_mut("inputs").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if ct == "INPAINT_ExpandMask" {
+                if let Some(g) = inp.get("grow").and_then(Value::as_i64)
+                    && g > 4
+                {
+                    inp.insert("grow".to_string(), Value::from(4));
+                }
+                if let Some(b) = inp.get("blur").and_then(Value::as_i64)
+                    && b > 8
+                {
+                    inp.insert("blur".to_string(), Value::from(8));
+                }
+            } else if ct == "INPAINT_VAEEncodeInpaintConditioning"
+                && let Some(ref lid) = load_img_id
+                && let Some(src_id) = link_target_id(inp.get("pixels"))
+                && lama_ids.contains(&src_id)
+            {
+                inp.insert("pixels".to_string(), serde_json::json!([lid, 0]));
+            }
+        }
+        if opts.denoise.is_none()
+            && let Some(den_id) = info.denoise_id.as_deref()
+            && let Some(den_inputs) = nodes
+                .get_mut(den_id)
+                .and_then(|n| n.get_mut("inputs"))
+                .and_then(Value::as_object_mut)
+        {
+            den_inputs.insert(info.denoise_field.clone(), Value::from(0.88));
+        }
+    }
+
+    // Masked Qwen 2.1 Inpaint (`qwen-inpaint-turbo`, `qwen-edit-turbo`, `qwen-edit-quality`):
+    // - Native `qwen-inpaint-turbo` (`info.mask_image_id.is_some()` + `latent_image` wired to
+    //   `TextEncodeQwenImage21` empty latent `["11", 2]`) MUST sample at full `denoise = 1.0`
+    //   with Qwen's native `shift = 3.5` (lowering shift/denoise or forcing DifferentialDiffusion
+    //   starves Qwen 2.1 Turbo's 6-step flow trajectory and leaves masks unchanged!). Jinr.ai
+    //   then aligns & composites strictly inside the painted mask via perimeter anchor registration
+    //   and RGB exposure harmonization.
+    // - Legacy `qwen-edit-*` (`info.mask_image_id.is_none()`): injects `LoadImageMask` ->
+    //   `GrowMask(2)` -> `ImageBlur(6, 2.5)` -> `VAEEncode` -> `SetLatentNoiseMask` at native
+    //   `shift = 3.5` and `denoise = 1.0` (NO `DifferentialDiffusion` dampening) so GGUF edits
+    //   stay framing-locked without starving the edit signal.
+    if opts.inpaint_tight_mask
+        && let Some(ref enc_id) = info.qwen_edit_encoder_id
+    {
+        let ksampler_id = nodes.iter().find_map(|(nid, n)| {
+            let ct = n.get("class_type").and_then(Value::as_str)?;
+            matches!(
+                ct,
+                "KSampler" | "KSamplerAdvanced" | "SamplerCustom" | "SamplerCustomAdvanced"
+            )
+            .then(|| nid.clone())
+        });
+        let latent_from_encoder = ksampler_id
+            .as_deref()
+            .and_then(|kid| nodes.get(kid))
+            .and_then(|n| n.get("inputs"))
+            .and_then(|inp| link_target_id(inp.get("latent_image")))
+            .is_some_and(|src| src == *enc_id);
+
+        if info.mask_image_id.is_some() && latent_from_encoder {
+            // Native empty-latent Qwen inpaint MUST keep denoise == 1.0 (any lower value on an
+            // empty latent under-denoises the image).
+            if let Some(den_id) = info.denoise_id.as_deref()
+                && let Some(den_inputs) = nodes
+                    .get_mut(den_id)
+                    .and_then(|n| n.get_mut("inputs"))
+                    .and_then(Value::as_object_mut)
+            {
+                den_inputs.insert(info.denoise_field.clone(), Value::from(1.0));
+            }
+        } else if info.mask_image_id.is_none()
+            && let Some(ref mask_img) = opts.mask_image_name
+        {
+            let primary_load_id = nodes
+                .get(enc_id)
+                .and_then(|n| n.get("inputs"))
+                .and_then(|inp| link_target_id(inp.get("images.image_1")))
+                .or_else(|| info.load_image_id.clone());
+            let vae_link = nodes
+                .get(enc_id)
+                .and_then(|n| n.get("inputs"))
+                .and_then(|inp| inp.get("vae"))
+                .cloned()
+                .or_else(|| {
+                    nodes.iter().find_map(|(nid, n)| {
+                        (n.get("class_type").and_then(Value::as_str) == Some("VAELoader"))
+                            .then(|| serde_json::json!([nid, 0]))
+                    })
+                });
+
+            if let (Some(load_id), Some(vae_ref), Some(ks_id)) =
+                (primary_load_id, vae_link, ksampler_id)
+            {
+                let mut next_id: u64 = 9101;
+                let mut alloc = |map: &serde_json::Map<String, Value>| -> String {
+                    while map.contains_key(&next_id.to_string()) {
+                        next_id += 1;
+                    }
+                    let s = next_id.to_string();
+                    next_id += 1;
+                    s
+                };
+                let mask_load_id = alloc(nodes);
+                let mask_grow_id = alloc(nodes);
+                let mask_blur_id = alloc(nodes);
+                let vae_enc_id = alloc(nodes);
+                let noise_mask_id = alloc(nodes);
+
+                nodes.insert(
+                    mask_load_id.clone(),
+                    serde_json::json!({
+                        "inputs": {
+                            "image": mask_img,
+                            "channel": "red"
+                        },
+                        "class_type": "LoadImageMask",
+                        "_meta": { "title": "Inpaint Mask (Pixel-Locked Qwen)" }
+                    }),
+                );
+                nodes.insert(
+                    mask_grow_id.clone(),
+                    serde_json::json!({
+                        "inputs": {
+                            "mask": [mask_load_id, 0],
+                            "expand": 2,
+                            "tapered_corners": true
+                        },
+                        "class_type": "GrowMask",
+                        "_meta": { "title": "Tight Mask Expand" }
+                    }),
+                );
+                nodes.insert(
+                    mask_blur_id.clone(),
+                    serde_json::json!({
+                        "inputs": {
+                            "image": [mask_grow_id, 0],
+                            "blur_radius": 6,
+                            "sigma": 2.5
+                        },
+                        "class_type": "ImageBlur",
+                        "_meta": { "title": "Feather Latent Mask" }
+                    }),
+                );
+                nodes.insert(
+                    vae_enc_id.clone(),
+                    serde_json::json!({
+                        "inputs": {
+                            "pixels": [load_id, 0],
+                            "vae": vae_ref
+                        },
+                        "class_type": "VAEEncode",
+                        "_meta": { "title": "Encode Original Crop Latent" }
+                    }),
+                );
+                nodes.insert(
+                    noise_mask_id.clone(),
+                    serde_json::json!({
+                        "inputs": {
+                            "samples": [vae_enc_id, 0],
+                            "mask": [mask_blur_id, 0]
+                        },
+                        "class_type": "SetLatentNoiseMask",
+                        "_meta": { "title": "Lock Unmasked Latent" }
+                    }),
+                );
+
+                if let Some(ks_inputs) = nodes
+                    .get_mut(&ks_id)
+                    .and_then(|n| n.get_mut("inputs"))
+                    .and_then(Value::as_object_mut)
+                {
+                    ks_inputs.insert(
+                        "latent_image".to_string(),
+                        serde_json::json!([noise_mask_id, 0]),
+                    );
+                }
+            }
+        }
     }
 
     if let (Some(scale), Some(sc_id)) = (opts.scale_factor, info.scale_id.as_deref())
@@ -4047,9 +4349,28 @@ impl ComfyClient {
     /// Uploads a local image file to ComfyUI's `POST /upload/image` input directory so `LoadImage`
     /// nodes in Edit / Img2Img / Upscale workflows can reference it. Returns the server filename
     /// (including subfolder if ComfyUI returned one).
+    ///
+    /// Deduplicates identical file contents per ComfyUI server URL (via SHA-256 + short TTL) so
+    /// iterative Kōbō masks/edits on the same base image skip redundant uploads.
     pub async fn upload_image(&self, path: &Path) -> Result<String> {
+        use sha2::{Digest, Sha256};
+
         let bytes = std::fs::read(path)
             .with_context(|| format!("failed to read input image {}", path.display()))?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let ttl = if self.is_remote() {
+            Duration::from_secs(120)
+        } else {
+            Duration::from_secs(600)
+        };
+        let cache_key = (self.base_url.clone(), digest);
+        if let Ok(cache) = comfy_upload_dedup_cache().lock()
+            && let Some((cached_name, ts)) = cache.get(&cache_key)
+            && ts.elapsed() < ttl
+        {
+            return Ok(cached_name.clone());
+        }
+
         let orig_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -4064,10 +4385,14 @@ impl ComfyClient {
                 }
             })
             .collect();
+        let hash8 = format!(
+            "{:02x}{:02x}{:02x}{:02x}",
+            digest[0], digest[1], digest[2], digest[3]
+        );
         let safe_name = if safe_name.is_empty() {
-            "jinrai_input.png".to_string()
+            format!("jinrai_{hash8}_input.png")
         } else {
-            format!("jinrai_{safe_name}")
+            format!("jinrai_{hash8}_{safe_name}")
         };
         let mime = match path
             .extension()
@@ -4138,11 +4463,39 @@ impl ComfyClient {
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
-        if subfolder.is_empty() {
-            Ok(name.to_string())
+        let uploaded = if subfolder.is_empty() {
+            name.to_string()
         } else {
-            Ok(format!("{subfolder}/{name}"))
+            format!("{subfolder}/{name}")
+        };
+        if let Ok(mut cache) = comfy_upload_dedup_cache().lock() {
+            if cache.len() >= 128 {
+                cache.clear();
+            }
+            cache.insert(cache_key, (uploaded.clone(), Instant::now()));
         }
+        Ok(uploaded)
+    }
+
+    /// Asks ComfyUI to unload cached diffusion models & free VRAM via `POST /free`.
+    /// Used by Kōbō Smart Keep-Warm when switching engines, leaving Kōbō, starting an Ollama turn,
+    /// or after the idle timer fires.
+    pub async fn free_vram(&self) -> Result<()> {
+        let resp = self
+            .http
+            .post(format!("{}/free", self.base_url))
+            .json(&serde_json::json!({
+                "unload_models": true,
+                "free_memory": true
+            }))
+            .timeout(self.request_timeout(8, 20))
+            .send()
+            .await
+            .with_context(|| format!("failed to POST /free to {}", self.base_url))?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("ComfyUI /free returned HTTP {}", resp.status().as_u16()));
+        }
+        Ok(())
     }
 
     pub async fn interrupt(&self) {
@@ -6147,5 +6500,184 @@ Warm aromatic steam rising in soft curls from a fresh ceramic bowl of herb bread
         .unwrap();
         let img4_id = patched_4["122"]["inputs"]["images.image_4"][0].as_str().unwrap();
         assert_eq!(patched_4[img4_id]["inputs"]["image"], "compass.png");
+    }
+
+    #[test]
+    fn masked_inpaint_tight_mask_bypasses_lama_and_decouples_outpaint() {
+        let dir = tempfile::tempdir().unwrap();
+        install_sample_comfy_workflows(dir.path()).unwrap();
+        let all = list_comfy_workflows(dir.path());
+
+        // 1. Masked Inpaint pool exposes strictly real mask-conditioned Inpaint workflows
+        //    (NEVER raw full-frame Qwen Edit workflows, NEVER Erase workflows!)
+        let masked_wfs = workflows_for_masked_inpaint(&all);
+        let masked_stems: Vec<&str> = masked_wfs.iter().map(|w| w.stem.as_str()).collect();
+        assert_eq!(masked_stems, vec!["sdxl-fooocus-inpaint"]);
+        assert!(!masked_stems.contains(&"qwen-edit-quality"));
+        assert!(!masked_stems.contains(&"qwen-edit-turbo"));
+        assert!(!masked_stems.contains(&"sdxl-fooocus-remove"));
+        assert!(!masked_stems.contains(&"lama-remove"));
+
+        // 2. Outpaint pool is strictly non-Qwen generative Inpaint (NEVER Qwen Edit, NEVER Erase!)
+        let outpaint_wfs = workflows_for_outpaint(&all);
+        let outpaint_stems: Vec<&str> = outpaint_wfs.iter().map(|w| w.stem.as_str()).collect();
+        assert!(outpaint_stems.contains(&"sdxl-fooocus-inpaint"));
+        assert!(!outpaint_stems.iter().any(|s| s.contains("qwen")));
+        assert!(!outpaint_stems.contains(&"sdxl-fooocus-remove"));
+
+        // 3. Tight Masked SDXL Inpaint (`inpaint_tight_mask: true`) bypasses 256px LaMa crush,
+        //    tightens ExpandMask (`grow<=4, blur<=8`), and defaults `denoise` to `0.88`!
+        let sdxl_wf = all
+            .iter()
+            .find(|w| w.stem == "sdxl-fooocus-inpaint")
+            .unwrap();
+        let raw_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&sdxl_wf.path).unwrap()).unwrap();
+        let load_img_id = raw_json
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, n)| n.get("class_type").and_then(|c| c.as_str()) == Some("LoadImage"))
+            .map(|(id, _)| id.clone())
+            .unwrap();
+
+        let (tight_patched, _) = patch_workflow_json(
+            &raw_json,
+            &ComfyPatchOptions {
+                prompt: "red leather strap".into(),
+                input_image_name: Some("zoom_crop.png".into()),
+                mask_image_name: Some("zoom_mask.png".into()),
+                inpaint_tight_mask: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let expand_node = tight_patched
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n.get("class_type").and_then(|c| c.as_str()) == Some("INPAINT_ExpandMask"))
+            .unwrap();
+        assert!(expand_node["inputs"]["grow"].as_i64().unwrap() <= 4);
+        assert!(expand_node["inputs"]["blur"].as_i64().unwrap() <= 8);
+
+        let vae_enc = tight_patched
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| {
+                n.get("class_type").and_then(|c| c.as_str())
+                    == Some("INPAINT_VAEEncodeInpaintConditioning")
+            })
+            .unwrap();
+        assert_eq!(
+            vae_enc["inputs"]["pixels"][0].as_str(),
+            Some(load_img_id.as_str()),
+            "Tight SDXL Inpaint must wire pixels directly from LoadImage, bypassing 256px LaMa"
+        );
+
+        let ksampler = tight_patched
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n.get("class_type").and_then(|c| c.as_str()) == Some("KSampler"))
+            .unwrap();
+        assert!(
+            (ksampler["inputs"]["denoise"].as_f64().unwrap() - 0.88).abs() < 1e-4,
+            "Tight SDXL Inpaint must default denoise to 0.88"
+        );
+
+        // 4. Negative invariant: Outpaint (`inpaint_tight_mask: false`) keeps LaMa pre-fill,
+        //    wide ExpandMask blur, and calibrated Outpaint denoise completely untouched!
+        let (outpaint_patched, _) = patch_workflow_json(
+            &raw_json,
+            &ComfyPatchOptions {
+                prompt: "blue ocean horizon".into(),
+                input_image_name: Some("outpaint_canvas.png".into()),
+                mask_image_name: Some("outpaint_mask.png".into()),
+                inpaint_tight_mask: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let out_expand = outpaint_patched
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n.get("class_type").and_then(|c| c.as_str()) == Some("INPAINT_ExpandMask"))
+            .unwrap();
+        assert!(out_expand["inputs"]["blur"].as_i64().unwrap() >= 20);
+        let out_vae = outpaint_patched
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| {
+                n.get("class_type").and_then(|c| c.as_str())
+                    == Some("INPAINT_VAEEncodeInpaintConditioning")
+            })
+            .unwrap();
+        assert_ne!(
+            out_vae["inputs"]["pixels"][0].as_str(),
+            Some(load_img_id.as_str()),
+            "Outpaint must preserve LaMa pre-fill wiring for seamless sky gradients"
+        );
+
+        // 5. Pixel-locked Masked Qwen 2.1 Inpaint (`qwen-edit-turbo` with `inpaint_tight_mask: true`
+        //    + `mask_image_name`) injects stock `LoadImageMask` -> `GrowMask(2)` -> `ImageBlur(6, 2.5)` ->
+        //    `VAEEncode` -> `SetLatentNoiseMask` while preserving native `shift = 3.5` and `denoise = 1.0`!
+        let qwen_wf = all.iter().find(|w| w.stem == "qwen-edit-turbo").unwrap();
+        let qwen_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&qwen_wf.path).unwrap()).unwrap();
+        let (qwen_masked, _) = patch_workflow_json(
+            &qwen_json,
+            &ComfyPatchOptions {
+                prompt: "add tribal tattoo to her upper arm".into(),
+                input_image_name: Some("zoom_crop_512.png".into()),
+                mask_image_name: Some("zoom_mask_512.png".into()),
+                edit_resolution: Some(512),
+                inpaint_tight_mask: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let qmap = qwen_masked.as_object().unwrap();
+        assert_eq!(qmap["122"]["inputs"]["resolution"], 512);
+        assert!(
+            (qmap["69"]["inputs"]["shift"].as_f64().unwrap() - 3.5).abs() < 1e-4,
+            "Masked Qwen Edit must keep native AuraFlow shift = 3.5 so edits fire cleanly"
+        );
+        assert!(
+            (qmap["70"]["inputs"]["denoise"].as_f64().unwrap() - 1.0).abs() < 1e-4,
+            "Masked Qwen Edit must keep denoise = 1.0 so edits are not starved"
+        );
+        assert!(qmap.values().any(|n| n["class_type"] == "LoadImageMask"
+            && n["inputs"]["image"] == "zoom_mask_512.png"));
+        assert!(qmap.values().any(|n| n["class_type"] == "VAEEncode"));
+        assert!(qmap.values().any(|n| n["class_type"] == "SetLatentNoiseMask"));
+        let ks_lat_src = qmap["70"]["inputs"]["latent_image"][0].as_str().unwrap();
+        assert_eq!(qmap[ks_lat_src]["class_type"], "SetLatentNoiseMask");
+
+        // Negative invariant: standard full-frame Image Edit (`inpaint_tight_mask: false`) must NOT
+        // inject SetLatentNoiseMask, DifferentialDiffusion, or lower shift/denoise!
+        let (qwen_plain, _) = patch_workflow_json(
+            &qwen_json,
+            &ComfyPatchOptions {
+                prompt: "shift lighting to golden hour".into(),
+                input_image_name: Some("full.png".into()),
+                inpaint_tight_mask: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            !qwen_plain
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|n| n["class_type"] == "SetLatentNoiseMask")
+        );
+        assert!((qwen_plain["69"]["inputs"]["shift"].as_f64().unwrap() - 3.5).abs() < 1e-4);
+        assert!((qwen_plain["70"]["inputs"]["denoise"].as_f64().unwrap() - 1.0).abs() < 1e-4);
     }
 }

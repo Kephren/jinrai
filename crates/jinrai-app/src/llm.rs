@@ -2450,6 +2450,11 @@ impl JinraiApp {
 
     pub(crate) fn refresh_models(&mut self, cx: &mut Context<Self>) {
         let prov = self.active_llm_provider();
+        // Smart Keep-Warm VRAM: automatically release any ComfyUI model Kōbō kept hot on LAN/local
+        // before Ollama loads its LLM weights!
+        if is_local_or_lan_url(&prov.base_url) {
+            self.kobo_flush_warm_vram_if_needed("Ollama chat", cx);
+        }
         let secrets_snap = self.llm.secrets.clone();
         let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
@@ -2695,10 +2700,13 @@ impl JinraiApp {
             flag.store(true, Ordering::Relaxed);
             stopped_llm = true;
         }
+        let stopped_kobo_vision = self.kobo_stop_vision(cx);
         let stopped_comfy = self.stop_comfy_generation(cx);
-        if stopped_llm {
+        if stopped_llm || stopped_kobo_vision {
             self.status_text = SharedString::from(if stopped_comfy {
                 "Stopping generation & ComfyUI queue…"
+            } else if stopped_kobo_vision && !stopped_llm {
+                "Stopped Kōbō Vision analysis"
             } else {
                 "Stopping generation…"
             });
@@ -3796,6 +3804,11 @@ impl JinraiApp {
         }
 
         let prov = self.active_llm_provider();
+        // Smart Keep-Warm VRAM: automatically release any ComfyUI model Kōbō kept hot on LAN/local
+        // before Ollama loads its LLM weights!
+        if is_local_or_lan_url(&prov.base_url) {
+            self.kobo_flush_warm_vram_if_needed("Ollama chat", cx);
+        }
         let secrets_snap = self.llm.secrets.clone();
         let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;

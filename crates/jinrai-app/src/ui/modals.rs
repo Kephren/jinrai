@@ -2170,7 +2170,7 @@ impl JinraiApp {
                             ),
                             ProvidersModalTab::ComfyCutout => (
                                 "Kōbō · ComfyUI Background Cutout",
-                                "Powers /cutout-image for transparent RGBA PNGs (BiRefNet / RMBG)",
+                                "Powers /cutout-image for transparent subject cutouts (BiRefNet / RMBG)",
                             ),
                             ProvidersModalTab::ComfyUpscale => (
                                 "Kōbō · ComfyUI Upscale",
@@ -2178,7 +2178,7 @@ impl JinraiApp {
                             ),
                             ProvidersModalTab::Semantic => (
                                 "Semantic · Offline Local Search",
-                                "0 MB VRAM CPU vector search across sessions & Workspace",
+                                "Offline meaning search across sessions & Workspace",
                             ),
                         };
                         div()
@@ -2526,7 +2526,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Scissors))
                             .label("Cutout")
-                            .tooltip("Kōbō · ComfyUI Background Removal / Transparent PNG Cutout workflows\ne.g. BiRefNet, RMBG-2.0")
+                            .tooltip("Kōbō · ComfyUI Background Removal / Transparent Cutout workflows\ne.g. BiRefNet, RMBG-2.0")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_current_provider_edit(cx);
                                 if matches!(
@@ -2578,7 +2578,7 @@ impl JinraiApp {
                     .large().h(px(28.)).px_2()
                     .icon(Icon::new(IconName::Search))
                     .label("Semantic")
-                    .tooltip("100% offline CPU Semantic Search\n0 MB VRAM & local vector caches")
+                    .tooltip("Offline Semantic Search & local search indexes")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save_current_provider_edit(cx);
                         this.llm.providers_modal_tab = ProvidersModalTab::Semantic;
@@ -3594,7 +3594,7 @@ impl JinraiApp {
                         .large().h(px(28.)).px_2()
                         .icon(Icon::new(IconName::RefreshCw))
                         .label("Test")
-                        .tooltip("Save URL, ping /system_stats & inspect GPU VRAM")
+                        .tooltip("Save URL & test server connection")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.save_comfy_settings(false, cx);
                             this.test_comfy_connection(window, cx);
@@ -5065,6 +5065,8 @@ impl JinraiApp {
         let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
         let active_inp = self.active_comfy_inpaint_workflow_summary();
         let active_inp_stem = active_inp.as_ref().map(|w| w.stem.clone());
+        let active_out_stem = self.active_comfy_outpaint_workflow_stem();
+        let active_erase_stem = self.active_comfy_erase_workflow_stem();
         let summary_txt = active_inp
             .as_ref()
             .map(|w| w.info.summary_line())
@@ -5073,6 +5075,20 @@ impl JinraiApp {
             PickerKind::ComfyInpaintWorkflow,
             "comfy-inpaint-modal-wf-select",
             "Select Inpaint Workflow…",
+            true,
+            cx,
+        );
+        let out_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyOutpaintWorkflow,
+            "comfy-outpaint-modal-wf-select",
+            "Select Outpaint Workflow…",
+            true,
+            cx,
+        );
+        let erase_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyEraseWorkflow,
+            "comfy-erase-modal-wf-select",
+            "Select Erase Workflow…",
             true,
             cx,
         );
@@ -5136,13 +5152,43 @@ impl JinraiApp {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(120.))
+                            .w(px(136.))
                             .flex_shrink_0()
                             .text_base()
                             .text_color(theme.muted_foreground)
-                            .child("Default Workflow"),
+                            .child("Inpaint (Masked)"),
                     )
                     .child(div().flex_1().child(inp_wf_trigger)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(136.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Outpaint (Expand)"),
+                    )
+                    .child(div().flex_1().child(out_wf_trigger)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(136.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Erase Object"),
+                    )
+                    .child(div().flex_1().child(erase_wf_trigger)),
             )
             .child(
                 div()
@@ -5151,12 +5197,18 @@ impl JinraiApp {
                     .font_semibold()
                     .text_color(theme.foreground)
                     .child(format!(
-                        "Discovered Inpaint & Outpaint Workflows ({})",
+                        "Discovered Inpaint & Erase Workflows ({})",
                         inp_wfs.len()
                     )),
             )
             .children(inp_wfs.into_iter().enumerate().map(|(i, wf)| {
-                let is_active = active_inp_stem.as_deref() == Some(wf.stem.as_str());
+                let is_erase_wf = is_object_removal_workflow(&wf);
+                let is_active = if is_erase_wf {
+                    active_erase_stem.as_deref() == Some(wf.stem.as_str())
+                } else {
+                    active_inp_stem.as_deref() == Some(wf.stem.as_str())
+                        || active_out_stem.as_deref() == Some(wf.stem.as_str())
+                };
                 let stem = wf.stem.clone();
                 let summary = wf.info.summary_line();
                 div()
@@ -5180,7 +5232,11 @@ impl JinraiApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.set_inpaint_comfy_workflow(&stem, cx);
+                            if is_erase_wf {
+                                this.set_erase_comfy_workflow(&stem, cx);
+                            } else {
+                                this.set_inpaint_comfy_workflow(&stem, cx);
+                            }
                             cx.stop_propagation();
                         }),
                     )
@@ -5520,7 +5576,7 @@ impl JinraiApp {
                                     .px_2()
                                     .icon(Icon::new(IconName::RefreshCw))
                                     .label("Check Local")
-                                    .tooltip("Probe localhost default ports (<150 ms, offline)")
+                                    .tooltip("Check localhost default ports")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.start_provider_discovery(kind, false, cx);
                                     })),
@@ -5536,7 +5592,7 @@ impl JinraiApp {
                                     .disabled(!has_lan)
                                     .icon(Icon::new(IconName::Compass))
                                     .label("Scan LAN")
-                                    .tooltip("Scan your local /24 LAN subnet for running servers (100% offline)")
+                                    .tooltip("Scan your local /24 LAN subnet for running servers")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.start_provider_discovery(kind, true, cx);
                                     })),
@@ -9578,7 +9634,7 @@ impl JinraiApp {
                                             .outline()
                                             .large().h(px(28.)).px_2()
                                             .label("Radar")
-                                            .tooltip("Instant zero-token prose check (/radar)")
+                                            .tooltip("Instant local prose check (/radar)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.ai_drawer.mode = AiDrawerMode::Scratchpad;
                                                 this.run_ai_drawer_command(
@@ -10144,7 +10200,7 @@ impl JinraiApp {
                                             .text_base()
                                             .text_color(muted_fg)
                                             .child(
-                                                "Rust • GPUI • SQLite FTS5 • markdown-rs • Local-first by default",
+                                                "Rust • GPUI • SQLite • Local-first by default",
                                             ),
                                     ),
                             ),
@@ -10581,7 +10637,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Scissors))
-                                            .tooltip("Cutout (Transparent PNG)")
+                                            .tooltip("Cutout (Transparent)")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_kobo_studio(
                                                     path_for_cut.clone(),
@@ -11355,7 +11411,7 @@ impl JinraiApp {
                     if self.comfy.busy {
                         "Queue Cutout".to_string()
                     } else {
-                        "Cutout (PNG)".to_string()
+                        "Cutout".to_string()
                     },
                     active_cut_wf,
                     fg,
@@ -12776,7 +12832,8 @@ impl JinraiApp {
         } else {
             match node.op {
                 MilestoneOp::Origin => Icon::new(IconName::Image),
-                MilestoneOp::Crop { .. } => Icon::new(IconName::Frame),
+                MilestoneOp::Crop { .. } => Icon::new(IconName::Crop),
+                MilestoneOp::Finish { .. } => Icon::new(IconName::SlidersHorizontal),
                 MilestoneOp::Inpaint { .. } => Icon::new(IconName::Brush),
                 MilestoneOp::Outpaint { .. } => Icon::new(IconName::Expand),
                 MilestoneOp::Cutout { .. } => Icon::new(IconName::Scissors),
@@ -12873,9 +12930,9 @@ impl JinraiApp {
                     "kobo-ms-ctx-edit",
                     Icon::new(IconName::Pencil).small().text_color(primary),
                     if is_tip {
-                        "Edit Step & Replay".to_string()
+                        "Edit Pass & Replay".to_string()
                     } else {
-                        "Edit Milestone".to_string()
+                        "Edit Pass".to_string()
                     },
                     fg,
                 )
@@ -12954,7 +13011,7 @@ impl JinraiApp {
                     if is_historic {
                         "Replay → Tip".to_string()
                     } else {
-                        "Replay Step".to_string()
+                        "Replay Pass".to_string()
                     },
                     fg,
                 )
@@ -12998,9 +13055,9 @@ impl JinraiApp {
                         "kobo-ms-ctx-suppress",
                         Icon::new(IconName::EyeOff).small().text_color(muted_fg),
                         if suppressed {
-                            "Unsuppress Milestone".to_string()
+                            "Unsuppress Pass".to_string()
                         } else {
-                            "Suppress Milestone".to_string()
+                            "Suppress Pass".to_string()
                         },
                         fg,
                     )
@@ -13068,7 +13125,7 @@ impl JinraiApp {
                     if is_tip {
                         "Delete Tip".to_string()
                     } else {
-                        "Delete Milestone".to_string()
+                        "Delete Pass".to_string()
                     },
                     danger,
                 )

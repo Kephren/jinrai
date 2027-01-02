@@ -47,9 +47,22 @@ use jinrai_core::{
     ReasoningEffort,
     ComfyClient, ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyPromptProfile,
     ComfyProviderConfig, ComfyServerInfo, ComfyWorkflowSummary, CommandRuntimeContext,
-    CompletionItem, CreativeSpark, CropRectPx, CutoutOutputMode, CutoutPlacementPlan,
-    InpaintStitchPlan, KoboTimeline, MaskBrushMode, MaskStroke, MilestoneOp,
-    OutpaintPadding,
+    CompletionItem, CreativeSpark, CropRectPx, CubeLut, CutoutOutputMode, CutoutPlacementPlan,
+    DEFAULT_FINISH_PROXY_MAX_EDGE, FinishLiveRetouchSession, FinishLookPreset, FinishRecipe,
+    FinishWorkingProxy, HSL_BAND_NAMES, Histogram256, ImageExportFormat, MaskLiveSurface,
+    RetouchBrushKind, RetouchStroke, SeamBlendSpec, SmartExportOptions, ToneCurve,
+    VisionAutoGradePatch, apply_finish_to_file, build_checkerboard_bgra_bytes,
+    builtin_look_presets, clear_comfy_upload_cache, compute_auto_tone, compute_auto_white_balance,
+    compute_image_oklab_stats, compute_transform_quad, default_kobo_looks_path,
+    estimate_horizon_angle, eyedropper_white_balance, load_seam_mask_for_size,
+    load_user_look_presets, parse_vision_auto_grade_response, project_homography_point,
+    save_user_look_presets, smart_export_image, solve_unit_to_quad_homography,
+    vision_auto_grade_json_schema, vision_auto_grade_system_prompt,
+    InpaintStitchPlan, KoboTimeline, KoboVisionCritiqueResult, KoboVisionFixItem,
+    KoboVisionFixTarget, KoboVisionReverseResult, MaskBrushMode, MaskStroke, MilestoneOp,
+    OutpaintPadding, kobo_vision_critique_json_schema, kobo_vision_critique_system_prompt,
+    kobo_vision_reverse_json_schema, kobo_vision_reverse_system_prompt, parse_kobo_vision_critique,
+    parse_kobo_vision_reverse,
     ParamKind, SLASH_COMMAND_ALIASES, SLASH_COMMANDS, WorkflowRole,
     apply_cutout_placement_plan, apply_inpaint_stitch_plan,
     build_outpaint_canvas_and_mask_with_plan,
@@ -60,8 +73,9 @@ use jinrai_core::{
     is_comfy_lint_rule, is_supported_image_ext, lint_comfy_pose_subject, lint_comfy_prompt_card,
     lint_comfy_prompt_draft, next_non_destructive_sibling_path,
     parse_comfy_multiline_command, parse_edit_res_token, prepare_inpaint_crop_and_mask,
-    prompt_has_pose_subject, resolve_comfy_workflow_for_role,
-    workflows_for_role, rasterize_mask_preview_rects,
+    prompt_has_pose_subject, resolve_comfy_erase_workflow, resolve_comfy_workflow_for_role,
+    is_object_removal_workflow, workflows_for_erase, workflows_for_generative_inpaint,
+    workflows_for_masked_inpaint, workflows_for_outpaint, workflows_for_role,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
     DeckMetaDiffEntry, DeckScope, DelimitedConfig,
     DiagramPalette, DiffSummary, DiscoveredServer, DiscoveryTargetKind, DivergeCard, DivergePreset,
@@ -225,6 +239,7 @@ mod init;
 mod kbd_nav;
 mod keybindings;
 mod kobo;
+mod kobo_finish;
 mod llm;
 mod prompt_ux;
 mod semantic;
@@ -239,6 +254,7 @@ mod tests;
 
 pub(crate) use helpers::*;
 pub(crate) use kbd_nav::*;
+pub(crate) use kobo_finish::{bgra_to_render_image, kobo_wheel_step_dir};
 #[cfg(test)]
 pub(crate) use keybindings::bind_keys;
 pub(crate) use keybindings::{bind_keys_with_overrides, sc_hint};
@@ -1907,6 +1923,15 @@ impl Render for JinraiApp {
             .when(self.comfy.negative_popover_open.is_some(), |el| {
                 el.child(self.render_negative_prompt_popover(cx))
             })
+            .when(self.kobo.sliders_popover_open, |el| {
+                el.child(self.render_kobo_sliders_popover(cx))
+            })
+            .when(self.kobo.export_popover_open, |el| {
+                el.child(self.render_kobo_export_popover(cx))
+            })
+            .when(self.kobo.vision_reader_open, |el| {
+                el.child(self.render_kobo_vision_reader_modal(cx))
+            })
             .when_some(self.overlays.active_picker, |el, kind| {
                 let vp = window.viewport_size();
                 el.child(self.render_active_picker_overlay(
@@ -1943,6 +1968,12 @@ impl Render for JinraiApp {
                                 .inset_0()
                                 .occlude()
                                 .cursor_default()
+                                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                    // Arm in capture phase BEFORE `gpui_kit::Select`'s priority-100
+                                    // `on_mouse_down_out` closes the menu and calls `stop_propagation()`,
+                                    // ensuring the trailing `MouseUp` is always swallowed cleanly.
+                                    this.arm_pointer_release_shield(cx);
+                                }))
                                 .on_scroll(|_, _, cx| cx.stop_propagation())
                                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                                     if this.overlays.swallow_pointer_until_up
@@ -2092,6 +2123,157 @@ impl Render for JinraiApp {
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.finish_lexicon_resize(cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
+            .when(self.layout.kobo_mode && self.kobo.has_active_drag(), |el| {
+                // Full-window pointer capture overlay during ANY Kōbō drag (Outpaint, Crop,
+                // Cutout, Sliders, Split-Wipe, Pane Resize, Pan) so dragging fast past the canvas
+                // stage into the Top Bar, Tool Rail, Options Ribbon, or Inspector Dock NEVER drops
+                // MouseMove/MouseUp events into deadspace and keeps the OS drag cursor locked!
+                let outpaint_h = self.kobo.outpaint_drag.map(|d| d.handle);
+                let crop_h = self.kobo.crop_drag.map(|d| d.handle);
+                let transform_h = self.kobo.transform_drag.as_ref().map(|d| (d.handle, d.start_ctrl));
+                let resize_k = self.kobo.active_resize.map(|(k, _, _)| k);
+                let slider_on = self.kobo.active_slider_drag.is_some();
+                let split_on = self.kobo.split_wipe_dragging;
+                let pan_on = self.kobo.drag.is_some();
+                el.child(
+                    div()
+                        .id("kobo-drag-capture-overlay")
+                        .test_support()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .map(|d| {
+                            if let Some(h) = outpaint_h {
+                                match h {
+                                    OutpaintDragHandle::E | OutpaintDragHandle::W => {
+                                        d.cursor_col_resize()
+                                    }
+                                    OutpaintDragHandle::N | OutpaintDragHandle::S => {
+                                        d.cursor_row_resize()
+                                    }
+                                    OutpaintDragHandle::NW | OutpaintDragHandle::SE => {
+                                        d.cursor_nwse_resize()
+                                    }
+                                    OutpaintDragHandle::NE | OutpaintDragHandle::SW => {
+                                        d.cursor_nesw_resize()
+                                    }
+                                }
+                            } else if let Some(h) = crop_h {
+                                match h {
+                                    CropDragHandle::E | CropDragHandle::W => d.cursor_col_resize(),
+                                    CropDragHandle::N | CropDragHandle::S => d.cursor_row_resize(),
+                                    CropDragHandle::NW | CropDragHandle::SE => {
+                                        d.cursor_nwse_resize()
+                                    }
+                                    CropDragHandle::NE | CropDragHandle::SW => {
+                                        d.cursor_nesw_resize()
+                                    }
+                                    CropDragHandle::Move => d.cursor_grabbing(),
+                                    CropDragHandle::NewMarquee => d.cursor_crosshair(),
+                                }
+                            } else if let Some((th, is_ctrl)) = transform_h {
+                                match th {
+                                    TransformDragHandle::Orbit3d
+                                    | TransformDragHandle::Roll
+                                    | TransformDragHandle::Shift => d.cursor_grabbing(),
+                                    TransformDragHandle::Corner(_) if is_ctrl => {
+                                        d.cursor_crosshair()
+                                    }
+                                    TransformDragHandle::Corner(0 | 2) => d.cursor_nwse_resize(),
+                                    TransformDragHandle::Corner(_) => d.cursor_nesw_resize(),
+                                    TransformDragHandle::Edge(0 | 2) => d.cursor_row_resize(),
+                                    TransformDragHandle::Edge(_) => d.cursor_col_resize(),
+                                }
+                            } else if let Some(k) = resize_k {
+                                match k {
+                                    KoboResizeKind::ToolRail | KoboResizeKind::Inspector => {
+                                        d.cursor_col_resize()
+                                    }
+                                    KoboResizeKind::Prompt
+                                    | KoboResizeKind::MilestonePrompt
+                                    | KoboResizeKind::Gallery => d.cursor_row_resize(),
+                                }
+                            } else if slider_on || split_on {
+                                d.cursor_col_resize()
+                            } else if pan_on {
+                                d.cursor_grabbing()
+                            } else {
+                                d.cursor_crosshair()
+                            }
+                        })
+                        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            if ev.pressed_button.is_none() {
+                                this.kobo_slider_drag_end();
+                                this.kobo.split_wipe_dragging = false;
+                                this.kobo_outpaint_pointer_up(cx);
+                                this.kobo_cutout_pointer_up(cx);
+                                this.kobo_crop_pointer_up(cx);
+                                this.kobo_transform_pointer_up(cx);
+                                this.kobo_end_drag(cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                            if this.kobo.active_resize.is_some() {
+                                this.kobo_resize_pointer_move(ev.position, cx);
+                            } else if this.kobo.active_slider_drag.is_some() {
+                                this.kobo_slider_drag_move(ev.position, cx);
+                            } else if this.kobo.split_wipe_dragging {
+                                this.kobo_split_wipe_update_from_pos(ev.position, cx);
+                            } else if this.kobo.outpaint_drag.is_some() {
+                                this.kobo_outpaint_pointer_move(ev.position, ev.modifiers, cx);
+                            } else if this.kobo.cutout_drag.is_some() {
+                                this.kobo_cutout_pointer_move(ev.position, cx);
+                            } else if this.kobo.crop_drag.is_some() {
+                                this.kobo_crop_pointer_move(ev.position, ev.modifiers, cx);
+                            } else if this.kobo.transform_drag.is_some() {
+                                this.kobo_transform_pointer_move(ev.position, ev.modifiers, cx);
+                            } else if this.kobo.drag.is_some() {
+                                this.kobo_drag_move(ev, cx);
+                            }
+                            cx.stop_propagation();
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.kobo_slider_drag_end();
+                                this.kobo.split_wipe_dragging = false;
+                                this.kobo_outpaint_pointer_up(cx);
+                                this.kobo_cutout_pointer_up(cx);
+                                this.kobo_crop_pointer_up(cx);
+                                this.kobo_transform_pointer_up(cx);
+                                this.kobo_end_drag(cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.kobo_slider_drag_end();
+                                this.kobo.split_wipe_dragging = false;
+                                this.kobo_outpaint_pointer_up(cx);
+                                this.kobo_cutout_pointer_up(cx);
+                                this.kobo_crop_pointer_up(cx);
+                                this.kobo_transform_pointer_up(cx);
+                                this.kobo_end_drag(cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Middle,
+                            cx.listener(|this, _, _, cx| {
+                                this.kobo_end_drag(cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Middle,
+                            cx.listener(|this, _, _, cx| {
+                                this.kobo_end_drag(cx);
                                 cx.stop_propagation();
                             }),
                         ),

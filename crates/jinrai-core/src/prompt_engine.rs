@@ -58,13 +58,13 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/cutout-image",
         category: "Kōbō",
-        description: "Remove background from Active/target image to a transparent RGBA PNG (BiRefNet/RMBG)",
+        description: "Remove background from Active/target image with transparent cutout (BiRefNet/RMBG)",
         needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/crop-image",
         category: "Kōbō",
-        description: "Open Kōbō Local Crop (0-VRAM) to save a non-destructive cropped PNG copy",
+        description: "Open Kōbō Crop to save a non-destructive cropped copy",
         needs_arg: false,
     },
     SlashCommandSpec {
@@ -154,7 +154,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/edit-file",
         category: "Workspace",
-        description: "Open a Workspace file, table grid, or node directly in the local Prompt editor (0 tokens)",
+        description: "Open a Workspace file, table grid, or node directly in the local Prompt editor",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -256,7 +256,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/radar",
         category: "Writing",
-        description: "Run zero-token Prose Radar on active doc (echoes, filter words, adverbs, cadence)",
+        description: "Run local Prose Radar on active doc (echoes, filter words, adverbs, cadence)",
         needs_arg: false,
     },
     SlashCommandSpec {
@@ -286,7 +286,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/preflight",
         category: "Writing",
-        description: "Instant 0-tk Pre-Flight Proofread Checklist (typos, grammar, Comfy lint, acronyms, echoes, style-guide)",
+        description: "Run local Pre-Flight Proofread Checklist (typos, grammar, prompt lint, acronyms, echoes, style-guide)",
         needs_arg: false,
     },
     SlashCommandSpec {

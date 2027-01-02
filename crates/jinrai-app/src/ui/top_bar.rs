@@ -92,8 +92,81 @@ impl JinraiApp {
 
 
     /// Top bar: [Sidebar] [Local Only / ONLINE] [Providers] [Skills] ... [Font] [Theme] ⚡ jinr.ai
+    /// Tight borderless desktop toolbar item (`h(24px)`, `16px` crisp icon + label, crisp active bottom bar).
+    #[inline(never)]
+    fn render_ghost_toolbar_item(
+        id: &'static str,
+        icon: IconName,
+        label: impl Into<SharedString>,
+        active: bool,
+        tooltip_text: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        theme: &Theme,
+    ) -> AnyElement {
+        let tip: SharedString = tooltip_text.into();
+        let lbl: SharedString = label.into();
+        let fg = if active {
+            theme.primary
+        } else {
+            theme.foreground.opacity(0.88)
+        };
+        let bg_idle = if active {
+            theme.primary.opacity(0.14)
+        } else {
+            gpui_kit::transparent_black()
+        };
+        let bg_hover = if active {
+            theme.primary.opacity(0.28)
+        } else {
+            theme.list_hover
+        };
+        let fg_hover = if active {
+            theme.primary
+        } else {
+            theme.foreground
+        };
+        div()
+            .id(id)
+            .test_support()
+            .relative()
+            .flex_shrink_0()
+            .min_h(px(24.))
+            .py(px(1.))
+            .px_1p5()
+            .rounded(px(2.))
+            .bg(bg_idle)
+            .hover(move |s| s.bg(bg_hover).text_color(fg_hover))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1()
+            .tooltip(move |window, cx| build_tooltip(tip.as_ref(), window, cx))
+            .on_click(on_click)
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(4.))
+                        .right(px(4.))
+                        .bottom_0()
+                        .h(px(2.))
+                        .rounded_full()
+                        .bg(theme.primary),
+                )
+            })
+            .child(Icon::new(icon).size(px(15.)).text_color(fg))
+            .child(
+                div()
+                    .text_base()
+                    .when(active, |d| d.font_semibold())
+                    .text_color(fg)
+                    .child(lbl),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let global_on = self.config.providers.global_online;
         let online_amber: Hsla = rgb(0xf59e0b).into();
 
@@ -102,15 +175,15 @@ impl JinraiApp {
             .test_support()
             .flex_shrink_0()
             .w_full()
-            .min_h(px(44.))
-            .px_3()
-            .py_1p5()
+            .min_h(px(32.))
+            .px_1p5()
+            .py_0p5()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_x_3()
-            .gap_y_1p5()
+            .gap_x_1p5()
+            .gap_y_0p5()
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
@@ -119,22 +192,20 @@ impl JinraiApp {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_0p5()
                     .child({
-                        let sidebar_btn = Button::new("toggle-sidebar")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::PanelLeft))
-                            .tooltip(sc_hint(control_tooltip("toggle-sidebar")))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        let sidebar_el = Self::render_ghost_icon_control(
+                            "toggle-sidebar",
+                            IconName::PanelLeft,
+                            self.layout.sidebar_open,
+                            false,
+                            sc_hint(control_tooltip("toggle-sidebar")),
+                            cx.listener(|this, _, _, cx| {
                                 this.toggle_sidebar(cx);
-                            }));
-                        let btn = if self.layout.sidebar_open {
-                            sidebar_btn.primary()
-                        } else {
-                            sidebar_btn
-                        };
-                        self.wrap_kbd_focus(KbdFocusTarget::ToggleSidebarBtn, btn, cx)
+                            }),
+                            &theme,
+                        );
+                        self.wrap_kbd_focus(KbdFocusTarget::ToggleSidebarBtn, sidebar_el, cx)
                     })
                     .child({
                         let q_cnt = self.comfy.queue.len();
@@ -157,20 +228,18 @@ impl JinraiApp {
                                 }
                             )
                         };
-                        let tl_btn = Button::new("toggle-timeline")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::PanelBottom))
-                            .tooltip(tl_tip)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        let tl_el = Self::render_ghost_icon_control(
+                            "toggle-timeline",
+                            IconName::PanelBottom,
+                            self.layout.timeline_open || q_cnt > 0,
+                            false,
+                            tl_tip,
+                            cx.listener(|this, _, window, cx| {
                                 this.toggle_timeline(Some(window), cx);
-                            }));
-                        let btn = if self.layout.timeline_open || q_cnt > 0 {
-                            tl_btn.primary()
-                        } else {
-                            tl_btn
-                        };
-                        self.wrap_kbd_focus(KbdFocusTarget::ToggleTimelineBtn, btn, cx)
+                            }),
+                            &theme,
+                        );
+                        self.wrap_kbd_focus(KbdFocusTarget::ToggleTimelineBtn, tl_el, cx)
                     })
                     .child({
                         let global_tip = if global_on {
@@ -253,29 +322,25 @@ impl JinraiApp {
                                     ),
                             )
                     })
-                    .child({
-                        let btn = Button::new("providers-btn")
-                            .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::PlugZap))
-                            .label("Providers")
-                            .tooltip(sc_hint(control_tooltip("providers-btn")))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.comfy.modal_open {
-                                    this.save_comfy_settings(true, cx);
-                                } else {
-                                    this.open_providers_modal(
-                                        ProvidersModalTab::Llm,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }
-                            }));
-                        if self.comfy.modal_open {
-                            btn.primary()
-                        } else {
-                            btn.outline()
-                        }
-                    })
+                    .child(Self::render_ghost_toolbar_item(
+                        "providers-btn",
+                        IconName::PlugZap,
+                        "Providers",
+                        self.comfy.modal_open,
+                        sc_hint(control_tooltip("providers-btn")),
+                        cx.listener(|this, _, window, cx| {
+                            if this.comfy.modal_open {
+                                this.save_comfy_settings(true, cx);
+                            } else {
+                                this.open_providers_modal(
+                                    ProvidersModalTab::Llm,
+                                    Some(window),
+                                    cx,
+                                );
+                            }
+                        }),
+                        &theme,
+                    ))
                     .child({
                         let auto_count = auto_feature_skills(
                             self.llm.online_enabled,
@@ -289,164 +354,116 @@ impl JinraiApp {
                         } else {
                             "Skills".to_string()
                         };
-                        let btn = Button::new("skills-btn")
-                            .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::Puzzle))
-                            .label(skills_lbl)
-                            .tooltip(sc_hint(control_tooltip("skills-btn")))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        Self::render_ghost_toolbar_item(
+                            "skills-btn",
+                            IconName::Puzzle,
+                            skills_lbl,
+                            self.overlays.skills_modal_open,
+                            sc_hint(control_tooltip("skills-btn")),
+                            cx.listener(|this, _, window, cx| {
                                 this.toggle_skills_modal_in_window(Some(window), cx);
-                            }));
-                        if self.overlays.skills_modal_open {
-                            btn.primary()
-                        } else {
-                            btn.outline()
-                        }
+                            }),
+                            &theme,
+                        )
                     })
-                    .child({
-                        let btn = Button::new("workspace-btn")
-                            .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::Folder))
-                            .label("Workspace")
-                            .tooltip(sc_hint(control_tooltip("workspace-btn")))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_workspace_panel(Some(window), cx);
-                            }));
-                        if self.workspace.panel_open {
-                            btn.primary()
-                        } else {
-                            btn.outline()
-                        }
-                    }),
+                    .child(Self::render_ghost_toolbar_item(
+                        "workspace-btn",
+                        IconName::Folder,
+                        "Workspace",
+                        self.workspace.panel_open,
+                        sc_hint(control_tooltip("workspace-btn")),
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_workspace_panel(Some(window), cx);
+                        }),
+                        &theme,
+                    )),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
-                    .child({
-                        let btn = Button::new("font-modal-btn")
-                            .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::ALargeSmall))
-                            .label("Font")
-                            .tooltip(sc_hint(control_tooltip("font-modal-btn")))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_font_modal(Some(window), cx);
-                            }));
-                        if self.overlays.font_modal_open {
-                            btn.primary()
+                    .gap_0p5()
+                    .child(Self::render_ghost_toolbar_item(
+                        "font-modal-btn",
+                        IconName::ALargeSmall,
+                        "Font",
+                        self.overlays.font_modal_open,
+                        sc_hint(control_tooltip("font-modal-btn")),
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_font_modal(Some(window), cx);
+                        }),
+                        &theme,
+                    ))
+                    .child(Self::render_ghost_toolbar_item(
+                        "toggle-theme",
+                        if self.layout.dark_mode {
+                            IconName::Sun
                         } else {
-                            btn.outline()
-                        }
-                    })
-                    .child(
-                        Button::new("toggle-theme")
-                            .outline()
-                            .large().h(px(28.)).px_2()
-                            .icon(Icon::new(if self.layout.dark_mode {
-                                IconName::Sun
-                            } else {
-                                IconName::Moon
-                            }))
-                            .label(if self.layout.dark_mode { "Light" } else { "Dark" })
-                            .tooltip(sc_hint("Toggle Dark / Light theme (Ctrl+Shift+L)"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_theme_mode(window, cx);
-                            })),
-                    )
-                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                            IconName::Moon
+                        },
+                        if self.layout.dark_mode { "Light" } else { "Dark" },
+                        false,
+                        sc_hint("Toggle Dark / Light theme (Ctrl+Shift+L)"),
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_theme_mode(window, cx);
+                        }),
+                        &theme,
+                    ))
+                    .child(div().w(px(1.)).h(px(16.)).bg(theme.border).mx_0p5())
+                    .child(self.render_workspace_mode_switcher(false, cx))
                     .child({
-                        let zen_btn = Button::new("ws-doc-zen-btn")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(if self.layout.zen_mode {
-                                IconName::Minimize2
-                            } else {
-                                IconName::Leaf
-                            }))
-                            .tooltip(sc_hint(if self.layout.zen_mode {
-                                "Return from Shosai (書斎) Mode (Ctrl+Alt+Z / F11)"
-                            } else {
-                                "Shosai (書斎) Writing Mode (Ctrl+Alt+Z / F11)"
-                            }))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_zen_mode(window, cx);
-                            }));
-                        let kobo_btn = Button::new("top-bar-kobo-btn")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::PencilSparkles))
-                            .tooltip(sc_hint(if self.layout.kobo_mode {
-                                "Return from Kōbō (工房) Mode (Ctrl+Alt+K)"
-                            } else {
-                                "Kōbō (工房) Media Mode — Mask, Outpaint, Crop, Cutout, Edit (Ctrl+Alt+K)"
-                            }))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_kobo_mode(window, cx);
-                            }));
-                        let doc_btn = Button::new("toggle-doc")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::PanelRight))
-                            .tooltip(sc_hint(if self.layout.kobo_mode {
+                        let doc_active = if self.layout.kobo_mode {
+                            self.kobo.inspector_open
+                        } else {
+                            self.layout.doc_col_open
+                        };
+                        let doc_el = Self::render_ghost_icon_control(
+                            "toggle-doc",
+                            IconName::PanelRight,
+                            doc_active,
+                            false,
+                            sc_hint(if self.layout.kobo_mode {
                                 "Toggle Kōbō Inspector & Prompt Dock (Alt+D)"
                             } else {
                                 control_tooltip("toggle-doc")
-                            }))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            }),
+                            cx.listener(|this, _, _, cx| {
                                 if this.layout.kobo_mode {
                                     this.kobo.inspector_open = !this.kobo.inspector_open;
                                     cx.notify();
                                 } else {
                                     this.toggle_doc_column(cx);
                                 }
-                            }));
-                        let collage_btn = Button::new("toggle-collage-btn")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Images))
-                            .tooltip(sc_hint(control_tooltip("toggle-collage-btn")))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            }),
+                            &theme,
+                        );
+                        let collage_el = Self::render_ghost_icon_control(
+                            "toggle-collage-btn",
+                            IconName::Images,
+                            self.layout.collage_mode,
+                            false,
+                            sc_hint(control_tooltip("toggle-collage-btn")),
+                            cx.listener(|this, _, _, cx| {
                                 this.toggle_collage_layout(cx);
-                            }));
+                            }),
+                            &theme,
+                        );
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .child(if self.layout.zen_mode {
-                                zen_btn.primary()
-                            } else {
-                                zen_btn
-                            })
-                            .child(if self.layout.kobo_mode {
-                                kobo_btn.primary()
-                            } else {
-                                kobo_btn
-                            })
-                            .child(if if self.layout.kobo_mode {
-                                self.kobo.inspector_open
-                            } else {
-                                self.layout.doc_col_open
-                            } {
-                                doc_btn.primary()
-                            } else {
-                                doc_btn
-                            })
-                            .child(if self.layout.collage_mode {
-                                collage_btn.primary()
-                            } else {
-                                collage_btn
-                            })
+                            .gap_0p5()
+                            .child(doc_el)
+                            .when(!self.layout.kobo_mode, |row| row.child(collage_el))
                     })
-                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                    .child(div().w(px(1.)).h(px(16.)).bg(theme.border).mx_0p5())
                     .child(
                         div()
                             .id("brand-shortcuts")
                             .test_support()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(2.))
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.list_hover))
                             .flex()
@@ -482,6 +499,90 @@ impl JinraiApp {
             )
     }
 
+
+    /// Unified persistent 3-way Workspace Mode Switcher (`Chat | Shosai | Kōbō`) rendered as a
+    /// seamless borderless segmented trough (zero nested button borders!).
+    pub(crate) fn render_workspace_mode_switcher(
+        &self,
+        in_shosai_header: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mode = self.current_workspace_layout_mode();
+        let chat_id = if in_shosai_header {
+            "zen-exit-btn"
+        } else {
+            "top-bar-chat-btn"
+        };
+        let shosai_id = if in_shosai_header {
+            "zen-mode-shosai-btn"
+        } else {
+            "ws-doc-zen-btn"
+        };
+        let kobo_id = if in_shosai_header {
+            "zen-mode-kobo-btn"
+        } else {
+            "top-bar-kobo-btn"
+        };
+
+        div()
+            .id(if in_shosai_header {
+                "shosai-workspace-mode-switcher"
+            } else {
+                "workspace-mode-switcher"
+            })
+            .test_support()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(1.))
+            .p(px(1.))
+            .rounded(px(2.))
+            .bg(theme.secondary.opacity(0.5))
+            .child(Self::render_ghost_icon_control(
+                chat_id,
+                IconName::MessageSquareText,
+                mode == WorkspaceLayoutMode::Chat,
+                false,
+                sc_hint("Chat Mode — Main conversation & workspace"),
+                cx.listener(|this, _, window, cx| {
+                    this.switch_workspace_mode(WorkspaceLayoutMode::Chat, window, cx);
+                }),
+                &theme,
+            ))
+            .child(Self::render_ghost_icon_control(
+                shosai_id,
+                IconName::Leaf,
+                mode == WorkspaceLayoutMode::Shosai,
+                false,
+                sc_hint("Shosai (書斎) Writing Mode (Ctrl+Alt+Z / F11)"),
+                cx.listener(|this, _, window, cx| {
+                    if this.layout.zen_mode {
+                        this.switch_workspace_mode(WorkspaceLayoutMode::Chat, window, cx);
+                    } else {
+                        this.switch_workspace_mode(WorkspaceLayoutMode::Shosai, window, cx);
+                    }
+                }),
+                &theme,
+            ))
+            .child(Self::render_ghost_icon_control(
+                kobo_id,
+                IconName::PencilSparkles,
+                mode == WorkspaceLayoutMode::Kobo,
+                false,
+                sc_hint(
+                    "Kōbō (工房) Media Mode — Local Finish, Mask, Outpaint, Crop, Cutout, Edit (Ctrl+Alt+K)",
+                ),
+                cx.listener(|this, _, window, cx| {
+                    if this.layout.kobo_mode {
+                        this.switch_workspace_mode(WorkspaceLayoutMode::Chat, window, cx);
+                    } else {
+                        this.switch_workspace_mode(WorkspaceLayoutMode::Kobo, window, cx);
+                    }
+                }),
+                &theme,
+            ))
+    }
 
     /// Computes a font-size-aware pixel width for a `PickerKind` trigger so the full active label
     /// (e.g. `"qwen-pose-quality"`, `"16:9 ✦"`, `"1.0 MP ✦"`) has breathing room and never
@@ -688,23 +789,651 @@ impl JinraiApp {
     /// Model bar matching ollama-gui 1:1:
     /// Left: icon-only microchip Preload (Alt+P) + expanding Model dropdown (Alt+M)
     /// Right: [Database] Ctx dropdown, [Thermometer] Temp dropdown, [Repeat] Rep dropdown, [RefreshCw]
+    /// Calm, exact-34px Kōbō context bar for purely local tools (`Inspect`, `Crop`,
+    /// `Tone & Color`, `Detail & Optics`, `Geometry`, `Retouch`). Keeps the exact height of
+    /// `jinrai-comfy-bar` / `jinrai-llm-bar` (zero vertical layout shift when switching tools!)
+    /// without displaying irrelevant ComfyUI Inpaint workflow controls.
+    #[inline(never)]
+    fn render_kobo_local_context_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tool = self.kobo.tool;
+        let (tool_icon, tool_label) = match tool {
+            KoboTool::Pan => (IconName::Hand, "Local · Inspect"),
+            KoboTool::Crop => (IconName::Crop, "Local · Crop"),
+            KoboTool::ToneColor => (IconName::Palette, "Local · Tone & Color"),
+            KoboTool::DetailOptics => (IconName::Aperture, "Local · Detail & Optics"),
+            KoboTool::Geometry => (IconName::Rotate3d, "Local · Transform"),
+            KoboTool::CloneStamp => (IconName::Stamp, "Local · Clone Stamp"),
+            KoboTool::DodgeBurn => (IconName::Sun, "Local · Dodge / Burn"),
+            KoboTool::SoftenSharpen => (IconName::Feather, "Local · Sharpen / Soften"),
+            _ => (IconName::SlidersHorizontal, "Local"),
+        };
+
+        let img_summary = if let Some((nw, nh)) = self.kobo.natural_size.filter(|(w, h)| *w > 0 && *h > 0) {
+            fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+                while b != 0 {
+                    let t = a % b;
+                    a = b;
+                    b = t;
+                }
+                a.max(1)
+            }
+            let g = gcd_u32(nw, nh);
+            let (aw, ah) = (nw / g, nh / g);
+            let ar_str = if aw <= 32 && ah <= 32 {
+                format!("{aw}:{ah}")
+            } else {
+                format!("{:.2}:1", nw as f32 / nh as f32)
+            };
+            let alpha_tag = if self.kobo.has_alpha { " · Alpha" } else { "" };
+            format!("{} · {nw}×{nh} ({ar_str}){alpha_tag}", self.kobo.filename)
+        } else if !self.kobo.filename.is_empty() {
+            self.kobo.filename.clone()
+        } else {
+            "No image loaded".to_string()
+        };
+
+        let warm_wf = self.comfy.warm_workflow_stem.clone();
+        let warm_flushing = self.comfy.vram_flushing;
+
+        div()
+            .id("kobo-local-context-bar")
+            .test_support()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(34.))
+            .px_1p5()
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("kobo-local-bar-badge")
+                            .test_support()
+                            .flex_shrink_0()
+                            .h(px(26.))
+                            .px_2()
+                            .rounded(px(3.))
+                            .bg(theme.primary.opacity(0.12))
+                            .border_1()
+                            .border_color(theme.primary.opacity(0.35))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(theme.primary)
+                            .child(Icon::new(tool_icon).size(px(14.)).text_color(theme.primary))
+                            .child(tool_label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(img_summary),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when(tool == KoboTool::ToneColor, |row| {
+                        row.child(
+                            div()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Auto-Grade"),
+                        )
+                        .child(
+                            div()
+                                .id("kobo-local-vision-model-wrap")
+                                .w(px(220.))
+                                .child(self.render_picker_trigger(
+                                    PickerKind::Model,
+                                    "kobo-local-vision-model-select",
+                                    "Vision Model…",
+                                    false,
+                                    cx,
+                                )),
+                        )
+                    })
+                    .when(warm_wf.is_some() || warm_flushing, |row| {
+                        let lbl = if warm_flushing {
+                            "Unloading…".to_string()
+                        } else {
+                            format!("Loaded: {}", warm_wf.as_deref().unwrap_or("Workflow"))
+                        };
+                        row.child(
+                            div()
+                                .id("kobo-vram-warm-btn")
+                                .test_support()
+                                .flex_shrink_0()
+                                .px_2()
+                                .py(px(2.))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme.warning.opacity(0.65))
+                                .bg(theme.warning.opacity(0.12))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_base()
+                                .text_color(theme.warning)
+                                .tooltip(|window, cx| {
+                                    build_tooltip(
+                                        "Workflow kept loaded — consecutive renders skip reloads.\nClick to unload right now.",
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.kobo_flush_warm_vram_if_needed("manual flush", cx);
+                                }))
+                                .child(Icon::new(IconName::Flame).xsmall())
+                                .child(lbl),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn render_kobo_intent_model_bar(
+        &self,
+        bar_mode: ModelBarMode,
+        unified_mode_btn: AnyElement,
+        comfy_srv_tip: String,
+        wf_picker_kind: PickerKind,
+        wf_placeholder: &'static str,
+        wf_tip: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let is_create_bar = matches!(bar_mode, ModelBarMode::Comfy | ModelBarMode::ComfyPose);
+        let is_edit_bar = bar_mode == ModelBarMode::ComfyEdit;
+        let is_inpaint_bar = bar_mode == ModelBarMode::ComfyInpaint;
+        let is_erase_tool = self.kobo.tool == KoboTool::Erase;
+        let is_cutout_bar = bar_mode == ModelBarMode::ComfyCutout;
+        let is_upscale_bar = bar_mode == ModelBarMode::ComfyUpscale;
+        let active_bar_wf = self.active_bar_workflow_summary();
+        let is_promptless_erase = is_erase_tool
+            && active_bar_wf
+                .as_ref()
+                .is_some_and(|w| w.info.is_promptless_inpaint());
+        let is_masked_qwen = self.kobo.tool == KoboTool::Mask
+            && active_bar_wf
+                .as_ref()
+                .is_some_and(|w| w.info.qwen_edit_encoder_id.is_some());
+
+        let denoise_eff = self.config.comfyui.denoise;
+        let wf_default_denoise = if self.kobo.tool == KoboTool::Mask && is_masked_qwen {
+            Some(1.0)
+        } else if self.kobo.tool == KoboTool::Mask {
+            Some(0.88)
+        } else {
+            active_bar_wf
+                .as_ref()
+                .and_then(|w| w.info.defaults.denoise)
+                .map(|v| v as f32)
+        };
+        let denoise_val = denoise_eff.or(wf_default_denoise).unwrap_or(0.74);
+        let denoise_label = if denoise_eff.is_some() {
+            format!("{denoise_val:.2}")
+        } else {
+            format!("{denoise_val:.2} {AUTO_SYMBOL}")
+        };
+        let seed_locked = self.kobo.seed_locked;
+        let locked_seed_val = self.kobo.locked_seed;
+        let seed_tip = if seed_locked {
+            match locked_seed_val {
+                Some(s) => format!("Seed locked: {s} — click to unlock random seeds"),
+                None => "Seed lock armed — will lock onto next rendered seed".to_string(),
+            }
+        } else {
+            "Seed unlocked (random each render) — click to lock current seed".to_string()
+        };
+        let warm_wf = self.comfy.warm_workflow_stem.clone();
+        let warm_flushing = self.comfy.vram_flushing;
+        let sliders_open = self.kobo.sliders_popover_open;
+        let sliders_bounds = self.kobo.sliders_trigger_bounds.clone();
+        let has_adv_overrides = self.config.comfyui.steps.is_some()
+            || self.config.comfyui.cfg.is_some()
+            || self.config.comfyui.sampler_name.is_some()
+            || self.config.comfyui.scheduler.is_some();
+
+        let (eff_neg, neg_src) = self.effective_negative_prompt_display();
+        let neg_supported = self.active_bar_workflow_summary().is_none()
+            || self.active_workflow_supports_negative();
+        let has_neg_override = self.config.comfyui.negative_prompt.is_some()
+            || self.comfy.active_negative.is_some();
+        let neg_tip = if !neg_supported {
+            "Negative prompt (Alt+Shift+N)\nWorkflow has no negative input — click to inspect"
+                .to_string()
+        } else if let Some(ref neg) = eff_neg {
+            format!(
+                "Negative prompt ({neg_src} • Alt+Shift+N)\n{}",
+                wrap_tooltip_text(neg, TOOLTIP_MAX_COLS, 3)
+            )
+        } else {
+            "Negative prompt (Default ✦ • Alt+Shift+N)\nClick to set workflow or session override"
+                .to_string()
+        };
+
+        div()
+            .id("jinrai-comfy-bar")
+            .test_support()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(34.))
+            .px_1p5()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_1p5()
+                    .gap_y_0p5()
+                    .child(unified_mode_btn)
+                    .child(
+                        div()
+                            .id("comfy-bar-select-wrap")
+                            .test_support()
+                            .flex_1()
+                            .min_w(px(110.))
+                            .max_w(px(220.))
+                            .tooltip(move |window, cx| build_tooltip(&comfy_srv_tip, window, cx))
+                            .child(self.render_picker_trigger(
+                                PickerKind::ComfyBar,
+                                "comfy-bar-select",
+                                "ComfyUI…",
+                                false,
+                                cx,
+                            )),
+                    )
+                    .child(Self::render_ghost_icon_control(
+                        "comfy-bar-reload-btn",
+                        IconName::RefreshCw,
+                        false,
+                        false,
+                        compact_tooltip(format!(
+                            "Reload ComfyUI workflows from\n{}",
+                            display_config_subpath("comfy-workflows")
+                        )),
+                        cx.listener(|this, _, _, cx| {
+                            this.reload_comfy_workflows(cx);
+                        }),
+                        &theme,
+                    ))
+                    .child({
+                        div()
+                            .id("comfy-bar-wf-wrap")
+                            .flex_1()
+                            .min_w(px(140.))
+                            .max_w(px(380.))
+                            .tooltip(move |window, cx| build_tooltip(&wf_tip, window, cx))
+                            .child(self.render_picker_trigger(
+                                wf_picker_kind,
+                                "comfy-wf-select",
+                                wf_placeholder,
+                                false,
+                                cx,
+                            ))
+                    })
+                    .when((is_inpaint_bar && !is_erase_tool) || is_edit_bar, |bar| {
+                        let pct = ((denoise_val - 0.15) / 0.85).clamp(0.0, 1.0);
+                        let is_override = denoise_eff.is_some();
+                        let bar_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+                        let bb_pre = bar_bounds.clone();
+                        let bb_down = bar_bounds.clone();
+                        bar.child(
+                            div()
+                                .id("kobo-intent-strength-wrap")
+                                .test_support()
+                                .flex_shrink_0()
+                                .w(px(144.))
+                                .child(
+                                    div()
+                                        .id("kobo-strength-control")
+                                        .test_support()
+                                        .relative()
+                                        .w_full()
+                                        .min_h(px(26.))
+                                        .py(px(1.))
+                                        .rounded(px(2.))
+                                        .bg(theme.secondary.opacity(0.75))
+                                        .hover(|s| s.bg(theme.list_hover))
+                                        .overflow_hidden()
+                                        .cursor_ew_resize()
+                                        .on_prepaint(move |b, _, _| bb_pre.set(b))
+                                        .on_scroll(cx.listener(
+                                            |this, ev: &ScrollEvent, window, cx| {
+                                                if let Some(dir) = kobo_wheel_step_dir(ev, window) {
+                                                    let step =
+                                                        if ev.modifiers.shift { 0.01 } else { 0.05 };
+                                                    let cur = this
+                                                        .config
+                                                        .comfyui
+                                                        .denoise
+                                                        .or_else(|| {
+                                                            let active = this.active_bar_workflow_summary();
+                                                            if this.kobo.tool == KoboTool::Mask {
+                                                                if active
+                                                                    .as_ref()
+                                                                    .is_some_and(|w| {
+                                                                        w.info
+                                                                            .qwen_edit_encoder_id
+                                                                            .is_some()
+                                                                    })
+                                                                {
+                                                                    Some(1.0)
+                                                                } else {
+                                                                    Some(0.88)
+                                                                }
+                                                            } else {
+                                                                active
+                                                                    .and_then(|w| {
+                                                                        w.info.defaults.denoise
+                                                                    })
+                                                                    .map(|v| v as f32)
+                                                            }
+                                                        })
+                                                        .unwrap_or(0.74);
+                                                    let next =
+                                                        ((cur + dir * step) * 100.0).round() / 100.0;
+                                                    this.config.comfyui.denoise =
+                                                        Some(next.clamp(0.15, 1.0));
+                                                    this.persist_active_comfy_workflow_profile();
+                                                    cx.notify();
+                                                }
+                                                cx.stop_propagation();
+                                            },
+                                        ))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                                this.kobo.focus_handle.focus(window, cx);
+                                                if ev.click_count >= 2 {
+                                                    this.kobo.active_slider_drag = None;
+                                                    this.config.comfyui.denoise = None;
+                                                    this.persist_active_comfy_workflow_profile();
+                                                    cx.notify();
+                                                    cx.stop_propagation();
+                                                    return;
+                                                }
+                                                let b = bb_down.get();
+                                                let bw: f32 = b.size.width.into();
+                                                if bw > 4.0 {
+                                                    let lx: f32 = (ev.position.x - b.origin.x).into();
+                                                    let t = (lx / bw).clamp(0.0, 1.0);
+                                                    let raw = 0.15 + t * 0.85;
+                                                    let snapped =
+                                                        ((raw / 0.05).round() * 0.05).clamp(0.15, 1.0);
+                                                    this.kobo.active_slider_drag =
+                                                        Some(KoboSliderDragState {
+                                                            bounds: b,
+                                                            min: 0.15,
+                                                            max: 1.0,
+                                                            step: 0.05,
+                                                            kind: KoboSliderDragKind::DenoiseStrength,
+                                                        });
+                                                    this.kobo_apply_slider_value(
+                                                        &KoboSliderDragKind::DenoiseStrength,
+                                                        snapped,
+                                                        cx,
+                                                    );
+                                                }
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left_0()
+                                                .w(relative(pct))
+                                                .bg(if is_override {
+                                                    theme.primary.opacity(0.24)
+                                                } else {
+                                                    theme.foreground.opacity(0.08)
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .top(px(2.))
+                                                .bottom(px(2.))
+                                                .left(relative(pct))
+                                                .ml(px(-1.))
+                                                .w(px(2.))
+                                                .rounded_full()
+                                                .bg(if is_override {
+                                                    theme.primary
+                                                } else {
+                                                    theme.muted_foreground.opacity(0.5)
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .size_full()
+                                                .px_2()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child("Strength"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("kobo-strength-reset-btn")
+                                                        .test_support()
+                                                        .px_1()
+                                                        .rounded(px(2.))
+                                                        .hover(|s| s.bg(theme.primary.opacity(0.16)))
+                                                        .cursor_pointer()
+                                                        .text_base()
+                                                        .font_medium()
+                                                        .text_color(if is_override {
+                                                            theme.primary
+                                                        } else {
+                                                            theme.foreground
+                                                        })
+                                                        .tooltip(|window, cx| {
+                                                            build_tooltip(
+                                                                "Denoise / Strength — drag bar or scroll wheel (Shift = fine) · click value to reset (✦)",
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(|this, _, window, cx| {
+                                                                this.kobo.focus_handle.focus(window, cx);
+                                                                this.kobo.active_slider_drag = None;
+                                                                this.config.comfyui.denoise = None;
+                                                                this.persist_active_comfy_workflow_profile();
+                                                                cx.notify();
+                                                                cx.stop_propagation();
+                                                            }),
+                                                        )
+                                                        .child(denoise_label),
+                                                ),
+                                        ),
+                                ),
+                        )
+                    })
+                    .when(!is_cutout_bar && !is_upscale_bar && !is_promptless_erase, |bar| {
+                        bar.child(Self::render_ghost_icon_control(
+                            "kobo-seed-lock-btn",
+                            if seed_locked {
+                                IconName::Lock
+                            } else {
+                                IconName::LockOpen
+                            },
+                            seed_locked,
+                            false,
+                            seed_tip,
+                            cx.listener(|this, _, _, cx| {
+                                this.kobo.seed_locked = !this.kobo.seed_locked;
+                                if this.kobo.seed_locked {
+                                    if this.kobo.locked_seed.is_none() {
+                                        this.kobo.locked_seed = this
+                                            .kobo
+                                            .timeline
+                                            .as_ref()
+                                            .and_then(|tl| tl.active_node())
+                                            .and_then(|n| n.op.seed());
+                                    }
+                                    let msg = match this.kobo.locked_seed {
+                                        Some(s) => format!("Locked Kōbō seed: {s}"),
+                                        None => "Seed lock armed for next render".to_string(),
+                                    };
+                                    this.status_text = SharedString::from(msg);
+                                } else {
+                                    this.kobo.locked_seed = None;
+                                    this.status_text =
+                                        SharedString::from("Unlocked Kōbō seed (random)");
+                                }
+                                cx.notify();
+                            }),
+                            &theme,
+                        ))
+                    })
+                    .when(
+                        is_create_bar
+                            || is_edit_bar
+                            || (is_inpaint_bar && !is_erase_tool && !is_masked_qwen),
+                        |bar| {
+                        bar.child(
+                            div()
+                                .flex_shrink_0()
+                                .opacity(if neg_supported { 1.0 } else { 0.5 })
+                                .child(Self::render_ghost_icon_control(
+                                    "comfy-neg-btn",
+                                    IconName::CircleMinus,
+                                    has_neg_override,
+                                    false,
+                                    compact_tooltip(sc_hint(&neg_tip)),
+                                    cx.listener(|this, _, window, cx| {
+                                        this.open_negative_prompt_popover(
+                                            NegativePromptScope::Workflow,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                    &theme,
+                                )),
+                        )
+                    })
+                    .when(!is_cutout_bar && !is_promptless_erase, |bar| {
+                        bar.child(
+                            div()
+                                .flex_shrink_0()
+                                .on_prepaint(move |b, _, _| {
+                                    sliders_bounds.set(b);
+                                })
+                                .child(Self::render_ghost_icon_control(
+                                    "kobo-sliders-btn",
+                                    IconName::SlidersHorizontal,
+                                    sliders_open || has_adv_overrides,
+                                    false,
+                                    "Advanced workflow controls (Steps · CFG · Sampler · Scheduler · Aspect · MP · Batch)",
+                                    cx.listener(|this, _, _, cx| {
+                                        this.kobo.sliders_popover_open =
+                                            !this.kobo.sliders_popover_open;
+                                        if this.kobo.sliders_popover_open {
+                                            this.kobo.export_popover_open = false;
+                                            this.kobo.vision_reader_open = false;
+                                            this.overlays.active_picker = None;
+                                        }
+                                        cx.notify();
+                                    }),
+                                    &theme,
+                                )),
+                        )
+                    }),
+            )
+            .when(warm_wf.is_some() || warm_flushing, |row| {
+                let lbl = if warm_flushing {
+                    "Unloading…".to_string()
+                } else {
+                    format!("Loaded: {}", warm_wf.as_deref().unwrap_or("Workflow"))
+                };
+                row.child(
+                    div()
+                        .id("kobo-vram-warm-btn")
+                        .test_support()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.warning.opacity(0.65))
+                        .bg(theme.warning.opacity(0.12))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_base()
+                        .text_color(theme.warning)
+                        .tooltip(|window, cx| {
+                            build_tooltip(
+                                "Workflow kept loaded — consecutive renders skip reloads.\nAuto-unloads on workflow switch, leaving Kōbō, Chat turns, or 90s idle.\nClick to unload right now.",
+                                window,
+                                cx,
+                            )
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.kobo_flush_warm_vram_if_needed("manual flush", cx);
+                        }))
+                        .child(Icon::new(IconName::Flame).xsmall())
+                        .child(lbl),
+                )
+            })
+            .into_any_element()
+    }
+
+    #[inline(never)]
     pub(crate) fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let caps = self.active_provider_capabilities();
         let refresh_tip = if self.llm.models.is_empty() {
-            if caps.supports_gpu_telemetry {
-                "Refresh models & GPU VRAM (F5)".to_string()
-            } else {
-                "Refresh models (F5)".to_string()
-            }
+            "Refresh models (F5)".to_string()
         } else {
             format!(
-                "Refresh models{} (F5 — {} {})",
-                if caps.supports_gpu_telemetry {
-                    " & GPU VRAM"
-                } else {
-                    ""
-                },
+                "Refresh models (F5 — {} {})",
                 self.llm.models.len(),
                 if self.llm.models.len() == 1 {
                     "model"
@@ -768,17 +1497,85 @@ impl JinraiApp {
             rep_auto_btn
         };
 
+        if self.layout.kobo_mode
+            && matches!(
+                self.kobo.tool,
+                KoboTool::Pan
+                    | KoboTool::Crop
+                    | KoboTool::ToneColor
+                    | KoboTool::DetailOptics
+                    | KoboTool::Geometry
+                    | KoboTool::CloneStamp
+                    | KoboTool::DodgeBurn
+                    | KoboTool::SoftenSharpen
+            )
+        {
+            return self.render_kobo_local_context_bar(cx);
+        }
+
         let bar_mode = self.layout.model_bar_mode;
         let is_comfy_bar = bar_mode.is_comfy();
-        let (mode_badge_icon, mode_badge_label, mode_badge_inner_id) = match bar_mode {
-            ModelBarMode::Llm => (Icon::new(IconName::MessageSquareText), "Chat", "llm-bar-mode-badge"),
-            ModelBarMode::Comfy => (Icon::new(IconName::Paintbrush), "Create", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyEdit => (Icon::new(IconName::Pencil), "Edit", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyPose => (pose_icon(), "Pose", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyInpaint => (Icon::new(IconName::Brush), "Inpaint", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyCutout => (Icon::new(IconName::Scissors), "Cutout", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyUpscale => (Icon::new(IconName::Scaling), "Upscale", "comfy-bar-mode-badge"),
-        };
+        let (mode_badge_icon, mode_badge_label, mode_badge_inner_id) =
+            if self.layout.kobo_mode && is_comfy_bar {
+                match self.kobo.tool {
+                    KoboTool::Erase => (Icon::new(IconName::Eraser), "Erase", "comfy-bar-mode-badge"),
+                    KoboTool::Outpaint => {
+                        (Icon::new(IconName::Expand), "Outpaint", "comfy-bar-mode-badge")
+                    }
+                    KoboTool::Mask => (Icon::new(IconName::Brush), "Inpaint", "comfy-bar-mode-badge"),
+                    KoboTool::Edit => (Icon::new(IconName::Pencil), "Edit", "comfy-bar-mode-badge"),
+                    KoboTool::Pose => (pose_icon(), "Pose", "comfy-bar-mode-badge"),
+                    KoboTool::Cutout => {
+                        (Icon::new(IconName::Scissors), "Cutout", "comfy-bar-mode-badge")
+                    }
+                    KoboTool::Upscale => {
+                        (Icon::new(IconName::Scaling), "Upscale", "comfy-bar-mode-badge")
+                    }
+                    _ => match bar_mode {
+                        ModelBarMode::Comfy => {
+                            (Icon::new(IconName::Paintbrush), "Create", "comfy-bar-mode-badge")
+                        }
+                        ModelBarMode::ComfyEdit => {
+                            (Icon::new(IconName::Pencil), "Edit", "comfy-bar-mode-badge")
+                        }
+                        ModelBarMode::ComfyPose => (pose_icon(), "Pose", "comfy-bar-mode-badge"),
+                        ModelBarMode::ComfyInpaint => {
+                            (Icon::new(IconName::Brush), "Inpaint", "comfy-bar-mode-badge")
+                        }
+                        ModelBarMode::ComfyCutout => {
+                            (Icon::new(IconName::Scissors), "Cutout", "comfy-bar-mode-badge")
+                        }
+                        ModelBarMode::ComfyUpscale => {
+                            (Icon::new(IconName::Scaling), "Upscale", "comfy-bar-mode-badge")
+                        }
+                        ModelBarMode::Llm => {
+                            (Icon::new(IconName::MessageSquareText), "Chat", "llm-bar-mode-badge")
+                        }
+                    },
+                }
+            } else {
+                match bar_mode {
+                    ModelBarMode::Llm => {
+                        (Icon::new(IconName::MessageSquareText), "Chat", "llm-bar-mode-badge")
+                    }
+                    ModelBarMode::Comfy => {
+                        (Icon::new(IconName::Paintbrush), "Create", "comfy-bar-mode-badge")
+                    }
+                    ModelBarMode::ComfyEdit => {
+                        (Icon::new(IconName::Pencil), "Edit", "comfy-bar-mode-badge")
+                    }
+                    ModelBarMode::ComfyPose => (pose_icon(), "Pose", "comfy-bar-mode-badge"),
+                    ModelBarMode::ComfyInpaint => {
+                        (Icon::new(IconName::Brush), "Inpaint", "comfy-bar-mode-badge")
+                    }
+                    ModelBarMode::ComfyCutout => {
+                        (Icon::new(IconName::Scissors), "Cutout", "comfy-bar-mode-badge")
+                    }
+                    ModelBarMode::ComfyUpscale => {
+                        (Icon::new(IconName::Scaling), "Upscale", "comfy-bar-mode-badge")
+                    }
+                }
+            };
         let unified_mode_btn = {
             let next_mode = bar_mode.next();
             let tip = sc_hint(&format!(
@@ -841,19 +1638,27 @@ impl JinraiApp {
                 active_comfy.scope_badge(),
                 active_comfy.url
             ));
-            let (wf_picker_kind, wf_placeholder) = match bar_mode {
-                ModelBarMode::ComfyEdit => (PickerKind::ComfyEditWorkflow, "Edit Workflow…"),
-                ModelBarMode::ComfyPose => (PickerKind::ComfyPoseWorkflow, "Pose Workflow…"),
-                ModelBarMode::ComfyInpaint => {
-                    (PickerKind::ComfyInpaintWorkflow, "Inpaint Workflow…")
+            let (wf_picker_kind, wf_placeholder) = if self.layout.kobo_mode
+                && self.kobo.tool == KoboTool::Erase
+            {
+                (PickerKind::ComfyEraseWorkflow, "Erase Workflow…")
+            } else if self.layout.kobo_mode && self.kobo.tool == KoboTool::Outpaint {
+                (PickerKind::ComfyOutpaintWorkflow, "Outpaint Workflow…")
+            } else {
+                match bar_mode {
+                    ModelBarMode::ComfyEdit => (PickerKind::ComfyEditWorkflow, "Edit Workflow…"),
+                    ModelBarMode::ComfyPose => (PickerKind::ComfyPoseWorkflow, "Pose Workflow…"),
+                    ModelBarMode::ComfyInpaint => {
+                        (PickerKind::ComfyInpaintWorkflow, "Inpaint Workflow…")
+                    }
+                    ModelBarMode::ComfyCutout => {
+                        (PickerKind::ComfyCutoutWorkflow, "Cutout Workflow…")
+                    }
+                    ModelBarMode::ComfyUpscale => {
+                        (PickerKind::ComfyUpscaleWorkflow, "Upscale Workflow…")
+                    }
+                    _ => (PickerKind::ComfyWorkflow, "Create Workflow…"),
                 }
-                ModelBarMode::ComfyCutout => {
-                    (PickerKind::ComfyCutoutWorkflow, "Cutout Workflow…")
-                }
-                ModelBarMode::ComfyUpscale => {
-                    (PickerKind::ComfyUpscaleWorkflow, "Upscale Workflow…")
-                }
-                _ => (PickerKind::ComfyWorkflow, "Create Workflow…"),
             };
             let wf_tip = self
                 .active_bar_workflow_summary()
@@ -870,18 +1675,33 @@ impl JinraiApp {
             let is_inpaint_bar = bar_mode == ModelBarMode::ComfyInpaint;
             let is_cutout_bar = bar_mode == ModelBarMode::ComfyCutout;
             let is_upscale_bar = bar_mode == ModelBarMode::ComfyUpscale;
+
+            // Phase 1.6A Intent-First Kōbō Top Bar: clean inline Workflow · Strength (Denoise) ·
+            // Seed Lock · Negative · Warm VRAM indicator + compact `Sliders` popover for advanced
+            // Steps / CFG / Sampler / Scheduler / Aspect / MP / Batch!
+            if self.layout.kobo_mode {
+                return self.render_kobo_intent_model_bar(
+                    bar_mode,
+                    unified_mode_btn.into_any_element(),
+                    comfy_srv_tip,
+                    wf_picker_kind,
+                    wf_placeholder,
+                    wf_tip,
+                    cx,
+                );
+            }
             return div()
                 .id("jinrai-comfy-bar")
                 .test_support()
                 .flex_shrink_0()
                 .w_full()
-                .min_h(px(38.))
-                .px_3()
-                .py_1()
+                .min_h(px(34.))
+                .px_1p5()
+                .py_0p5()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_2()
+                .gap_1()
                 .bg(theme.background)
                 .border_b_1()
                 .border_color(theme.border)
@@ -892,8 +1712,8 @@ impl JinraiApp {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_x_2()
-                        .gap_y_1()
+                        .gap_x_1p5()
+                        .gap_y_0p5()
                         .child(unified_mode_btn)
                         .child(
                             div()
@@ -1311,13 +2131,13 @@ impl JinraiApp {
             .test_support()
             .flex_shrink_0()
             .w_full()
-            .min_h(px(38.))
-            .px_3()
-            .py_1()
+            .min_h(px(34.))
+            .px_1p5()
+            .py_0p5()
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap_1()
             .bg(theme.background)
             .border_b_1()
             .border_color(theme.border)
@@ -1329,8 +2149,8 @@ impl JinraiApp {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x_2()
-                    .gap_y_1()
+                    .gap_x_1p5()
+                    .gap_y_0p5()
                     .child(unified_mode_btn)
                     .child(
                         div().min_w(px(150.)).max_w(px(220.)).flex_shrink_0().child(
@@ -1354,7 +2174,7 @@ impl JinraiApp {
                             })),
                     )
                     .child(
-                        div().flex_1().min_w(px(160.)).max_w(px(320.)).child(
+                        div().flex_1().min_w(px(180.)).max_w(px(520.)).child(
                             self.render_picker_trigger(
                                 PickerKind::Model,
                                 "model-select",
@@ -1370,7 +2190,7 @@ impl JinraiApp {
                                 .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Microchip))
-                                .tooltip(sc_hint("Preload selected model into VRAM (Alt+P — uses current Ctx)"))
+                                .tooltip(sc_hint("Preload selected model (Alt+P — uses current Ctx)"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.preload_model(cx);
                                 })),
@@ -1487,19 +2307,17 @@ impl JinraiApp {
         let success = cx.theme().success;
         let md_on = self.results.markdown_formatted;
 
-        let find_btn = Button::new("toggle-find")
-            .outline()
-            .xsmall()
-            .icon(Icon::new(IconName::Search))
-            .tooltip(sc_hint(control_tooltip("toggle-find")))
-            .on_click(cx.listener(|this, _, window, cx| {
+        let find_btn = Self::render_ghost_icon_control(
+            "toggle-find",
+            IconName::Search,
+            self.results.find_bar_open,
+            false,
+            sc_hint(control_tooltip("toggle-find")),
+            cx.listener(|this, _, window, cx| {
                 this.open_find_bar(Some(window), cx);
-            }));
-        let find_btn = if self.results.find_bar_open {
-            find_btn.primary()
-        } else {
-            find_btn
-        };
+            }),
+            cx.theme(),
+        );
 
         let est_tokens = self.llm.last_prompt_tokens.unwrap_or_else(|| {
             let base = estimate_llm_context_tokens(&self.turns);
@@ -1561,20 +2379,17 @@ impl JinraiApp {
             ),
         });
 
-        let compact_btn = Button::new("compact-session-btn")
-            .outline()
-            .xsmall()
-            .icon(Icon::new(IconName::Archive))
-            .disabled(self.llm.busy || self.turns.len() < 6)
-            .tooltip(sc_hint(control_tooltip("compact-session-btn")))
-            .on_click(cx.listener(|this, _, _, cx| {
+        let compact_btn = Self::render_ghost_icon_control(
+            "compact-session-btn",
+            IconName::Archive,
+            ctx_near_full && self.turns.len() >= 6,
+            self.llm.busy || self.turns.len() < 6,
+            sc_hint(control_tooltip("compact-session-btn")),
+            cx.listener(|this, _, _, cx| {
                 this.compact_session(cx);
-            }));
-        let compact_btn = if ctx_near_full && self.turns.len() >= 6 {
-            compact_btn.primary()
-        } else {
-            compact_btn
-        };
+            }),
+            cx.theme(),
+        );
 
         let gpu_color = match self.llm.gpu_pct {
             Some(100) => success,
@@ -1669,25 +2484,25 @@ impl JinraiApp {
         } else {
             "Alt+F"
         };
-        let results_expand_btn = {
-            let btn = Button::new("results-expand-btn")
-                .outline()
-                .xsmall()
-                .icon(Icon::new(if results_is_max {
-                    IconName::Minimize2
-                } else {
-                    IconName::Maximize2
-                }))
-                .tooltip(if results_is_max {
-                    format!("Restore split layout ({expand_shortcut})")
-                } else {
-                    format!("Expand Results to full workspace ({expand_shortcut})")
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_maximize_pane(MaximizedPane::Results, window, cx);
-                }));
-            if results_is_max { btn.primary() } else { btn }
-        };
+        let results_expand_btn = Self::render_ghost_icon_control(
+            "results-expand-btn",
+            if results_is_max {
+                IconName::Minimize2
+            } else {
+                IconName::Maximize2
+            },
+            results_is_max,
+            false,
+            if results_is_max {
+                format!("Restore split layout ({expand_shortcut})")
+            } else {
+                format!("Expand Results to full workspace ({expand_shortcut})")
+            },
+            cx.listener(|this, _, window, cx| {
+                this.toggle_maximize_pane(MaximizedPane::Results, window, cx);
+            }),
+            cx.theme(),
+        );
 
         let results_header = div()
             .id("jinrai-results-header")

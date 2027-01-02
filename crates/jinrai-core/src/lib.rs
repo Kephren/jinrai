@@ -14,8 +14,10 @@ pub mod gallery;
 pub mod grammar;
 pub mod guide;
 pub mod image_ref;
+pub mod kobo_finish;
 pub mod kobo_image;
 pub mod kobo_timeline;
+pub mod kobo_vision;
 pub mod lexicon;
 pub mod manuscript;
 pub mod markdown_tree;
@@ -50,7 +52,8 @@ pub use comfy::{
     ParsedPromptCard, PatchedWorkflowMeta, RenderOverrides, RenderedImage, SAMPLE_COMFY_WORKFLOWS,
     WorkflowDefaults, WorkflowInfo, WorkflowRole, build_draw_system_prompt,
     build_draw_system_prompt_with_context, build_prompt_draft_system_prompt,
-    build_vision_edit_rewrite_system_prompt, compute_dims_from_mp_and_ar,
+    build_vision_edit_rewrite_system_prompt, clear_comfy_upload_cache,
+    compute_dims_from_mp_and_ar,
     default_comfy_workflows_dir, detect_natural_render_intent, ensure_pose_subject_placeholder,
     expand_tilde_path, extract_direct_render_fallback_prompt, extract_latest_prompt_card,
     extract_prompt_cards, extract_rewritten_prompt_text, extract_structured_prompt_cards, format_comfy_error_payload,
@@ -58,9 +61,12 @@ pub use comfy::{
     install_sample_comfy_workflows, is_pure_rerender_active_prompt, list_comfy_workflows,
     normalize_draw_prompt_reply, parse_comfy_multiline_command, parse_edit_res_token,
     parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
-    prompt_has_pose_subject, resolve_aspect_ratio_choice, resolve_comfy_workflow, resolve_comfy_workflow_for_role,
+    prompt_has_pose_subject, resolve_aspect_ratio_choice, resolve_comfy_erase_workflow,
+    resolve_comfy_workflow, resolve_comfy_workflow_for_role, is_object_removal_workflow,
     sanitize_active_comfy_prompt, sanitize_draw_render_cards, sanitize_draw_render_prompt,
-    should_inject_active_comfy_prompt, strip_markdown_to_plain_text, workflows_for_role,
+    should_inject_active_comfy_prompt, strip_markdown_to_plain_text, workflows_for_erase,
+    workflows_for_generative_inpaint, workflows_for_masked_inpaint, workflows_for_outpaint,
+    workflows_for_role,
 };
 pub use comfy_lint::{
     ComfyPromptProfile, RULE_COMFY_BUZZWORD_SPAM, RULE_COMFY_CONTRADICTION,
@@ -155,6 +161,19 @@ pub use image_ref::{
     extract_image_time_hhmm, extract_workflow_from_filename, find_session_image_by_hint,
     infer_image_role, resolve_image_reference,
 };
+pub use kobo_finish::{
+    AutoToneResult, CubeLut, DEFAULT_FINISH_PROXY_MAX_EDGE, FinishLiveRetouchSession,
+    FinishLookPreset, FinishRecipe, FinishWorkingProxy, HSL_BAND_NAMES, Histogram256, HslBand,
+    ImageExportFormat, MaskLiveSurface, OklabColorStats, RetouchBrushKind, RetouchStroke,
+    SeamBlendSpec, SmartExportOptions, SplitTone, ToneCurve, VisionAutoGradePatch,
+    apply_finish_to_file, apply_seam_harmonizer_linear, build_checkerboard_bgra_bytes,
+    builtin_look_presets, compute_auto_tone, compute_auto_white_balance, compute_image_oklab_stats,
+    compute_transform_quad, default_kobo_looks_path, estimate_horizon_angle,
+    eyedropper_white_balance, invert_3x3, load_seam_mask_for_size, load_user_look_presets,
+    parse_vision_auto_grade_response, project_homography_point, rasterize_mask_bgra_bytes,
+    save_user_look_presets, smart_export_image, solve_unit_to_quad_homography,
+    vision_auto_grade_json_schema, vision_auto_grade_system_prompt,
+};
 pub use kobo_image::{
     CropRectPx, CutoutOutputMode, CutoutPlacementPlan, InpaintStitchPlan, MAX_INPAINT_WORK_PIXELS,
     MaskBrushMode, MaskStroke, OutpaintPadding, apply_cutout_placement_plan,
@@ -165,6 +184,12 @@ pub use kobo_image::{
     rasterize_mask_preview_rects, write_mask_png,
 };
 pub use kobo_timeline::{BranchTipInfo, KoboTimeline, MilestoneNode, MilestoneOp, SwimlaneRow};
+pub use kobo_vision::{
+    KoboVisionCritiqueResult, KoboVisionFixItem, KoboVisionFixTarget, KoboVisionReverseResult,
+    kobo_vision_critique_json_schema, kobo_vision_critique_system_prompt,
+    kobo_vision_reverse_json_schema, kobo_vision_reverse_system_prompt, parse_kobo_vision_critique,
+    parse_kobo_vision_reverse,
+};
 pub use lexicon::{
     LexiconEmbedCandidate, LexiconEntry, LexiconInstallOptions, LexiconPack, LexiconProgress,
     LexiconRegister, LexiconSense, LexiconStatus, LexiconStore, LexiconSynonym,

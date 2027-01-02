@@ -274,8 +274,14 @@ pub struct ComfyUiConfig {
     pub default_edit_workflow: Option<String>,
     /// Persisted default Image Pose workflow stem (e.g. `"qwen-pose-turbo"`).
     pub default_pose_workflow: Option<String>,
-    /// Persisted default Image Inpaint/Outpaint workflow stem (e.g. `"sdxl-fooocus-inpaint"`).
+    /// Persisted default Image Inpaint workflow stem (e.g. `"sdxl-fooocus-inpaint"` or `"qwen-edit-quality"`).
     pub default_inpaint_workflow: Option<String>,
+    /// Persisted default Outpaint workflow stem (strictly generative Inpaint/Outpaint, e.g. `"sdxl-fooocus-inpaint"`).
+    #[serde(default)]
+    pub default_outpaint_workflow: Option<String>,
+    /// Persisted default Erase Object workflow stem (e.g. `"sdxl-fooocus-remove"` or `"lama-remove"`).
+    #[serde(default)]
+    pub default_erase_workflow: Option<String>,
     /// Persisted default Image Cutout workflow stem (e.g. `"birefnet-cutout"`).
     pub default_cutout_workflow: Option<String>,
     /// Persisted default Image Upscale workflow stem (e.g. `"seedvr2-upscale"`).
@@ -321,6 +327,8 @@ impl Default for ComfyUiConfig {
             default_edit_workflow: None,
             default_pose_workflow: None,
             default_inpaint_workflow: None,
+            default_outpaint_workflow: None,
+            default_erase_workflow: None,
             default_cutout_workflow: None,
             default_upscale_workflow: None,
             edit_resolution: None,
@@ -552,6 +560,8 @@ impl JinraiConfig {
                             | "flux-inpaint-quality"
                             | "qwen-inpaint-turbo"
                             | "qwen-inpaint-quality"
+                            | "lama-remove"
+                            | "sdxl-fooocus-remove"
                     )
                 })
             {

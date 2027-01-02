@@ -526,7 +526,7 @@ impl GuideJourney {
     pub fn tagline(self) -> &'static str {
         match self {
             Self::All => "Progressive guides organized by workflow — Beginner -> Intermediate -> Advanced.",
-            Self::Planning => "Planning a project: instant workspaces, FTS5 search, pin tray, surgical 2D editing, and time-travel backups.",
+            Self::Planning => "Planning a project: instant workspaces, full-text search, pin tray, surgical 2D editing, and time-travel backups.",
             Self::Writing => "Writing & manuscripts: offline lexicon, quiet grammar, creative divergence, Shosai Mode, and editorial redlines.",
             Self::Visual => "Kōbō (ComfyUI): Active Directive, negative prompts, Inpaint/Outpaint/Cutout/Crop, Collage/Deck sweeps, and the Timeline render queue.",
             Self::Data => "Data & reporting: spreadsheet sorting/filtering, GPU charts, live formulas, Mermaid diagrams, and Word/PDF/HTML export.",
@@ -619,7 +619,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
         goal: "Discover & run local/LAN servers (Ollama, llama-server, LM Studio, vLLM, ComfyUI) with zero setup, configure per-provider Timeouts, reorder & pin your default, or unlock cloud providers safely.",
         steps: &[
             "Global Online (top-left) defaults to Local Only—loopback, LAN, and Tailscale work immediately while external hosts stay blocked.",
-            "Open Providers (`Alt+A` for Chat/LLM or `Alt+G` for Studio / ComfyUI) to check localhost automatically, click `Scan LAN` (100% offline) to discover servers on your subnet, or pick any server from `+ Add Preset…` with accurate default ports and `localhost` / `LAN` host chips.",
+            "Open Providers (`Alt+A` for Chat/LLM or `Alt+G` for Kōbō / ComfyUI) to check localhost automatically, click `Scan LAN` to discover servers on your subnet, or pick any server from `+ Add Preset…` with accurate default ports and `localhost` / `LAN` host chips.",
             "Adjust each provider's Timeout dropdown (`Auto ✦`, presets, `Unlimited ∞`, or custom seconds) + `−`/`+` steppers to match your hardware or ISP, reorder with `↑`/`↓`, pin your Default with Star, and use Paste + Test for the 4-step preflight check (`Network -> Server -> Credentials -> Models`). Session Search (`Ctrl+Shift+W`) stays independent for `/search-web` and `/search-picture` (with inline cached Wikimedia thumbnails).",
         ],
         next_step: "Once connected, tune per-model Ctx/Temp/Rep or branch threads with [Fork].",
@@ -641,7 +641,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
         steps: &[
             "Tune Ctx (`Alt+C`), Temp (`Alt+T`), and Rep (`Alt+R`) in the Model Bar—each model saves its own profile automatically; click any parameter icon to reset to Auto. Thinking auto-disables for non-thinking models and restores your saved per-session preference on thinking models.",
             "Watch the live `tk` context meter in Results and press `Ctrl+Shift+K` (`/compact`) to summarize older turns when context grows large.",
-            "Click `[Fork]` on any assistant turn (or right-click a milestone in the Timeline) and confirm in the Fork modal to branch a clean copy from that exact point without losing your original thread.",
+            "Click `[Fork]` on any assistant turn (or right-click an item in the Timeline) and confirm in the Fork modal to branch a clean copy from that exact point without losing your original thread.",
         ],
         next_step: "Move faster with Modal Vim, Ctrl+Space completions, and Alt+F pane expansion.",
         commands: &["/compact"],
@@ -768,8 +768,8 @@ pub const PLAYBOOKS: &[Playbook] = &[
         category: "Planning · Multi-Format",
         goal: "Inspect read-only office documents and decks offline with budgeted page/slide/section LLM context—and export polished deliverables.",
         steps: &[
-            "Open any `.docx`, `.odt`, `.pdf`, `.html`, `.pptx`, or `.odp` file in Document (`Ctrl+P`)—pure-Rust parsers extract headings, tables, speaker notes, comments, and tracked changes cleanly offline.",
-            "Step pages, slides, or sections with `Alt+Left/Right` or `/go page[2]` / `/go slide[3]` and drop references with `Alt+.` so the LLM sees only the cited pages/slides instead of dumping 100 pages into VRAM.",
+            "Open any `.docx`, `.odt`, `.pdf`, `.html`, `.pptx`, or `.odp` file in Document (`Ctrl+P`) to view extracted headings, tables, speaker notes, comments, and tracked changes cleanly offline.",
+            "Step pages, slides, or sections with `Alt+Left/Right` or `/go page[2]` / `/go slide[3]` and drop references with `Alt+.` so the LLM sees only the cited pages/slides instead of flooding context.",
             "Click Edit as .md copy on `.docx`/`.odt` files to turn a read-only brief into an editable Markdown draft, or run `/export docx` / `/export pdf business` when ready to share.",
         ],
         next_step: "Pair your project docs with Data charts or Export presets for client-ready handoffs.",
@@ -784,16 +784,16 @@ pub const PLAYBOOKS: &[Playbook] = &[
 
     Playbook {
         id: "playbook-semantic-search",
-        title: "Offline CPU Search by Meaning (Workspace Concepts & Lexicon Tier 3)",
+        title: "Offline Search by Meaning (Workspace Concepts & Lexicon Reverse Lookup)",
         journey: GuideJourney::Planning,
         stage: GuideStage::Intermediate,
         category: "Planning · Semantic Search",
-        goal: "Find workspace notes by concept and tip-of-the-tongue words by feeling or metaphor—100% offline on local CPU with strictly 0 MB VRAM (never touches Ollama or external APIs).",
+        goal: "Find workspace notes by concept and tip-of-the-tongue words by feeling or metaphor completely offline.",
         steps: &[
             "Open Providers (`Alt+A` → **Semantic Search** tab) and toggle Offline Semantic Search ON.",
-            "Choose your local CPU engine mode: **Fast (Model2Vec)** (`potion-retrieval-32M`, `< 1 s` full index, `< 1 ms` queries), **Hybrid Cascade** (Model2Vec instant recall + Candle CPU `bge-small-en-v1.5` deep reranking with self-warming cache), or **Precision (Candle CPU)**, and click **Download** once to save the offline model pack.",
-            "Click **Index Workspace** or **Build Lexicon Index** whenever you're ready—both models maintain independent SQLite + RAM caches permanently on disk and never run automatically.",
-            "In Global Search (`Ctrl+Shift+F`), type any concept (or `concept: pricing risk` / `meaning: misty dock`) for **Workspace (By Meaning)** hits; in Lexicon (`Alt+L`), type a feeling or description (*\"bittersweet ache of missing home\"*) for live FTS5 + **`Meaning`** matches—insert directly with `Enter`.",
+            "Choose a mode — **Fast** (instant indexing and lookup), **Hybrid** (fast recall with deep reranking on top matches), or **Precision** (highest offline accuracy) — and click **Download** once to save the offline model pack.",
+            "Click **Index Workspace** or **Build Lexicon Index** whenever you're ready—indexes stay cached locally on disk and never run automatically.",
+            "In Global Search (`Ctrl+Shift+F`), type any concept (or `concept: pricing risk` / `meaning: misty dock`) for **Workspace (By Meaning)** hits; in Lexicon (`Alt+L`), type a feeling or description (*\"bittersweet ache of missing home\"*) for live **`Meaning`** matches—insert directly with `Enter`.",
         ],
         next_step: "Pin top concept matches into your Context Pin Tray to ground your next prompt.",
         commands: &["/pin"],
@@ -813,10 +813,10 @@ pub const PLAYBOOKS: &[Playbook] = &[
         journey: GuideJourney::Writing,
         stage: GuideStage::Beginner,
         category: "Writing · Lexicon",
-        goal: "Look up definitions, tip-of-the-tongue reverse descriptions (FTS5 + opt-in Meaning Tier 3 + Smart Lookup), and register-tuned synonyms in milliseconds offline.",
+        goal: "Look up definitions, tip-of-the-tongue reverse descriptions, and register-tuned synonyms offline.",
         steps: &[
             "Place your cursor on any word in Prompt (or blank space for scratch lookup) and press `Alt+L` (or `K` in Vim Normal mode) to open the resizable Lexicon popover.",
-            "Type a description like `the sound a frog makes` (or enable Semantic Search in `Alt+A` for abstract feelings like `bittersweet ache of missing home`) for instant FTS5 + **`Meaning`** matches—drill in via `Define ->`, insert with `Enter`, or press `Alt+Enter` for `Smart Lookup` (`Smart ✓`).",
+            "Type a description like `the sound a frog makes` (or enable Semantic Search in `Alt+A` for abstract feelings like `bittersweet ache of missing home`) for instant **`Meaning`** matches—drill in via `Define ->`, insert with `Enter`, or press `Alt+Enter` for fuzzy reverse lookup.",
             "Press `Ctrl+E` to expand full definitions, `Alt+R` to cycle Register (`Prose`, `Ideation`, `Literary`, `Technical`), `->` to synonym-hop, or click `Word-Web` to open the 2D constellation in Deck.",
         ],
         next_step: "Keep prose clean without distraction using Triage Mode (`F8`), `/preflight`, & `/proofread`.",
@@ -838,7 +838,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
         steps: &[
             "Toggle quiet live Grammar (`Alt+Shift+G`, cycle `Light`/`Standard`/`Strict` with `Alt+Shift+M`), Spellcheck (`Alt+Shift+S`), and Safe Auto-Correct on the Prompt rail; hover over any red spelling or amber/blue grammar underline for a persistent interactive card with vertically stacked high-contrast suggestion rows, `+ Project Dict`, `+ Global Dict`, `Ignore`, `Lexicon`, and `Mute Rule`. Project names from `characters.md`/`glossary.md`/headings are auto-harvested and code/YAML/JSON/XML/formulas are skipped automatically.",
             "Press `F8` to open focused **Triage Mode** (`1-3` fix, `d` Project Dict `.jinrai/dictionary.txt`, `D` Global Dict, `i` Session Ignore, `r` Mute rule, `l` Lexicon, `a` Smart Rewrite, `n`/`p` step, `e`/`Esc` back to typing)—Project Dict & Session Ignore are also in right-click menus and `Ctrl+Space`.",
-            "Run `/preflight` (or click the ShieldCheck button) for an instant 0-tk **Pre-Flight Proofread Checklist** (`typos • grammar • acronyms • clarity • echoes • style-guide • structure`) with clickable line jumps.",
+            "Run `/preflight` (or click the ShieldCheck button) for a local **Pre-Flight Proofread Checklist** (`typos • grammar • acronyms • clarity • echoes • style-guide • structure`) with clickable line jumps.",
             "Press `Alt+I` to run `/proofread`, `/grammar`, `/radar`, or a rewrite against your Selection, Prompt, or Active Document—reviewed with per-change cherry-picking (`✓`/`×`, `All`/`None`, `Apply (N/M)`, live preview) in Normal Mode's Document panel or inline Editorial Redlines in Shosai Mode (`Alt+Y`/`Alt+N`).",
         ],
         next_step: "Stuck on a scene or angle? Break out with /diverge, Spark, and Moodboard.",
@@ -884,7 +884,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
         steps: &[
             "Run `/scaffold novel` or `/scaffold story` (auto-creates a session workspace if needed) to set up `bible/`, `outline/`, and `chapters/` with automatic KV-cache Context Pack.",
             "Press `Ctrl+Alt+Z` (`F11` / Shosai leaf icon) to enter Shosai Mode; toggle a live Preview or side-by-side Reference doc with `Alt+D` / `Alt+Shift+P` and save in place with `Ctrl+S`.",
-            "Press `Alt+I` to open the docked Smart Companion (with live `Selection / Draft / File` target awareness) for zero-token `/radar` prose checks, `/continuity <name>`, `/summarize`, or `/proofread` & rewrite passes reviewed as cherry-pickable word-level redlines (`Alt+Y` / `Alt+Shift+Y`) across both workspace files and Shosai scratchpads.",
+            "Press `Alt+I` to open the docked Companion (with live `Selection / Draft / File` target awareness) for local `/radar` prose checks, `/continuity <name>`, `/summarize`, or `/proofread` & rewrite passes reviewed as cherry-pickable word-level redlines (`Alt+Y` / `Alt+Shift+Y`) across both workspace files and Shosai scratchpads.",
         ],
         next_step: "Compile your finished manuscript to submission PDF or Word via `/export pdf manuscript`.",
         commands: &["/scaffold", "/shosai", "/radar", "/continuity", "/summarize"],
@@ -960,12 +960,12 @@ pub const PLAYBOOKS: &[Playbook] = &[
         steps: &[
             "Press `Alt+X` (or click the far-left top bar mode button) to cycle **Chat → Create → Edit → Pose → Inpaint → Cutout → Upscale** controls, and configure per-role workflows under Providers (`Alt+G` → **Kōbō (ComfyUI)**: Create / Edit / Pose / Inpaint / Cutout / Upscale).",
             "Import external images via Deck's **Import** button or drag & drop files/folders onto Deck or Prompt (dropping images onto Prompt while top bar is on **Edit** or **Pose** arms that workflow directly). Right-click any image for categorized **Kōbō** (`Re-render`, `Edit Image`, `Pose Subject`, `Inpaint`, `Outpaint`, `Cutout`, `Crop`, `Upscale`) and **Vision** actions.",
-            "Use `/edit-image` (1–4 reference images), `/pose-image`, `/inpaint-image`, `/outpaint-image`, `/cutout-image`, `/crop-image`, `/upscale-image`, `/draft-image-edit`, and `/render-image-edit` via `/` or `Ctrl+K` command mode—or open any image in full-window **Kōbō (工房)** mode (`Ctrl+Alt+K`) with Mask Paint/Erase, Generative Object Removal, 8-Anchor Outpaint, BiRefNet Region Cutout, Local Crop, and branching Milestone Timeline.",
+            "Use `/edit-image` (1–4 reference images), `/pose-image`, `/inpaint-image`, `/outpaint-image`, `/cutout-image`, `/crop-image`, `/upscale-image`, `/draft-image-edit`, and `/render-image-edit` via `/` or `Ctrl+K` command mode—or open any image in full-window **Kōbō (工房)** mode (`Ctrl+Alt+K`) with Mask Paint/Erase, Generative Object Removal, 8-Anchor Outpaint, BiRefNet Region Cutout, Local Crop, and branching Pass Timeline.",
         ],
         next_step: "Pair Pose and Image Edit with `/critique` or `/compare` Vision reviews to iterate rapidly.",
         commands: &["/edit-image", "/pose-image", "/upscale-image", "/create-image", "/render"],
         shortcuts: &["Alt+X", "Alt+G", "Ctrl+Shift+G"],
-        aliases: "edit image pose subject {SUBJECT} qwen-pose upscale seedvr2 hybrid qwen-edit active image import gallery drag drop linter comfyui studio",
+        aliases: "edit image pose subject {SUBJECT} qwen-pose upscale seedvr2 hybrid qwen-edit active image import gallery drag drop linter comfyui studio kobo pass passes timeline",
         actions: &[
             PlaybookAction { label: "Open ComfyUI Settings", target: "open:comfy" },
             PlaybookAction { label: "Yank /pose-image", target: "yank:/pose-image\n{SUBJECT}, " },
@@ -1005,7 +1005,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
         steps: &[
             "While ComfyUI is rendering, keep typing or queueing more jobs via `Alt+Enter` (Queue Comfy), image context menus, or Matrix—waiting items stream into the background FIFO queue.",
             "Press `Ctrl+Shift+B` (or click the bottom-panel icon / `+N queued` status pill) to unfold the horizontal Timeline strip: filter by All | Renders | Prompts | Files | Queue, bump (`Up`) or drop (`x`) individual jobs, Pause/Resume, or Skip Current.",
-            "Click any past milestone to jump straight to that turn, render (Deck Inspect), or backup diff without clobbering your Prompt draft; right-click any card to Restore Settings, Re-render (Keep Original), or Fork Session from Here.",
+            "Click any past item to jump straight to that turn, render (Deck Inspect), or backup diff without clobbering your Prompt draft; right-click any card to Restore Settings, Re-render (Keep Original), or Fork Session from Here.",
         ],
         next_step: "Use `Alt+F` on Timeline or Deck anytime you want full-window visual review.",
         commands: &["/render", "/deck"],

@@ -6,6 +6,7 @@
 //! badges without auto-burning GPU, shifts downstream Inpaint masks on upstream Outpaint
 //! edits, and drives explicit "Replay Downstream" queues.
 
+use crate::kobo_finish::FinishRecipe;
 use crate::kobo_image::{CropRectPx, MaskStroke, OutpaintPadding};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,8 @@ pub enum MilestoneOp {
     Origin,
     /// Instant 0-VRAM local crop.
     Crop { rect: CropRectPx },
+    /// Instant 0-VRAM parametric Local Finishing (Tone, Color, Detail, Geometry, Retouch, Seam).
+    Finish { recipe: FinishRecipe },
     /// ComfyUI masked Inpaint (FLUX.1-Fill or Qwen).
     Inpaint {
         prompt: String,
@@ -90,6 +93,7 @@ impl MilestoneOp {
         match self {
             Self::Origin => "Origin",
             Self::Crop { .. } => "Crop",
+            Self::Finish { .. } => "Finish",
             Self::Inpaint { .. } => "Inpaint",
             Self::Outpaint { .. } => "Outpaint",
             Self::Cutout { region, .. } => {
@@ -107,7 +111,7 @@ impl MilestoneOp {
 
     /// True if this step runs locally at 0 VRAM (<100ms) instead of queueing ComfyUI.
     pub fn is_local_instant(&self) -> bool {
-        matches!(self, Self::Origin | Self::Crop { .. })
+        matches!(self, Self::Origin | Self::Crop { .. } | Self::Finish { .. })
     }
 
     /// Optional prompt text stored on prompt-driven milestones.
@@ -184,6 +188,7 @@ impl MilestoneOp {
             Self::Crop { rect } => {
                 format!("{}×{} at ({}, {})", rect.width, rect.height, rect.x, rect.y)
             }
+            Self::Finish { recipe } => recipe.summary(),
             Self::Inpaint {
                 workflow,
                 seed,
@@ -321,6 +326,16 @@ impl MilestoneOp {
             Self::Origin => "Original source image".to_string(),
             Self::Crop { rect } => {
                 format!("{}×{} at ({}, {})", rect.width, rect.height, rect.x, rect.y)
+            }
+            Self::Finish { recipe } => {
+                let s = recipe.summary();
+                if let Some(ref note) = recipe.note
+                    && !note.trim().is_empty()
+                {
+                    format!("{} · {}", note.trim(), s)
+                } else {
+                    s
+                }
             }
             Self::Inpaint {
                 prompt,

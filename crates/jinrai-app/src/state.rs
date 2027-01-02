@@ -119,6 +119,9 @@ pub(crate) enum ActivePopover {
     AiDrawerCompletions,
     AiDrawerSlash,
     ZenRedline,
+    KoboSliders,
+    KoboExport,
+    KoboVisionReader,
 }
 
 /// A single parameter slot in the experimental Phase 1.4B Unified Hairline Action Row.
@@ -534,6 +537,8 @@ pub(crate) enum PickerKind {
     ComfyEditWorkflow,
     ComfyPoseWorkflow,
     ComfyInpaintWorkflow,
+    ComfyOutpaintWorkflow,
+    ComfyEraseWorkflow,
     ComfyCutoutWorkflow,
     ComfyUpscaleWorkflow,
     ComfyEditRes,
@@ -638,7 +643,9 @@ impl PickerKind {
             Self::ComfyWorkflow => "Filter Create workflows…",
             Self::ComfyEditWorkflow => "Filter Image Edit workflows…",
             Self::ComfyPoseWorkflow => "Filter Image Pose workflows…",
-            Self::ComfyInpaintWorkflow => "Filter Image Inpaint / Outpaint workflows…",
+            Self::ComfyInpaintWorkflow => "Filter Inpaint workflows (Qwen 2.1 Edit / SDXL Inpaint)…",
+            Self::ComfyOutpaintWorkflow => "Filter Outpaint workflows…",
+            Self::ComfyEraseWorkflow => "Filter Erase Object workflows…",
             Self::ComfyCutoutWorkflow => "Filter Image Cutout workflows…",
             Self::ComfyUpscaleWorkflow => "Filter Image Upscale workflows…",
             Self::ComfyEditRes => "Filter edit resolutions…",
@@ -713,7 +720,9 @@ impl PickerKind {
             Self::ComfyWorkflow => "Image Create Workflow",
             Self::ComfyEditWorkflow => "Image Edit Workflow",
             Self::ComfyPoseWorkflow => "Image Pose Workflow",
-            Self::ComfyInpaintWorkflow => "Image Inpaint / Outpaint Workflow",
+            Self::ComfyInpaintWorkflow => "Inpaint Workflow (Targeted Edit / Replace)",
+            Self::ComfyOutpaintWorkflow => "Outpaint Workflow",
+            Self::ComfyEraseWorkflow => "Erase Object Workflow",
             Self::ComfyCutoutWorkflow => "Image Cutout Workflow",
             Self::ComfyUpscaleWorkflow => "Image Upscale Workflow",
             Self::ComfyEditRes => "Edit Resolution",
@@ -789,6 +798,8 @@ impl PickerKind {
             | Self::ComfyEditWorkflow
             | Self::ComfyPoseWorkflow
             | Self::ComfyInpaintWorkflow
+            | Self::ComfyOutpaintWorkflow
+            | Self::ComfyEraseWorkflow
             | Self::ComfyCutoutWorkflow
             | Self::ComfyUpscaleWorkflow
             | Self::ComfyAspect
@@ -848,7 +859,9 @@ impl PickerKind {
             Self::ComfyWorkflow => "Select ComfyUI Image Create workflow",
             Self::ComfyEditWorkflow => "Select ComfyUI Image Edit workflow",
             Self::ComfyPoseWorkflow => "Select ComfyUI Image Pose workflow",
-            Self::ComfyInpaintWorkflow => "Select ComfyUI Image Inpaint / Outpaint workflow",
+            Self::ComfyInpaintWorkflow => "Select Inpaint workflow (Masked Qwen 2.1 Edit or Uncensored SDXL Inpaint)",
+            Self::ComfyOutpaintWorkflow => "Select ComfyUI Outpaint workflow",
+            Self::ComfyEraseWorkflow => "Select ComfyUI Erase Object workflow",
             Self::ComfyCutoutWorkflow => "Select ComfyUI Image Cutout workflow",
             Self::ComfyUpscaleWorkflow => "Select ComfyUI Image Upscale workflow",
             Self::ComfyEditRes => "Select Image Edit resolution override (✦ uses workflow default)",
@@ -891,7 +904,7 @@ impl PickerKind {
             Self::KoboBrushSize => "Mask brush / eraser diameter in source image pixels",
             Self::KoboOutpaintAspect => "Expand canvas automatically to target aspect ratio (or drag any edge)",
             Self::KoboCropAspect => "Lock crop frame aspect ratio (Free, 16:9, 4:3, 1:1, 3:2, 9:16)",
-            Self::KoboCropApply => "Save non-destructive cropped PNG, Crop & Edit, Crop & Upscale, or Copy PNG",
+            Self::KoboCropApply => "Save non-destructive crop, Crop & Edit, Crop & Upscale, or Copy Cropped Image",
             Self::KoboGalleryScope => "Switch Kōbō Gallery view: Session, Favorites, All Galleries, or Trash",
             Self::EditGalleryRef => "Pick an image from the Session Gallery to add as an Edit reference (<image1>–<image4>)",
             Self::PoseGalleryRef => "Pick an image from the Session Gallery to add as a Pose reference (up to 4)",
@@ -1778,6 +1791,8 @@ pub(crate) struct ComfyState {
     pub(crate) active_edit_workflow: Option<String>,
     pub(crate) active_pose_workflow: Option<String>,
     pub(crate) active_inpaint_workflow: Option<String>,
+    pub(crate) active_outpaint_workflow: Option<String>,
+    pub(crate) active_erase_workflow: Option<String>,
     pub(crate) active_cutout_workflow: Option<String>,
     pub(crate) active_upscale_workflow: Option<String>,
     /// Active source image attached for chained `✎ Edit Image` iterations (Option 1).
@@ -1817,6 +1832,15 @@ pub(crate) struct ComfyState {
     pub(crate) active_image: Option<PathBuf>,
     pub(crate) negative_popover_open: Option<NegativePromptScope>,
     pub(crate) negative_input: Entity<TextareaState>,
+    /// Smart Keep-Warm VRAM state: tracks whether Kōbō intentionally kept the active diffusion
+    /// workflow hot in VRAM (`clean_cache: false`) so consecutive same-engine renders skip model
+    /// reloads, and auto-flushes via `/free` on engine switch, leaving Kōbō, Ollama turns, or 90s idle.
+    pub(crate) keep_warm_enabled: bool,
+    pub(crate) warm_server_url: Option<String>,
+    pub(crate) warm_workflow_stem: Option<String>,
+    pub(crate) warm_last_used: Option<Instant>,
+    pub(crate) warm_flush_seq: u64,
+    pub(crate) vram_flushing: bool,
 }
 
 pub(crate) struct WorkspaceState {
@@ -2194,19 +2218,59 @@ pub(crate) struct ModalDragState {
     pub(crate) start_rect: ModalRect,
 }
 
+#[derive(Clone)]
+pub(crate) enum KoboSliderDragKind {
+    Recipe(fn(&mut FinishRecipe, f32)),
+    RetouchRadius,
+    RetouchStrength,
+    RetouchHardness,
+    SeamColor { mask_path: String },
+    SeamGrain { mask_path: String },
+    ExportQuality,
+    DenoiseStrength,
+}
+
+#[derive(Clone)]
+pub(crate) struct KoboSliderDragState {
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) step: f32,
+    pub(crate) kind: KoboSliderDragKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KoboRailFilter {
+    All,
+    Ai,
+    Local,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KoboTool {
     /// Hand / Pan & Inspect canvas.
     Pan,
     /// Generative Inpaint (fill / replace / add inside painted mask via SDXL Fooocus Inpaint).
     Mask,
-    /// Promptless Object Removal / Healing Erase inside painted mask (via LaMa ~1s).
+    /// Promptless Object Removal / Healing Erase inside painted mask (`sdxl-fooocus-remove` / `lama-remove`).
     Erase,
-    /// Interactive Outpaint / Expand Canvas (direct 4-edge drag + Aspect dropdown).
+    /// Interactive Outpaint / Expand Canvas (direct 8-anchor drag + Aspect dropdown).
     Outpaint,
     /// Local 0-VRAM interactive Crop frame (8 handles + Aspect dropdown + Apply dropdown).
     Crop,
-    /// Multi-Image Reference Edit (1–3 refs) right inside Kōbō Mode.
+    /// Local 0-VRAM Tone & Color Lab (Exposure/Contrast/WB/Curve/Histogram/HSL/Split-Tone/LUT/Color-Match/Auto-Grade).
+    ToneColor,
+    /// Local 0-VRAM Detail & Optics Lab (Clarity/Unsharp/Dehaze/Denoise/Grain/Vignette/Seam Blend).
+    DetailOptics,
+    /// Local 0-VRAM Geometry Lab (Straighten + horizon grid + Auto-Horizon + 90° Rotate/Flip + Keystone).
+    Geometry,
+    /// Local Clone Stamp brush (`Alt+Click` sets source, drag clones).
+    CloneStamp,
+    /// Local Dodge / Burn brush (drag brightens, hold `Alt` to darken).
+    DodgeBurn,
+    /// Local Sharpen / Soften brush (drag sharpens, hold `Alt` to soften).
+    SoftenSharpen,
+    /// Multi-Image Reference Edit (1–4 refs) right inside Kōbō Mode.
     Edit,
     /// Subject-Agnostic Pose (1–4 refs) right inside Kōbō Mode.
     Pose,
@@ -2221,6 +2285,7 @@ pub(crate) enum KoboTool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CropDragHandle {
     Move,
+    NewMarquee,
     NW,
     NE,
     SW,
@@ -2229,6 +2294,44 @@ pub(crate) enum CropDragHandle {
     S,
     E,
     W,
+}
+
+/// Interactive on-canvas handle for the unified 2D/3D Transform gizmo (`KoboTool::Geometry`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransformDragHandle {
+    /// Center 3D Orbit Puck: simultaneous Pitch (vertical) & Yaw (horizontal) 3D plane tilt.
+    Orbit3d,
+    /// Top Roll lollipop handle or outer-corner roll zone: spins Roll (`straighten_deg`).
+    Roll,
+    /// Quad corner `[0=NW, 1=NE, 2=SE, 3=SW]`: Scale (`Shift` non-uniform), `Ctrl` = 4-Corner Pin.
+    Corner(usize),
+    /// Edge midpoint `[0=N, 1=E, 2=S, 3=W]`: 3D Pitch/Yaw tilt (`Shift` = 2D parallel Skew).
+    Edge(usize),
+    /// Inside the quad: 2D Shift (pan X/Y).
+    Shift,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TransformDragState {
+    pub(crate) handle: TransformDragHandle,
+    pub(crate) start_pos: Point<Pixels>,
+    pub(crate) start_recipe: FinishRecipe,
+    pub(crate) start_angle_rad: f32,
+    pub(crate) start_dist: f32,
+    pub(crate) start_delta_center: (f32, f32),
+    pub(crate) start_ctrl: bool,
+    pub(crate) start_shift: bool,
+    pub(crate) hud_label: String,
+}
+
+/// Snapshot captured at the start of a Crop drag for zero-jump, exact aspect-locked resizing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CropDragState {
+    pub(crate) handle: CropDragHandle,
+    pub(crate) start_pos: Point<Pixels>,
+    pub(crate) start_rect: (f32, f32, f32, f32),
+    /// Normalized `(u, v)` image coordinate where a `NewMarquee` drag began.
+    pub(crate) anchor_uv: (f32, f32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2252,21 +2355,29 @@ pub(crate) enum OutpaintDragHandle {
     SE,
 }
 
-/// Snapshot captured at the start of an Outpaint anchor drag so dragging stays 1:1 glued to the
-/// pointer with zero scale-drift feedback loop and smooth auto-zoom-out near viewport margins.
+/// Continuous Outpaint handle drag state supporting exact 1:1 cursor tracking inside the canvas
+/// stage AND wall-clock time-integrated (`dt`-bounded) smooth expansion when the pointer enters
+/// or passes beyond the stage border into the toolbar, tool rail, or inspector dock.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OutpaintDragState {
     pub(crate) handle: OutpaintDragHandle,
-    /// Pointer offset from the grabbed handle edge at pointer-down (prevents click jump and
-    /// guarantees 1:1 welded tracking between the dragged edge and the cursor).
+    /// Offset `(mouse_stage_x - edge_x, mouse_stage_y - edge_y)` at pointer-down (zero click jump).
     pub(crate) grab_offset: (f32, f32),
+    /// Original padding at pointer-down (for `Alt` symmetric delta tracking).
     pub(crate) orig_pad: OutpaintPadding,
-    /// Stage pixels per image pixel frozen during the drag (smoothly zooms out if needed while
-    /// keeping the dragged edge mathematically welded to the cursor).
+    /// Continuous floating-point padding `(left, right, top, bottom)` in image pixels.
+    pub(crate) pad_f: (f32, f32, f32, f32),
+    /// Current stage pixels per image pixel (fixed during inside-stage 1:1 dragging; smoothly
+    /// fitted during wall-clock edge expansion while keeping the dragged edge $C^0$-pinned).
     pub(crate) view_scale: f32,
     /// Source image top-left inside stage coordinates.
-    pub(crate) anchor_img_left: f32,
-    pub(crate) anchor_img_top: f32,
+    pub(crate) img_left: f32,
+    pub(crate) img_top: f32,
+    /// Latest window pointer position & modifiers (captured window-wide, even over top bar/docks).
+    pub(crate) last_pos: Point<Pixels>,
+    pub(crate) last_modifiers: gpui_kit::Modifiers,
+    /// Wall-clock timestamp of last edge-expansion integration (makes 60 Hz & 1000 Hz mice identical).
+    pub(crate) last_tick: Instant,
 }
 
 /// Lightweight, transient Preview Lightbox overlay (`Esc` or backdrop click closes cleanly).
@@ -2295,6 +2406,18 @@ impl ImageLightboxState {
 /// First-class persistent **Kōbō (工房) Mode** workspace state (peer to Zen Mode).
 /// Switching away from Kōbō Mode and returning preserves active image, tool, zoom/pan,
 /// mask strokes, outpaint padding, crop frame, and Before/After history cleanly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KoboVisionAction {
+    Critique,
+    ReversePrompt,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct KoboVisionImageCache {
+    pub(crate) critique: Option<KoboVisionCritiqueResult>,
+    pub(crate) reverse: Option<KoboVisionReverseResult>,
+}
+
 pub(crate) struct KoboState {
     pub(crate) path: Option<PathBuf>,
     pub(crate) filename: String,
@@ -2316,7 +2439,79 @@ pub(crate) struct KoboState {
     pub(crate) mask_invert: bool,
     pub(crate) mask_painting: bool,
     pub(crate) mask_preview_cache: (u32, u32, Vec<(u16, u16, u16, u16)>),
+    /// Single cached GPU BGRA mask texture (`Arc<RenderImage>`) replacing hundreds of per-frame divs.
+    pub(crate) mask_preview_image: Option<Arc<gpui_kit::gpui::RenderImage>>,
+    /// Persistent O(dab) incremental mask surface + upload pacing timestamp.
+    pub(crate) mask_live_surface: Option<MaskLiveSurface>,
+    pub(crate) mask_last_upload: Option<Instant>,
+    /// Cached GPU checkerboard transparency backdrop texture (replaces thousands of per-frame quads).
+    pub(crate) checkerboard_tile_image: Option<Arc<gpui_kit::gpui::RenderImage>>,
     pub(crate) brush_cursor_img_pos: Option<(f32, f32)>,
+    /// Two-Tier 0-VRAM Local Finishing engine state (`60–120 fps` cached working proxy + live `RenderImage`).
+    pub(crate) finish_proxy_path: Option<PathBuf>,
+    pub(crate) finish_proxy: Option<Arc<FinishWorkingProxy>>,
+    pub(crate) finish_proxy_loading: bool,
+    pub(crate) finish_preview_image: Option<Arc<gpui_kit::gpui::RenderImage>>,
+    pub(crate) finish_preview_dims: Option<(u32, u32)>,
+    pub(crate) finish_preview_in_flight: bool,
+    pub(crate) finish_preview_dirty: bool,
+    pub(crate) finish_preview_seq: u64,
+    pub(crate) finish_histogram: Histogram256,
+    pub(crate) finish_recipe: FinishRecipe,
+    pub(crate) finish_lut_cache: Option<(String, Arc<CubeLut>)>,
+    pub(crate) finish_seam_mask_cache: Option<(String, Arc<Vec<f32>>)>,
+    pub(crate) finish_applying: bool,
+    pub(crate) finish_auto_grading: bool,
+    pub(crate) finish_auto_grade_rationale: Option<String>,
+    pub(crate) finish_auto_grade_input: Entity<InputState>,
+    pub(crate) finish_open_basic: bool,
+    pub(crate) finish_open_curve: bool,
+    pub(crate) finish_open_hsl: bool,
+    pub(crate) finish_open_look: bool,
+    pub(crate) transform_open_3d: bool,
+    pub(crate) transform_open_plane: bool,
+    pub(crate) transform_open_pins: bool,
+    pub(crate) transform_drag: Option<TransformDragState>,
+    pub(crate) transform_hover_handle: Option<TransformDragHandle>,
+    pub(crate) finish_hsl_band: usize,
+    pub(crate) finish_eyedropper_active: bool,
+    pub(crate) finish_user_presets: Vec<FinishLookPreset>,
+    pub(crate) finish_preset_name_input: Entity<InputState>,
+    /// 0-VRAM Local Retouch Brush state (Dodge/Burn, Warmth/Sat, Soften/Sharpen, Clone Stamp).
+    pub(crate) retouch_kind: RetouchBrushKind,
+    pub(crate) retouch_radius_px: f32,
+    pub(crate) retouch_strength: f32,
+    pub(crate) retouch_hardness: f32,
+    pub(crate) retouch_painting: bool,
+    pub(crate) retouch_redo: Vec<RetouchStroke>,
+    pub(crate) retouch_clone_source: Option<(f32, f32)>,
+    pub(crate) retouch_cursor_img_pos: Option<(f32, f32)>,
+    pub(crate) retouch_live_session: Option<FinishLiveRetouchSession>,
+    pub(crate) retouch_last_upload: Option<Instant>,
+    /// Active slider track drag state for smooth 60 fps scrubbing across Finish & Retouch sliders.
+    pub(crate) active_slider_drag: Option<KoboSliderDragState>,
+    /// `(rendered_image_path, saved_mask_png_path)` captured after Inpaint/Outpaint so the local
+    /// `<20 ms` Blend Seam harmonizer knows the exact boundary mask immediately.
+    pub(crate) last_inpaint_seam_mask: Option<(PathBuf, PathBuf)>,
+    /// Explicit flat Tool Rail category filter (useful in compact 1-col mode).
+    pub(crate) rail_filter: KoboRailFilter,
+    /// Interactive Split-Wipe Before/After divider & 100% Pixel Loupe toggles.
+    pub(crate) split_wipe_enabled: bool,
+    pub(crate) split_wipe_ratio: f32,
+    pub(crate) split_wipe_dragging: bool,
+    pub(crate) loupe_enabled: bool,
+    pub(crate) loupe_cursor_img_pos: Option<(f32, f32)>,
+    /// Intent-First Kōbō top bar controls: Seed Lock + compact Sliders & Smart Export popovers.
+    pub(crate) seed_locked: bool,
+    pub(crate) locked_seed: Option<u64>,
+    pub(crate) sliders_popover_open: bool,
+    pub(crate) sliders_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) export_popover_open: bool,
+    pub(crate) export_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) export_opts: SmartExportOptions,
+    pub(crate) export_busy: bool,
+    /// True while an off-thread `spawn_blocking` Crop/Inpaint/Outpaint/Cutout prep job is running.
+    pub(crate) prep_busy: bool,
     /// Outpaint padding + 8-anchor inverted-crop canvas drag state + hover feedback.
     pub(crate) outpaint_pad: OutpaintPadding,
     pub(crate) outpaint_aspect_preset: Option<&'static str>,
@@ -2325,10 +2520,11 @@ pub(crate) struct KoboState {
     /// Region / Subject Box BiRefNet Cutout: output placement mode + live canvas marquee drag.
     pub(crate) cutout_output_mode: CutoutOutputMode,
     pub(crate) cutout_drag: Option<(Point<Pixels>, Point<Pixels>)>,
-    /// Normalized `[0.0..=1.0]` crop rectangle `(x0, y0, x1, y1)` + aspect lock.
+    /// Normalized `[0.0..=1.0]` crop rectangle `(x0, y0, x1, y1)` + aspect lock + hover/drag.
     pub(crate) crop_rect: (f32, f32, f32, f32),
     pub(crate) crop_aspect: Option<(f32, f32)>,
-    pub(crate) crop_drag: Option<(CropDragHandle, Point<Pixels>, (f32, f32, f32, f32))>,
+    pub(crate) crop_drag: Option<CropDragState>,
+    pub(crate) crop_hover_handle: Option<CropDragHandle>,
     /// Fusion 360–style persistent Milestone Timeline (loaded from SQLite, auto-branching).
     pub(crate) timeline: Option<KoboTimeline>,
     pub(crate) timeline_scroll: ScrollHandle,
@@ -2358,9 +2554,6 @@ pub(crate) struct KoboState {
     pub(crate) next_dispatch_seed: Option<u64>,
     /// Optional explicit workflow override passed via `/inpaint-image` or `/outpaint-image`.
     pub(crate) workflow_override: Option<String>,
-    /// When true in Erase Object mode, uses fast ~1s `lama-remove` spot-heal (tiny marks/wires)
-    /// instead of the default generative `sdxl-fooocus-remove` workflow.
-    pub(crate) erase_fast_spot_heal: bool,
     /// Top bar mode saved before entering Kōbō Mode so toggling off restores cleanly.
     pub(crate) pre_kobo_bar_mode: Option<ModelBarMode>,
     /// Resizable Left Tool Rail (`52px` 1-col ↔ `82..104px` 2-col), Right Inspector (`240..680px`),
@@ -2394,26 +2587,74 @@ pub(crate) struct KoboState {
     /// `(parent_image_path, deleted_op)` captured on `Delete Tip` so the user can still read,
     /// yank, or 1-click restore the deleted Tip's exact tool, mask, refs, and prompt!
     pub(crate) last_deleted_tip_op: Option<(PathBuf, MilestoneOp)>,
+    /// Fast side-channel Kōbō Vision Edit Advisor state (Critique fix cards + Reverse Prompt +
+    /// formatted Markdown pop-out reader, cached per image without cluttering Chat Results).
+    pub(crate) vision_busy: bool,
+    pub(crate) vision_action: Option<KoboVisionAction>,
+    pub(crate) vision_cancel: Arc<AtomicBool>,
+    pub(crate) vision_status: Option<String>,
+    pub(crate) vision_error: Option<String>,
+    pub(crate) vision_result_path: Option<PathBuf>,
+    pub(crate) vision_critique: Option<KoboVisionCritiqueResult>,
+    pub(crate) vision_reverse: Option<KoboVisionReverseResult>,
+    pub(crate) vision_cache: HashMap<PathBuf, KoboVisionImageCache>,
+    pub(crate) vision_reader_open: bool,
+    pub(crate) vision_reader_title: SharedString,
+    pub(crate) vision_reader_raw: String,
+    pub(crate) vision_reader_md: Entity<TextViewState>,
     pub(crate) focus_handle: FocusHandle,
 }
 
 impl KoboState {
     pub(crate) fn show_checkerboard(&self) -> bool {
-        self.checkerboard_override.unwrap_or(self.has_alpha)
+        self.checkerboard_override.unwrap_or_else(|| {
+            self.has_alpha
+                || (self.tool == KoboTool::Geometry
+                    && !self.finish_recipe.auto_crop_straighten
+                    && self.finish_recipe.has_continuous_transform())
+        })
+    }
+
+    /// True while any interactive Kōbō pointer drag is active and requires window-wide capture
+    /// so crossing into the Top Bar, Tool Rail, Options Ribbon, or Inspector Dock never drops events.
+    pub(crate) fn has_active_drag(&self) -> bool {
+        self.outpaint_drag.is_some()
+            || self.crop_drag.is_some()
+            || self.transform_drag.is_some()
+            || self.cutout_drag.is_some()
+            || self.active_slider_drag.is_some()
+            || self.split_wipe_dragging
+            || self.active_resize.is_some()
+            || self.drag.is_some()
     }
 
     pub(crate) fn is_mask_tool(&self) -> bool {
         matches!(self.tool, KoboTool::Mask | KoboTool::Erase)
     }
 
+    pub(crate) fn is_local_brush_tool(&self) -> bool {
+        matches!(
+            self.tool,
+            KoboTool::CloneStamp | KoboTool::DodgeBurn | KoboTool::SoftenSharpen
+        )
+    }
+
+    pub(crate) fn is_finish_tool(&self) -> bool {
+        matches!(
+            self.tool,
+            KoboTool::ToneColor
+                | KoboTool::DetailOptics
+                | KoboTool::Geometry
+                | KoboTool::CloneStamp
+                | KoboTool::DodgeBurn
+                | KoboTool::SoftenSharpen
+        )
+    }
+
     pub(crate) fn tool_uses_prompt(&self) -> bool {
         matches!(
             self.tool,
-            KoboTool::Mask
-                | KoboTool::Outpaint
-                | KoboTool::Edit
-                | KoboTool::Pose
-                | KoboTool::Vision
+            KoboTool::Mask | KoboTool::Outpaint | KoboTool::Edit | KoboTool::Pose
         )
     }
 }

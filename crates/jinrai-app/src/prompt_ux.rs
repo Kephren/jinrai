@@ -129,6 +129,12 @@ impl JinraiApp {
     ) -> Option<ActivePopover> {
         if self.overlays.active_picker.is_some() {
             Some(ActivePopover::Picker)
+        } else if self.kobo.vision_reader_open {
+            Some(ActivePopover::KoboVisionReader)
+        } else if self.kobo.sliders_popover_open {
+            Some(ActivePopover::KoboSliders)
+        } else if self.kobo.export_popover_open {
+            Some(ActivePopover::KoboExport)
         } else if self.overlays.pending_clear_history.is_some()
             || self.overlays.pending_delete_turn.is_some()
             || self.overlays.pending_fork_turn.is_some()
@@ -210,6 +216,9 @@ impl JinraiApp {
                 ActivePopover::PredictivePopup
                     | ActivePopover::SlashPopup
                     | ActivePopover::ZenRedline
+                    | ActivePopover::KoboSliders
+                    | ActivePopover::KoboExport
+                    | ActivePopover::KoboVisionReader
             )
         )
     }
@@ -439,6 +448,9 @@ impl JinraiApp {
                 self.step_zen_redline(down, cx);
                 true
             }
+            ActivePopover::KoboSliders
+            | ActivePopover::KoboExport
+            | ActivePopover::KoboVisionReader => true,
         }
     }
 
@@ -542,6 +554,11 @@ impl JinraiApp {
                 self.resolve_zen_redline_active(true, window, cx);
                 true
             }
+            ActivePopover::KoboSliders | ActivePopover::KoboVisionReader => true,
+            ActivePopover::KoboExport => {
+                self.kobo_run_smart_export(window, cx);
+                true
+            }
         }
     }
 
@@ -635,6 +652,9 @@ impl JinraiApp {
                 self.step_zen_redline(true, cx);
                 true
             }
+            ActivePopover::KoboSliders
+            | ActivePopover::KoboExport
+            | ActivePopover::KoboVisionReader => true,
         }
     }
 
@@ -4986,6 +5006,18 @@ impl JinraiApp {
                     .clone()
                     .unwrap_or_default(),
             ),
+            PickerKind::ComfyOutpaintWorkflow => SharedString::from(
+                self.comfy
+                    .active_outpaint_workflow
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            PickerKind::ComfyEraseWorkflow => SharedString::from(
+                self.comfy
+                    .active_erase_workflow
+                    .clone()
+                    .unwrap_or_default(),
+            ),
             PickerKind::ComfyCutoutWorkflow => SharedString::from(
                 self.comfy
                     .active_cutout_workflow
@@ -5757,12 +5789,32 @@ impl JinraiApp {
                 (items, idx)
             }
             PickerKind::ComfyInpaintWorkflow => {
-                let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
+                let inp_wfs = workflows_for_masked_inpaint(&self.comfy.workflows);
                 let items: Vec<SharedString> = inp_wfs
                     .iter()
                     .map(|w| SharedString::from(w.stem.clone()))
                     .collect();
                 let cur = self.comfy.active_inpaint_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyOutpaintWorkflow => {
+                let op_wfs = workflows_for_outpaint(&self.comfy.workflows);
+                let items: Vec<SharedString> = op_wfs
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy.active_outpaint_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyEraseWorkflow => {
+                let erase_wfs = workflows_for_erase(&self.comfy.workflows);
+                let items: Vec<SharedString> = erase_wfs
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy.active_erase_workflow.as_deref().unwrap_or("");
                 let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
                 (items, idx)
             }
@@ -7319,6 +7371,12 @@ impl JinraiApp {
             }
             PickerKind::ComfyInpaintWorkflow => {
                 self.set_inpaint_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyOutpaintWorkflow => {
+                self.set_outpaint_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyEraseWorkflow => {
+                self.set_erase_comfy_workflow(chosen.as_ref(), cx);
             }
             PickerKind::ComfyCutoutWorkflow => {
                 self.set_cutout_comfy_workflow(chosen.as_ref(), cx);

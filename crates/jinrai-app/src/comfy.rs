@@ -344,7 +344,7 @@ impl JinraiApp {
                 )
                 .map(|w| w.stem);
             }
-            let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
+            let inp_wfs = workflows_for_masked_inpaint(&self.comfy.workflows);
             if self
                 .comfy
                 .active_inpaint_workflow
@@ -352,10 +352,50 @@ impl JinraiApp {
                 .map(|cur| !inp_wfs.iter().any(|w| w.stem == cur))
                 .unwrap_or(true)
             {
-                self.comfy.active_inpaint_workflow = resolve_comfy_workflow_for_role(
-                    &self.comfy.workflows,
+                let pref = self.config.comfyui.default_inpaint_workflow.as_deref();
+                self.comfy.active_inpaint_workflow = pref
+                    .and_then(|req| {
+                        inp_wfs
+                            .iter()
+                            .find(|w| w.stem.eq_ignore_ascii_case(req))
+                            .map(|w| w.stem.clone())
+                    })
+                    .or_else(|| {
+                        resolve_comfy_workflow_for_role(&inp_wfs, WorkflowRole::Inpaint, pref)
+                            .map(|w| w.stem)
+                    })
+                    .or_else(|| inp_wfs.first().map(|w| w.stem.clone()));
+            }
+            let out_wfs = workflows_for_outpaint(&self.comfy.workflows);
+            if self
+                .comfy
+                .active_outpaint_workflow
+                .as_deref()
+                .map(|cur| !out_wfs.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy.active_outpaint_workflow = resolve_comfy_workflow_for_role(
+                    &out_wfs,
                     WorkflowRole::Inpaint,
-                    self.config.comfyui.default_inpaint_workflow.as_deref(),
+                    self.config
+                        .comfyui
+                        .default_outpaint_workflow
+                        .as_deref()
+                        .or(self.config.comfyui.default_inpaint_workflow.as_deref()),
+                )
+                .map(|w| w.stem);
+            }
+            let erase_wfs = workflows_for_erase(&self.comfy.workflows);
+            if self
+                .comfy
+                .active_erase_workflow
+                .as_deref()
+                .map(|cur| !erase_wfs.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy.active_erase_workflow = resolve_comfy_erase_workflow(
+                    &self.comfy.workflows,
+                    self.config.comfyui.default_erase_workflow.as_deref(),
                 )
                 .map(|w| w.stem);
             }
@@ -413,12 +453,40 @@ impl JinraiApp {
     }
 
     pub(crate) fn active_comfy_inpaint_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let masked_wfs = workflows_for_masked_inpaint(&self.comfy.workflows);
         let req = self
             .comfy
             .active_inpaint_workflow
             .as_deref()
             .or(self.config.comfyui.default_inpaint_workflow.as_deref());
-        resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Inpaint, req)
+        req.and_then(|r| {
+            masked_wfs
+                .iter()
+                .find(|w| w.stem.eq_ignore_ascii_case(r))
+                .cloned()
+        })
+        .or_else(|| resolve_comfy_workflow_for_role(&masked_wfs, WorkflowRole::Inpaint, req))
+        .or_else(|| masked_wfs.into_iter().next())
+    }
+
+    pub(crate) fn active_comfy_outpaint_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let out_wfs = workflows_for_outpaint(&self.comfy.workflows);
+        let req = self
+            .comfy
+            .active_outpaint_workflow
+            .as_deref()
+            .or(self.config.comfyui.default_outpaint_workflow.as_deref())
+            .or(self.config.comfyui.default_inpaint_workflow.as_deref());
+        resolve_comfy_workflow_for_role(&out_wfs, WorkflowRole::Inpaint, req)
+    }
+
+    pub(crate) fn active_comfy_erase_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let req = self
+            .comfy
+            .active_erase_workflow
+            .as_deref()
+            .or(self.config.comfyui.default_erase_workflow.as_deref());
+        resolve_comfy_erase_workflow(&self.comfy.workflows, req)
     }
 
     pub(crate) fn active_comfy_cutout_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
@@ -457,6 +525,18 @@ impl JinraiApp {
             .or_else(|| self.comfy.active_inpaint_workflow.clone())
     }
 
+    pub(crate) fn active_comfy_outpaint_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_outpaint_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| self.comfy.active_outpaint_workflow.clone())
+    }
+
+    pub(crate) fn active_comfy_erase_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_erase_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| self.comfy.active_erase_workflow.clone())
+    }
+
     pub(crate) fn active_comfy_cutout_workflow_stem(&self) -> Option<String> {
         self.active_comfy_cutout_workflow_summary()
             .map(|w| w.stem)
@@ -482,6 +562,14 @@ impl JinraiApp {
                 _ => self.active_comfy_workflow_summary(),
             };
         }
+        if self.layout.kobo_mode {
+            if self.kobo.tool == KoboTool::Erase {
+                return self.active_comfy_erase_workflow_summary();
+            }
+            if self.kobo.tool == KoboTool::Outpaint {
+                return self.active_comfy_outpaint_workflow_summary();
+            }
+        }
         match self.layout.model_bar_mode {
             ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_summary(),
             ModelBarMode::ComfyPose => self.active_comfy_pose_workflow_summary(),
@@ -502,6 +590,14 @@ impl JinraiApp {
                 ProvidersModalTab::ComfyUpscale => self.active_comfy_upscale_workflow_stem(),
                 _ => self.active_comfy_workflow_stem(),
             };
+        }
+        if self.layout.kobo_mode {
+            if self.kobo.tool == KoboTool::Erase {
+                return self.active_comfy_erase_workflow_stem();
+            }
+            if self.kobo.tool == KoboTool::Outpaint {
+                return self.active_comfy_outpaint_workflow_stem();
+            }
         }
         match self.layout.model_bar_mode {
             ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_stem(),
@@ -629,11 +725,19 @@ impl JinraiApp {
     }
 
     pub(crate) fn set_inpaint_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
-        let Some(found) = resolve_comfy_workflow_for_role(
-            &self.comfy.workflows,
-            WorkflowRole::Inpaint,
-            Some(workflow_req),
-        ) else {
+        let masked_wfs = workflows_for_masked_inpaint(&self.comfy.workflows);
+        let Some(found) = masked_wfs
+            .iter()
+            .find(|w| w.stem.eq_ignore_ascii_case(workflow_req))
+            .cloned()
+            .or_else(|| {
+                resolve_comfy_workflow_for_role(
+                    &masked_wfs,
+                    WorkflowRole::Inpaint,
+                    Some(workflow_req),
+                )
+            })
+        else {
             self.status_text = SharedString::from(format!(
                 "Image Inpaint workflow '{}' not found",
                 workflow_req
@@ -644,7 +748,9 @@ impl JinraiApp {
         self.comfy.active_inpaint_workflow = Some(found.stem.clone());
         self.config.comfyui.default_inpaint_workflow = Some(found.stem.clone());
         self.kobo.workflow_override = None;
-        if self.layout.model_bar_mode == ModelBarMode::ComfyInpaint
+        if (self.layout.model_bar_mode == ModelBarMode::ComfyInpaint
+            && !(self.layout.kobo_mode
+                && matches!(self.kobo.tool, KoboTool::Outpaint | KoboTool::Erase)))
             || (self.comfy.modal_open
                 && self.llm.providers_modal_tab == ProvidersModalTab::ComfyInpaint)
         {
@@ -654,6 +760,62 @@ impl JinraiApp {
         self.persist_config();
         self.status_text = SharedString::from(format!(
             "Image Inpaint workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn set_outpaint_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let out_wfs = workflows_for_outpaint(&self.comfy.workflows);
+        let Some(found) = resolve_comfy_workflow_for_role(
+            &out_wfs,
+            WorkflowRole::Inpaint,
+            Some(workflow_req),
+        ) else {
+            self.status_text = SharedString::from(format!(
+                "Image Outpaint workflow '{}' not found",
+                workflow_req
+            ));
+            cx.notify();
+            return;
+        };
+        self.comfy.active_outpaint_workflow = Some(found.stem.clone());
+        self.config.comfyui.default_outpaint_workflow = Some(found.stem.clone());
+        self.kobo.workflow_override = None;
+        if self.layout.kobo_mode && self.kobo.tool == KoboTool::Outpaint {
+            self.config.comfyui.apply_workflow_profile(&found.stem);
+            self.comfy.params_dirty = true;
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Image Outpaint workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn set_erase_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let erase_wfs = workflows_for_erase(&self.comfy.workflows);
+        let Some(found) = resolve_comfy_erase_workflow(&erase_wfs, Some(workflow_req)) else {
+            self.status_text = SharedString::from(format!(
+                "Erase Object workflow '{}' not found",
+                workflow_req
+            ));
+            cx.notify();
+            return;
+        };
+        self.comfy.active_erase_workflow = Some(found.stem.clone());
+        self.config.comfyui.default_erase_workflow = Some(found.stem.clone());
+        self.kobo.workflow_override = None;
+        if self.layout.kobo_mode && self.kobo.tool == KoboTool::Erase {
+            self.config.comfyui.apply_workflow_profile(&found.stem);
+            self.comfy.params_dirty = true;
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Erase Object workflow: {} ({})",
             found.stem,
             found.info.summary_line()
         ));
@@ -2145,7 +2307,14 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         let neg = session_negative
             .or(prof.negative_prompt.clone())
             .or_else(|| wf.info.defaults.negative_prompt.clone());
-        let pinned_seed = self.kobo.next_dispatch_seed.take();
+        let comfy_url = self.config.comfyui.url.clone();
+        self.kobo_prepare_warm_vram_for_workflow(&comfy_url, &wf.stem, cx);
+        let warm_clean_cache = self.kobo_effective_clean_cache_flag(&comfy_url, &wf.stem);
+        let pinned_seed = self.kobo.next_dispatch_seed.take().or_else(|| {
+            (self.layout.kobo_mode && self.kobo.seed_locked)
+                .then_some(self.kobo.locked_seed)
+                .flatten()
+        });
         let patch_opts = ComfyPatchOptions {
             prompt: prompt_text.clone(),
             negative_prompt: neg,
@@ -2157,7 +2326,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             cfg: prof.cfg.map(|v| v as f64),
             sampler_name: prof.sampler_name.clone(),
             scheduler: prof.scheduler.clone(),
-            clean_cache: None,
+            clean_cache: warm_clean_cache,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None, // populated after upload_image
             input_image_names: Vec::new(),
@@ -2165,9 +2334,12 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             edit_resolution: edit_res_override.or(prof.edit_resolution),
             denoise: prof.denoise.map(|v| v as f64),
             scale_factor: None,
+            inpaint_tight_mask: false,
         };
         let batch_count = batch_count.clamp(1, 4);
-        let comfy_url = self.config.comfyui.url.clone();
+        if warm_clean_cache == Some(false) {
+            self.kobo_mark_comfy_warm(comfy_url.clone(), wf.stem.clone(), cx);
+        }
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();
@@ -2819,10 +2991,18 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             .or(prof.batch_count)
             .unwrap_or(1)
             .clamp(1, 4);
+        let comfy_url = self.config.comfyui.url.clone();
+        self.kobo_prepare_warm_vram_for_workflow(&comfy_url, &wf.stem, cx);
+        let warm_clean_cache = self.kobo_effective_clean_cache_flag(&comfy_url, &wf.stem);
+        let eff_seed = overrides.seed.or_else(|| {
+            (self.layout.kobo_mode && self.kobo.seed_locked)
+                .then_some(self.kobo.locked_seed)
+                .flatten()
+        });
         let patch_opts = ComfyPatchOptions {
             prompt: final_prompt.clone(),
             negative_prompt: neg,
-            seed: overrides.seed,
+            seed: eff_seed,
             megapixels: overrides.megapixels.or(prof.megapixels.map(|v| v as f64)),
             aspect_ratio: overrides.aspect_ratio.clone().or(prof.aspect_ratio.clone()),
             max_mp: self.config.comfyui.max_mp as f64,
@@ -2830,7 +3010,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             cfg: overrides.cfg.or(prof.cfg.map(|v| v as f64)),
             sampler_name: overrides.sampler_name.clone().or(prof.sampler_name.clone()),
             scheduler: overrides.scheduler.clone().or(prof.scheduler.clone()),
-            clean_cache: None,
+            clean_cache: warm_clean_cache,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None,
             input_image_names: Vec::new(),
@@ -2838,8 +3018,11 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             edit_resolution: None,
             denoise: None,
             scale_factor: None,
+            inpaint_tight_mask: false,
         };
-        let comfy_url = self.config.comfyui.url.clone();
+        if warm_clean_cache == Some(false) {
+            self.kobo_mark_comfy_warm(comfy_url.clone(), wf.stem.clone(), cx);
+        }
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();
@@ -3114,6 +3297,9 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         };
         let prof = self.config.comfyui.profile_for(&wf.stem);
         let scale_used = scale_override.or(prof.scale_factor.map(|v| v as f64));
+        let comfy_url = self.config.comfyui.url.clone();
+        self.kobo_prepare_warm_vram_for_workflow(&comfy_url, &wf.stem, cx);
+        let warm_clean_cache = self.kobo_effective_clean_cache_flag(&comfy_url, &wf.stem);
         let patch_opts = ComfyPatchOptions {
             prompt: String::new(),
             negative_prompt: None,
@@ -3125,7 +3311,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             cfg: prof.cfg.map(|v| v as f64),
             sampler_name: prof.sampler_name.clone(),
             scheduler: prof.scheduler.clone(),
-            clean_cache: None,
+            clean_cache: warm_clean_cache,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None,
             input_image_names: Vec::new(),
@@ -3133,8 +3319,11 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             edit_resolution: None,
             denoise: None,
             scale_factor: scale_used,
+            inpaint_tight_mask: false,
         };
-        let comfy_url = self.config.comfyui.url.clone();
+        if warm_clean_cache == Some(false) {
+            self.kobo_mark_comfy_warm(comfy_url.clone(), wf.stem.clone(), cx);
+        }
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();
@@ -3380,12 +3569,25 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         let session_id = self.active_session_id.clone();
         let session_name = self.active_session_name();
         let prompt_trimmed = prompt_text.trim().to_string();
-        // Always honor the user's explicit workflow selection first; if none is selected yet,
-        // prefer SDXL Fooocus Inpaint (`sdxl-fooocus-inpaint`) for generative Inpaint/Outpaint.
+        // Always honor the user's explicit workflow selection first; route Outpaint strictly to
+        // Outpaint workflows (`sdxl-fooocus-inpaint`) and Masked Inpaint to Masked Inpaint
+        // (`qwen-edit-*` or `sdxl-fooocus-inpaint`).
         let wf_req = workflow_override
-            .or_else(|| self.active_comfy_inpaint_workflow_stem())
             .or_else(|| {
-                resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Inpaint, None)
+                if is_outpaint {
+                    self.active_comfy_outpaint_workflow_stem()
+                } else {
+                    self.active_comfy_inpaint_workflow_stem()
+                }
+            })
+            .or_else(|| {
+                let pool = if is_outpaint {
+                    workflows_for_outpaint(&self.comfy.workflows)
+                } else {
+                    workflows_for_masked_inpaint(&self.comfy.workflows)
+                };
+                resolve_comfy_workflow_for_role(&pool, WorkflowRole::Inpaint, None)
+                    .or_else(|| pool.into_iter().next())
                     .map(|w| w.stem)
             });
         let wf_is_remove = wf_req.as_deref().is_some_and(|stem| {
@@ -3463,7 +3665,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         workflow_req: Option<String>,
         is_outpaint: bool,
         orig_source_path: PathBuf,
-        stitch_plan: Option<InpaintStitchPlan>,
+        mut stitch_plan: Option<InpaintStitchPlan>,
         cleanup_temp_files: Vec<PathBuf>,
         session_negative: Option<String>,
         cx: &mut Context<Self>,
@@ -3498,18 +3700,48 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             report_err(self, msg, cx);
             return;
         }
-        let Some(wf) = resolve_comfy_workflow_for_role(
-            &self.comfy.workflows,
-            WorkflowRole::Inpaint,
-            workflow_req.as_deref(),
-        ) else {
+        let resolved_wf = if is_outpaint {
+            let out_wfs = workflows_for_outpaint(&self.comfy.workflows);
+            resolve_comfy_workflow_for_role(&out_wfs, WorkflowRole::Inpaint, workflow_req.as_deref())
+        } else {
+            let masked_wfs = workflows_for_masked_inpaint(&self.comfy.workflows);
+            let erase_wfs = workflows_for_erase(&self.comfy.workflows);
+            workflow_req
+                .as_deref()
+                .and_then(|req| {
+                    masked_wfs
+                        .iter()
+                        .chain(erase_wfs.iter())
+                        .find(|w| w.stem.eq_ignore_ascii_case(req))
+                        .cloned()
+                })
+                .or_else(|| {
+                    resolve_comfy_workflow_for_role(
+                        &masked_wfs,
+                        WorkflowRole::Inpaint,
+                        workflow_req.as_deref(),
+                    )
+                })
+                .or_else(|| masked_wfs.into_iter().next())
+        };
+        let Some(wf) = resolved_wf else {
             report_err(
                 self,
-                "No Image Inpaint workflow found — install sample templates or add an Inpaint workflow (e.g. sdxl-fooocus-inpaint.json or lama-remove.json) in Alt+G → Inpaint".to_string(),
+                "No Image Inpaint workflow found — install sample templates or add an Inpaint workflow (e.g. sdxl-fooocus-inpaint.json or qwen-edit-quality.json) in Alt+G → Inpaint".to_string(),
                 cx,
             );
             return;
         };
+        let is_masked_qwen = !is_outpaint && wf.info.qwen_edit_encoder_id.is_some();
+        let is_tight_sdxl_inpaint = !is_outpaint
+            && wf.info.role == WorkflowRole::Inpaint
+            && wf.info.qwen_edit_encoder_id.is_none()
+            && !jinrai_core::comfy::is_object_removal_workflow(&wf);
+        if is_masked_qwen
+            && let Some(InpaintStitchPlan::Crop { harmonize_seam, .. }) = &mut stitch_plan
+        {
+            *harmonize_seam = true;
+        }
         let op_name = if is_outpaint {
             "Outpaint"
         } else if jinrai_core::comfy::is_object_removal_workflow(&wf) {
@@ -3518,10 +3750,39 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             "Inpaint"
         };
         let prof = self.config.comfyui.profile_for(&wf.stem);
-        let neg = session_negative
-            .or(prof.negative_prompt.clone())
-            .or_else(|| wf.info.defaults.negative_prompt.clone());
-        let pinned_seed = self.kobo.next_dispatch_seed.take();
+        let neg = if is_masked_qwen {
+            None
+        } else {
+            session_negative
+                .or(prof.negative_prompt.clone())
+                .or_else(|| wf.info.defaults.negative_prompt.clone())
+        };
+        let comfy_url = self.config.comfyui.url.clone();
+        self.kobo_prepare_warm_vram_for_workflow(&comfy_url, &wf.stem, cx);
+        let warm_clean_cache = self.kobo_effective_clean_cache_flag(&comfy_url, &wf.stem);
+        let pinned_seed = self.kobo.next_dispatch_seed.take().or_else(|| {
+            (self.layout.kobo_mode && self.kobo.seed_locked)
+                .then_some(self.kobo.locked_seed)
+                .flatten()
+        });
+        // Match TextEncodeQwenImage21's reference conditioning resolution strictly to sqrt(W * H)
+        // of the uploaded crop (TextEncodeQwenImage21 uses resolution as an area square-root target,
+        // NOT long edge!) so non-square crops like 944x768 generate at exact 1:1 native scale.
+        let masked_qwen_res = if is_masked_qwen {
+            let crop_area_root = image::image_dimensions(&source_path)
+                .map(|(w, h)| ((w as f64) * (h as f64)).sqrt())
+                .unwrap_or(512.0);
+            let snapped = (((crop_area_root / 16.0).round() as u32) * 16).clamp(512, 1408);
+            Some(snapped)
+        } else {
+            prof.edit_resolution
+        };
+        let effective_denoise = if is_masked_qwen && wf.info.mask_image_id.is_some() {
+            // Native empty-latent `qwen-inpaint-turbo` always samples at full denoise = 1.0
+            None
+        } else {
+            prof.denoise.map(|v| v as f64)
+        };
         let patch_opts = ComfyPatchOptions {
             prompt: prompt_text.clone(),
             negative_prompt: neg,
@@ -3533,16 +3794,16 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             cfg: prof.cfg.map(|v| v as f64),
             sampler_name: prof.sampler_name.clone(),
             scheduler: prof.scheduler.clone(),
-            clean_cache: None,
+            clean_cache: warm_clean_cache,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None,
             input_image_names: Vec::new(),
             mask_image_name: None,
-            edit_resolution: prof.edit_resolution,
-            denoise: prof.denoise.map(|v| v as f64),
+            edit_resolution: masked_qwen_res,
+            denoise: effective_denoise,
             scale_factor: None,
+            inpaint_tight_mask: is_tight_sdxl_inpaint || is_masked_qwen,
         };
-        let comfy_url = self.config.comfyui.url.clone();
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();
@@ -3628,6 +3889,13 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         });
 
         let wf_label = wf.stem.clone();
+        let warm_url_done = self.config.comfyui.url.clone();
+        let kept_warm = warm_clean_cache == Some(false);
+        let seam_mask_src = if !is_outpaint && cleanup_temp_files.len() >= 3 {
+            Some(cleanup_temp_files[2].clone())
+        } else {
+            Some(mask_path.clone())
+        };
         cx.spawn(async move |this, cx| {
             while let Some(prog) = progress_rx.recv().await {
                 if this
@@ -3643,6 +3911,40 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             }
             let res = handle.await;
             let was_cancelled = cancel_check.load(Ordering::Relaxed);
+            // Persist a copy of the full-res Inpaint/Outpaint mask for Kōbō's <20ms local
+            // Blend Seam harmonizer before deleting temporary upload files!
+            let saved_seam_mask: Option<PathBuf> = if matches!(&res, Ok(Ok(imgs)) if !imgs.is_empty())
+                && let Some(src_m) = seam_mask_src.as_ref()
+                && src_m.is_file()
+            {
+                let seam_dir = std::env::temp_dir().join("jinrai-kobo-seam-masks");
+                let _ = std::fs::create_dir_all(&seam_dir);
+                // Keep seam-mask cache bounded to last 4 files.
+                if let Ok(rd) = std::fs::read_dir(&seam_dir) {
+                    let mut entries: Vec<_> = rd
+                        .flatten()
+                        .filter_map(|e| {
+                            let mt = e.metadata().ok()?.modified().ok()?;
+                            Some((e.path(), mt))
+                        })
+                        .collect();
+                    entries.sort_by_key(|(_, mt)| *mt);
+                    while entries.len() > 4 {
+                        if let Some((old_p, _)) = entries.first() {
+                            let _ = std::fs::remove_file(old_p);
+                        }
+                        entries.remove(0);
+                    }
+                }
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let dst_m = seam_dir.join(format!("seam-mask-{nonce}.png"));
+                std::fs::copy(src_m, &dst_m).ok().map(|_| dst_m)
+            } else {
+                None
+            };
             for tmp in &cleanup_temp_files {
                 let _ = std::fs::remove_file(tmp);
             }
@@ -3656,7 +3958,16 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                 let model_tag = format!("ComfyUI {op_name} ({wf_label})");
                 match res {
                     Ok(Ok(images)) if !images.is_empty() => {
+                        if kept_warm {
+                            app.kobo_mark_comfy_warm(warm_url_done.clone(), wf_label.clone(), cx);
+                        }
                         if let Some(first_out) = images.first() {
+                            if app.kobo.seed_locked && app.kobo.locked_seed.is_none() {
+                                app.kobo.locked_seed = Some(first_out.seed);
+                            }
+                            if let Some(sm) = saved_seam_mask.clone() {
+                                app.kobo.last_inpaint_seam_mask = Some((first_out.path.clone(), sm));
+                            }
                             if is_active {
                                 app.set_active_comfy_image(Some(first_out.path.clone()), cx);
                                 let fallback_op = if is_outpaint {
@@ -3725,6 +4036,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                         });
                     }
                     Ok(Err(err)) => {
+                        clear_comfy_upload_cache();
                         let msg = format!("Image {op_name} ({wf_label}) error: {err}");
                         if let Ok(turn) = app.store.append_turn(
                             &session_id,
@@ -3875,12 +4187,18 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             );
             return;
         };
+        let comfy_url = self.config.comfyui.url.clone();
+        self.kobo_prepare_warm_vram_for_workflow(&comfy_url, &wf.stem, cx);
+        let warm_clean_cache = self.kobo_effective_clean_cache_flag(&comfy_url, &wf.stem);
         let patch_opts = ComfyPatchOptions {
             max_mp: self.config.comfyui.max_mp as f64,
+            clean_cache: warm_clean_cache,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             ..ComfyPatchOptions::default()
         };
-        let comfy_url = self.config.comfyui.url.clone();
+        if warm_clean_cache == Some(false) {
+            self.kobo_mark_comfy_warm(comfy_url.clone(), wf.stem.clone(), cx);
+        }
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();

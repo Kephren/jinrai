@@ -117,8 +117,24 @@ impl JinraiApp {
         });
         let kobo_milestone_prompt_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Edit milestone prompt (marks downstream stale for Replay)…")
+                .placeholder("Edit pass prompt (marks downstream passes stale for Replay)…")
         });
+        let kobo_finish_auto_grade_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Auto-Grade (e.g. \"warm golden hour film, lift face shadows\")…")
+        });
+        let kobo_finish_preset_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Save current recipe as look preset…")
+        });
+        let kobo_user_presets = load_user_look_presets(&default_kobo_looks_path());
+        let kobo_checkerboard_tile = {
+            let bytes = build_checkerboard_bgra_bytes(256, 256, 14);
+            image::RgbaImage::from_raw(256, 256, bytes).map(|rgba| {
+                Arc::new(gpui_kit::gpui::RenderImage::new(smallvec::smallvec![
+                    image::Frame::new(rgba)
+                ]))
+            })
+        };
         let kobo_focus_handle = cx.focus_handle();
         let vim_cmd_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -170,6 +186,8 @@ impl JinraiApp {
             PickerKind::ComfyEditWorkflow,
             PickerKind::ComfyPoseWorkflow,
             PickerKind::ComfyInpaintWorkflow,
+            PickerKind::ComfyOutpaintWorkflow,
+            PickerKind::ComfyEraseWorkflow,
             PickerKind::ComfyCutoutWorkflow,
             PickerKind::ComfyUpscaleWorkflow,
             PickerKind::ComfyEditRes,
@@ -641,6 +659,7 @@ impl JinraiApp {
         let doc_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
         let doc_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
         let history_diff_state = cx.new(|cx| TextViewState::markdown("", cx));
+        let kobo_vision_reader_md = cx.new(|cx| TextViewState::markdown("", cx));
         let discovered_skills = discover_user_skills();
         let manual_skills = active.manual_skills.clone();
         let thumbs_dir = default_thumbs_cache_dir().ok();
@@ -891,6 +910,7 @@ impl JinraiApp {
         subs.push(cx.observe(&ai_drawer_md_state, |_, _, cx| cx.notify()));
         subs.push(cx.observe(&history_diff_state, |_, _, cx| cx.notify()));
         subs.push(cx.observe(&lexicon_ai_note_md, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&kobo_vision_reader_md, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(
             &comfy_url_input,
             window,
@@ -1482,7 +1502,11 @@ impl JinraiApp {
             .clamp(96.0, 2200.0);
         let lexicon_width = config.ui.lexicon_width.clamp(480.0, 1120.0);
         let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
-        let kobo_rail_width = config.ui.kobo_rail_width.clamp(52.0, 104.0);
+        let kobo_rail_width = if config.ui.kobo_rail_width >= 62.0 {
+            76.0
+        } else {
+            40.0
+        };
         let kobo_inspector_width = config.ui.kobo_inspector_width.clamp(240.0, 680.0);
         let kobo_prompt_height = config.ui.kobo_prompt_height.clamp(56.0, 520.0);
         let kobo_milestone_prompt_height = config.ui.kobo_milestone_prompt_height.clamp(48.0, 480.0);
@@ -1491,6 +1515,8 @@ impl JinraiApp {
         let comfy_default_edit_wf = config.comfyui.default_edit_workflow.clone();
         let comfy_default_pose_wf = config.comfyui.default_pose_workflow.clone();
         let comfy_default_inpaint_wf = config.comfyui.default_inpaint_workflow.clone();
+        let comfy_default_outpaint_wf = config.comfyui.default_outpaint_workflow.clone();
+        let comfy_default_erase_wf = config.comfyui.default_erase_workflow.clone();
         let comfy_default_cutout_wf = config.comfyui.default_cutout_workflow.clone();
         let comfy_default_upscale_wf = config.comfyui.default_upscale_workflow.clone();
         let local_models_dir = default_local_models_dir()
@@ -1855,10 +1881,38 @@ impl JinraiApp {
                     comfy_default_pose_wf.as_deref(),
                 )
                 .map(|w| w.stem),
-                active_inpaint_workflow: resolve_comfy_workflow_for_role(
+                active_inpaint_workflow: {
+                    let masked_inp = workflows_for_masked_inpaint(&comfy_workflows);
+                    comfy_default_inpaint_wf
+                        .as_deref()
+                        .and_then(|req| {
+                            masked_inp
+                                .iter()
+                                .find(|w| w.stem.eq_ignore_ascii_case(req))
+                                .map(|w| w.stem.clone())
+                        })
+                        .or_else(|| {
+                            resolve_comfy_workflow_for_role(
+                                &workflows_for_generative_inpaint(&comfy_workflows),
+                                WorkflowRole::Inpaint,
+                                None,
+                            )
+                            .map(|w| w.stem)
+                        })
+                        .or_else(|| masked_inp.first().map(|w| w.stem.clone()))
+                },
+                active_outpaint_workflow: {
+                    let op_wfs = workflows_for_outpaint(&comfy_workflows);
+                    resolve_comfy_workflow_for_role(
+                        &op_wfs,
+                        WorkflowRole::Inpaint,
+                        comfy_default_outpaint_wf.as_deref(),
+                    )
+                    .map(|w| w.stem)
+                },
+                active_erase_workflow: resolve_comfy_erase_workflow(
                     &comfy_workflows,
-                    WorkflowRole::Inpaint,
-                    comfy_default_inpaint_wf.as_deref(),
+                    comfy_default_erase_wf.as_deref(),
                 )
                 .map(|w| w.stem),
                 active_cutout_workflow: resolve_comfy_workflow_for_role(
@@ -1909,6 +1963,12 @@ impl JinraiApp {
                     .filter(|p| p.is_file()),
                 negative_popover_open: None,
                 negative_input: comfy_negative_input,
+                keep_warm_enabled: true,
+                warm_server_url: None,
+                warm_workflow_stem: None,
+                warm_last_used: None,
+                warm_flush_seq: 0,
+                vram_flushing: false,
             },
             workspace: WorkspaceState {
                 dir: workspace_dir,
@@ -2091,7 +2151,67 @@ impl JinraiApp {
                 mask_invert: false,
                 mask_painting: false,
                 mask_preview_cache: (0, 0, Vec::new()),
+                mask_preview_image: None,
+                mask_live_surface: None,
+                mask_last_upload: None,
+                checkerboard_tile_image: kobo_checkerboard_tile,
                 brush_cursor_img_pos: None,
+                finish_proxy_path: None,
+                finish_proxy: None,
+                finish_proxy_loading: false,
+                finish_preview_image: None,
+                finish_preview_dims: None,
+                finish_preview_in_flight: false,
+                finish_preview_dirty: false,
+                finish_preview_seq: 0,
+                finish_histogram: Histogram256::default(),
+                finish_recipe: FinishRecipe::default(),
+                finish_lut_cache: None,
+                finish_seam_mask_cache: None,
+                finish_applying: false,
+                finish_auto_grading: false,
+                finish_auto_grade_rationale: None,
+                finish_auto_grade_input: kobo_finish_auto_grade_input,
+                finish_open_basic: true,
+                finish_open_curve: false,
+                finish_open_hsl: false,
+                finish_open_look: false,
+                transform_open_3d: true,
+                transform_open_plane: true,
+                transform_open_pins: false,
+                transform_drag: None,
+                transform_hover_handle: None,
+                finish_hsl_band: 0,
+                finish_eyedropper_active: false,
+                finish_user_presets: kobo_user_presets,
+                finish_preset_name_input: kobo_finish_preset_name_input,
+                retouch_kind: RetouchBrushKind::Dodge,
+                retouch_radius_px: 32.0,
+                retouch_strength: 0.45,
+                retouch_hardness: 0.35,
+                retouch_painting: false,
+                retouch_redo: Vec::new(),
+                retouch_clone_source: None,
+                retouch_cursor_img_pos: None,
+                retouch_live_session: None,
+                retouch_last_upload: None,
+                active_slider_drag: None,
+                last_inpaint_seam_mask: None,
+                rail_filter: KoboRailFilter::All,
+                split_wipe_enabled: false,
+                split_wipe_ratio: 0.5,
+                split_wipe_dragging: false,
+                loupe_enabled: false,
+                loupe_cursor_img_pos: None,
+                seed_locked: false,
+                locked_seed: None,
+                sliders_popover_open: false,
+                sliders_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+                export_popover_open: false,
+                export_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+                export_opts: SmartExportOptions::default(),
+                export_busy: false,
+                prep_busy: false,
                 outpaint_pad: OutpaintPadding::default(),
                 outpaint_aspect_preset: None,
                 outpaint_drag: None,
@@ -2101,6 +2221,7 @@ impl JinraiApp {
                 crop_rect: (0.05, 0.05, 0.95, 0.95),
                 crop_aspect: None,
                 crop_drag: None,
+                crop_hover_handle: None,
                 timeline: None,
                 timeline_scroll: ScrollHandle::new(),
                 inspected_milestone_id: None,
@@ -2114,7 +2235,6 @@ impl JinraiApp {
                 last_chain_output: None,
                 next_dispatch_seed: None,
                 workflow_override: None,
-                erase_fast_spot_heal: false,
                 pre_kobo_bar_mode: None,
                 rail_width: kobo_rail_width,
                 inspector_open: true,
@@ -2136,6 +2256,19 @@ impl JinraiApp {
                 prompt_history_idx: None,
                 prompt_history_draft: String::new(),
                 last_deleted_tip_op: None,
+                vision_busy: false,
+                vision_action: None,
+                vision_cancel: Arc::new(AtomicBool::new(false)),
+                vision_status: None,
+                vision_error: None,
+                vision_result_path: None,
+                vision_critique: None,
+                vision_reverse: None,
+                vision_cache: HashMap::new(),
+                vision_reader_open: false,
+                vision_reader_title: SharedString::default(),
+                vision_reader_raw: String::new(),
+                vision_reader_md: kobo_vision_reader_md,
                 focus_handle: kobo_focus_handle,
             },
             semantic: SemanticState {

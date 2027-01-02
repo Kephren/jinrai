@@ -20,6 +20,7 @@ harper-core = { version = "3.2", default-features = false, features = ["concurre
 image.workspace = true
 lopdf.workspace = true
 quick-xml.workspace = true
+rayon.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 resvg.workspace = true
@@ -28,6 +29,7 @@ rust_xlsxwriter.workspace = true
 safetensors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 similar.workspace = true
 spellbook = "0.4"
 tiny-skia.workspace = true

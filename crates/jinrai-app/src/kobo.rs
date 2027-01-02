@@ -12,11 +12,11 @@ use crate::*;
 pub(crate) const KOBO_BRUSH_PRESETS: [u32; 8] = [8, 16, 24, 36, 56, 84, 128, 180];
 pub(crate) const KOBO_ASPECT_PRESETS: [&str; 6] = ["Free", "16:9", "4:3", "1:1", "3:2", "9:16"];
 pub(crate) const KOBO_CROP_APPLY_OPTIONS: [&str; 5] = [
-    "Save New PNG",
+    "Save Crop",
     "Crop → Cutout",
     "Crop & Edit in Kōbō",
     "Crop & Upscale",
-    "Copy Cropped PNG",
+    "Copy Cropped Image",
 ];
 
 impl JinraiApp {
@@ -42,6 +42,9 @@ impl JinraiApp {
         self.kobo.outpaint_hover_handle = None;
         self.kobo.cutout_drag = None;
         self.kobo.crop_drag = None;
+        self.kobo.crop_hover_handle = None;
+        self.kobo.transform_drag = None;
+        self.kobo.transform_hover_handle = None;
         self.kobo.active_resize = None;
         if let Some(prev_bar) = self.kobo.pre_kobo_bar_mode.take() {
             self.layout.model_bar_mode = prev_bar;
@@ -239,6 +242,7 @@ impl JinraiApp {
             .and_then(|n| n.to_str())
             .unwrap_or("image")
             .to_string();
+        let prev_size = self.kobo.natural_size;
         let natural_size = jinrai_core::thumbs::read_image_dimensions(&path);
         let has_alpha = self.image_has_alpha_cached(&path);
         self.kobo.path = Some(path.clone());
@@ -253,7 +257,25 @@ impl JinraiApp {
         self.kobo.mask_invert = false;
         self.kobo.mask_painting = false;
         self.kobo.mask_preview_cache = (0, 0, Vec::new());
+        self.set_kobo_mask_preview_image(None, cx);
+        self.kobo.mask_live_surface = None;
+        self.kobo.mask_last_upload = None;
         self.kobo.brush_cursor_img_pos = None;
+        self.kobo.finish_recipe = FinishRecipe::default();
+        self.kobo.retouch_redo.clear();
+        self.kobo.retouch_painting = false;
+        self.kobo.retouch_cursor_img_pos = None;
+        self.kobo.retouch_live_session = None;
+        self.kobo.retouch_last_upload = None;
+        self.kobo.active_slider_drag = None;
+        self.kobo.finish_eyedropper_active = false;
+        self.kobo.finish_auto_grade_rationale = None;
+        self.set_kobo_finish_preview_image(None, cx);
+        self.kobo.finish_preview_dims = None;
+        self.kobo.finish_preview_in_flight = false;
+        self.kobo.finish_preview_dirty = false;
+        self.kobo.finish_proxy = None;
+        self.kobo.finish_proxy_path = None;
         self.kobo.outpaint_pad = OutpaintPadding::default();
         self.kobo.outpaint_aspect_preset = None;
         self.kobo.outpaint_drag = None;
@@ -262,13 +284,33 @@ impl JinraiApp {
         self.kobo.crop_rect = (0.05, 0.05, 0.95, 0.95);
         self.kobo.crop_aspect = None;
         self.kobo.crop_drag = None;
+        self.kobo.crop_hover_handle = None;
+        self.kobo.transform_drag = None;
+        self.kobo.transform_hover_handle = None;
         self.kobo.drag = None;
+        self.kobo.split_wipe_dragging = false;
         self.kobo.last_prompt_expanded = false;
-        if !preserve_view {
+        self.kobo.vision_error = None;
+        self.kobo.vision_reader_open = false;
+        if self.kobo.vision_result_path.as_ref() != Some(&path) {
+            if let Some(cached) = self.kobo.vision_cache.get(&path).cloned() {
+                self.kobo.vision_critique = cached.critique;
+                self.kobo.vision_reverse = cached.reverse;
+            } else {
+                self.kobo.vision_critique = None;
+                self.kobo.vision_reverse = None;
+            }
+            self.kobo.vision_result_path = Some(path.clone());
+        }
+        let same_dims = prev_size.is_some() && prev_size == natural_size;
+        if !(preserve_view && same_dims) {
             self.kobo.zoom = 1.0;
             self.kobo.pan = (0.0, 0.0);
         }
         self.comfy.active_image = Some(path);
+        if self.kobo.is_finish_tool() {
+            self.kobo_ensure_finish_proxy(cx);
+        }
         cx.notify();
     }
 
@@ -280,7 +322,14 @@ impl JinraiApp {
             KoboTool::Cutout => ModelBarMode::ComfyCutout,
             KoboTool::Upscale => ModelBarMode::ComfyUpscale,
             KoboTool::Vision => ModelBarMode::Llm,
-            KoboTool::Pan | KoboTool::Crop => {
+            KoboTool::Pan
+            | KoboTool::Crop
+            | KoboTool::ToneColor
+            | KoboTool::DetailOptics
+            | KoboTool::Geometry
+            | KoboTool::CloneStamp
+            | KoboTool::DodgeBurn
+            | KoboTool::SoftenSharpen => {
                 if self.layout.model_bar_mode == ModelBarMode::Llm {
                     ModelBarMode::ComfyInpaint
                 } else {
@@ -290,8 +339,10 @@ impl JinraiApp {
         };
         if self.layout.model_bar_mode != next {
             self.layout.model_bar_mode = next;
-            self.apply_active_comfy_workflow_profile();
         }
+        // Always sync the active tool's saved workflow profile (e.g. switching Mask <-> Erase
+        // shares ModelBarMode::ComfyInpaint but uses distinct Inpaint vs Erase workflows!).
+        self.apply_active_comfy_workflow_profile();
     }
 
     pub(crate) fn set_kobo_tool(
@@ -308,7 +359,7 @@ impl JinraiApp {
         self.kobo.mask_painting = false;
         if tool == KoboTool::Erase && self.kobo.mask_invert {
             self.kobo.mask_invert = false;
-            self.rebuild_kobo_mask_preview();
+            self.rebuild_kobo_mask_preview(cx);
         }
         if !matches!(tool, KoboTool::Mask | KoboTool::Erase) {
             self.kobo.brush_cursor_img_pos = None;
@@ -317,6 +368,25 @@ impl JinraiApp {
         self.kobo.outpaint_hover_handle = None;
         self.kobo.cutout_drag = None;
         self.kobo.crop_drag = None;
+        self.kobo.crop_hover_handle = None;
+        self.kobo.transform_drag = None;
+        self.kobo.transform_hover_handle = None;
+        self.kobo.retouch_painting = false;
+        self.kobo.finish_eyedropper_active = false;
+        self.kobo.split_wipe_dragging = false;
+        if !self.kobo.is_local_brush_tool() {
+            self.kobo.retouch_cursor_img_pos = None;
+        } else {
+            self.kobo.retouch_kind = match tool {
+                KoboTool::CloneStamp => RetouchBrushKind::CloneStamp,
+                KoboTool::DodgeBurn => RetouchBrushKind::Dodge,
+                KoboTool::SoftenSharpen => RetouchBrushKind::Sharpen,
+                _ => self.kobo.retouch_kind,
+            };
+        }
+        if self.kobo.is_finish_tool() {
+            self.kobo_ensure_finish_proxy(cx);
+        }
         self.sync_model_bar_for_kobo_tool(tool);
         if tool == KoboTool::Edit
             && let Some(p) = self.kobo.path.clone()
@@ -537,7 +607,7 @@ impl JinraiApp {
         }
         self.refresh_kobo_timelines_cache();
         if let Some((cand, before)) = next_canvas {
-            self.kobo_swap_canvas_image(cand, before, false, cx);
+            self.kobo_swap_canvas_image(cand, before, true, cx);
         } else if clear_canvas {
             if let Some(fallback) = self
                 .deck
@@ -674,7 +744,7 @@ impl JinraiApp {
             self.kobo_swap_canvas_image(
                 new_output,
                 parent_before.or_else(|| Some(orig_source.to_path_buf())),
-                false,
+                true,
                 cx,
             );
             self.kobo_drain_replay_queue(cx);
@@ -709,7 +779,7 @@ impl JinraiApp {
             self.kobo.last_chain_output = Some((tl_id.clone(), new_output.clone()));
             self.kobo.active_chain_anchor = Some((tl_id, new_id));
             self.persist_kobo_timeline();
-            self.kobo_swap_canvas_image(new_output, Some(orig_source.to_path_buf()), false, cx);
+            self.kobo_swap_canvas_image(new_output, Some(orig_source.to_path_buf()), true, cx);
         } else {
             // Even if rendered outside Kōbō (e.g. Chat / Deck context menu), persist lineage in SQLite!
             let mut tl = self
@@ -733,46 +803,25 @@ impl JinraiApp {
     // -------------------------------------------------------------------------
 
     pub(crate) fn kobo_effective_erase_workflow_stem(&self) -> Option<String> {
-        if self.kobo.erase_fast_spot_heal
-            && let Some(lama) = self
-                .comfy
-                .workflows
-                .iter()
-                .find(|w| {
-                    w.info.role == WorkflowRole::Inpaint
-                        && (w.stem.eq_ignore_ascii_case("lama-remove")
-                            || w.info.is_promptless_inpaint())
-                })
-        {
-            return Some(lama.stem.clone());
-        }
-        jinrai_core::comfy::resolve_comfy_erase_workflow(
-            &self.comfy.workflows,
-            self.kobo.workflow_override.as_deref(),
-        )
-        .map(|w| w.stem)
-    }
-
-    pub(crate) fn kobo_has_both_erase_engines(&self) -> bool {
-        let has_gen = self.comfy.workflows.iter().any(|w| {
-            w.info.role == WorkflowRole::Inpaint
-                && !w.info.is_promptless_inpaint()
-                && w.stem.to_ascii_lowercase().contains("remove")
-        });
-        let has_fast = self.comfy.workflows.iter().any(|w| {
-            w.info.role == WorkflowRole::Inpaint
-                && (w.stem.eq_ignore_ascii_case("lama-remove") || w.info.is_promptless_inpaint())
-        });
-        has_gen && has_fast
+        let req = self
+            .kobo
+            .workflow_override
+            .as_deref()
+            .or(self.comfy.active_erase_workflow.as_deref())
+            .or(self.config.comfyui.default_erase_workflow.as_deref());
+        resolve_comfy_erase_workflow(&self.comfy.workflows, req).map(|w| w.stem)
     }
 
     pub(crate) fn kobo_can_undo(&self) -> bool {
         (self.kobo.is_mask_tool() && !self.kobo.mask_strokes.is_empty())
+            || (self.kobo.is_local_brush_tool()
+                && !self.kobo.finish_recipe.retouch_strokes.is_empty())
             || self.kobo.timeline.as_ref().is_some_and(|tl| tl.can_undo())
     }
 
     pub(crate) fn kobo_can_redo(&self) -> bool {
         (self.kobo.is_mask_tool() && !self.kobo.mask_redo.is_empty())
+            || (self.kobo.is_local_brush_tool() && !self.kobo.retouch_redo.is_empty())
             || self.kobo.timeline.as_ref().is_some_and(|tl| tl.can_redo())
     }
 
@@ -814,14 +863,16 @@ impl JinraiApp {
                     window,
                     cx,
                 );
-                self.kobo.erase_fast_spot_heal = is_erase
-                    && workflow
-                        .as_deref()
-                        .is_some_and(|w| w.to_ascii_lowercase().contains("lama"));
+                if is_erase
+                    && let Some(wf_stem) = workflow.as_deref()
+                    && let Some(found) = resolve_comfy_erase_workflow(&self.comfy.workflows, Some(wf_stem))
+                {
+                    self.comfy.active_erase_workflow = Some(found.stem);
+                }
                 self.kobo.mask_strokes = strokes.clone();
                 self.kobo.mask_redo.clear();
                 self.kobo.mask_invert = !is_erase && *invert;
-                self.rebuild_kobo_mask_preview();
+                self.rebuild_kobo_mask_preview(cx);
                 if !is_erase {
                     self.kobo
                         .prompt_input
@@ -847,6 +898,40 @@ impl JinraiApp {
                     let y1 = ((rect.y + rect.height) as f32 / nh as f32).clamp(y0 + 0.02, 1.0);
                     self.kobo.crop_rect = (x0, y0, x1, y1);
                 }
+            }
+            MilestoneOp::Finish { recipe } => {
+                let target_tool = if !recipe.retouch_strokes.is_empty()
+                    && !recipe.has_geometry_ops()
+                    && recipe.exposure.abs() < 1e-3
+                    && recipe.temperature.abs() < 1e-2
+                {
+                    match recipe.retouch_strokes.last().map(|s| s.kind) {
+                        Some(RetouchBrushKind::CloneStamp) => KoboTool::CloneStamp,
+                        Some(RetouchBrushKind::Sharpen | RetouchBrushKind::Soften) => {
+                            KoboTool::SoftenSharpen
+                        }
+                        _ => KoboTool::DodgeBurn,
+                    }
+                } else if recipe.has_geometry_ops()
+                    && recipe.exposure.abs() < 1e-3
+                    && recipe.contrast.abs() < 1e-2
+                    && recipe.temperature.abs() < 1e-2
+                {
+                    KoboTool::Geometry
+                } else if (recipe.has_spatial_ops()
+                    || recipe.grain_amount > 0.5
+                    || recipe.vignette_amount.abs() > 0.5
+                    || recipe.has_seam_blend())
+                    && recipe.exposure.abs() < 1e-3
+                    && recipe.temperature.abs() < 1e-2
+                {
+                    KoboTool::DetailOptics
+                } else {
+                    KoboTool::ToneColor
+                };
+                self.set_kobo_tool(target_tool, window, cx);
+                self.kobo.finish_recipe = recipe.clone();
+                self.kobo_recompute_finish_preview(cx);
             }
             MilestoneOp::Cutout { full_frame, .. } => {
                 self.set_kobo_tool(KoboTool::Cutout, window, cx);
@@ -924,6 +1009,12 @@ impl JinraiApp {
             self.kobo_mask_undo(cx);
             return;
         }
+        if self.kobo.is_local_brush_tool()
+            && !self.kobo.finish_recipe.retouch_strokes.is_empty()
+        {
+            self.kobo_retouch_undo(cx);
+            return;
+        }
         // Capture the undone step's exact op BEFORE rolling back so we can restore its live tool,
         // mask strokes, outpaint padding, crop rect, refs, and prompt directly onto its parent!
         let undone_op = self
@@ -958,7 +1049,7 @@ impl JinraiApp {
             self.kobo.milestone_panel_active = false;
             self.persist_kobo_timeline();
             if path.is_file() {
-                self.kobo_swap_canvas_image(path, before, false, cx);
+                self.kobo_swap_canvas_image(path, before, true, cx);
             }
             if let Some(op) = undone_op {
                 let undone_label = op.short_label();
@@ -976,6 +1067,10 @@ impl JinraiApp {
     pub(crate) fn kobo_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.kobo.is_mask_tool() && !self.kobo.mask_redo.is_empty() {
             self.kobo_mask_redo(cx);
+            return;
+        }
+        if self.kobo.is_local_brush_tool() && !self.kobo.retouch_redo.is_empty() {
+            self.kobo_retouch_redo(cx);
             return;
         }
         let target = if let Some(ref mut tl) = self.kobo.timeline {
@@ -1010,7 +1105,7 @@ impl JinraiApp {
             }
             self.persist_kobo_timeline();
             if path.is_file() {
-                self.kobo_swap_canvas_image(path, before, false, cx);
+                self.kobo_swap_canvas_image(path, before, true, cx);
             }
             self.status_text = SharedString::from(format!("Redo → {label}"));
             cx.notify();
@@ -1021,6 +1116,7 @@ impl JinraiApp {
         match op {
             MilestoneOp::Origin => None,
             MilestoneOp::Crop { .. } => Some(KoboTool::Crop),
+            MilestoneOp::Finish { .. } => Some(KoboTool::ToneColor),
             MilestoneOp::Inpaint { .. } => Some(if op.is_erase_op() {
                 KoboTool::Erase
             } else {
@@ -1082,10 +1178,10 @@ impl JinraiApp {
             }
             self.persist_kobo_timeline();
             if path.is_file() {
-                self.kobo_swap_canvas_image(path, before, false, cx);
+                self.kobo_swap_canvas_image(path, before, true, cx);
             }
             self.status_text = SharedString::from(if is_hist_editable {
-                format!("Historic milestone: {label}")
+                format!("Historic pass: {label}")
             } else {
                 format!("Active image: {label}")
             });
@@ -1179,7 +1275,7 @@ impl JinraiApp {
             .timeline
             .as_ref()
             .and_then(|tl| tl.node(node_id).map(|n| n.op.short_label()))
-            .unwrap_or("Milestone");
+            .unwrap_or("Pass");
         self.status_text = SharedString::from(format!(
             "Forking from {label} — run any tool to create a new branch"
         ));
@@ -1307,9 +1403,9 @@ impl JinraiApp {
             .unwrap_or(0);
         self.persist_kobo_timeline();
         self.status_text = SharedString::from(if stale_n > 0 {
-            format!("Step toggled — {stale_n} downstream milestone(s) marked stale (click Replay when ready)")
+            format!("Pass toggled — {stale_n} downstream pass(es) marked stale (click Replay when ready)")
         } else {
-            "Step suppression toggled".to_string()
+            "Pass suppression toggled".to_string()
         });
         cx.notify();
     }
@@ -1359,7 +1455,7 @@ impl JinraiApp {
                 .unwrap_or(0);
             self.persist_kobo_timeline();
             self.status_text = SharedString::from(format!(
-                "Milestone updated{} — {stale_n} step(s) ready to Replay",
+                "Pass updated{} — {stale_n} pass(es) ready to Replay",
                 if reroll_seed { " (new seed)" } else { "" }
             ));
             cx.notify();
@@ -1441,7 +1537,7 @@ impl JinraiApp {
             } else if was_tip {
                 format!("Branch tip deleted — returned to {prev_label}")
             } else {
-                "Milestone removed & synced with Gallery/Chat — downstream steps marked stale"
+                "Pass removed & synced with Gallery/Chat — downstream passes marked stale"
                     .to_string()
             });
             cx.notify();
@@ -1470,7 +1566,7 @@ impl JinraiApp {
         }
         self.kobo.replay_queue = chain.into_iter().map(|n| n.id).collect();
         self.status_text = SharedString::from(format!(
-            "Replaying {} stale milestone(s)…",
+            "Replaying {} stale pass(es)…",
             self.kobo.replay_queue.len()
         ));
         self.kobo_drain_replay_queue(cx);
@@ -1515,6 +1611,28 @@ impl JinraiApp {
                         }
                         Err(err) => {
                             self.status_text = SharedString::from(format!("Replay Crop failed: {err}"));
+                            self.kobo.replay_queue.clear();
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+                MilestoneOp::Finish { recipe } => {
+                    let dst = next_non_destructive_sibling_path(&input_path, "finish");
+                    match apply_finish_to_file(&input_path, &dst, &recipe) {
+                        Ok(_) => {
+                            if let Some(ref mut tl) = self.kobo.timeline {
+                                tl.mark_replayed(&node_id, dst.to_string_lossy().to_string(), None);
+                                tl.scrub_to(&node_id);
+                            }
+                            self.persist_kobo_timeline();
+                            self.refresh_deck_items();
+                            self.kobo_swap_canvas_image(dst, Some(input_path), true, cx);
+                            continue;
+                        }
+                        Err(err) => {
+                            self.status_text =
+                                SharedString::from(format!("Replay Finish failed: {err}"));
                             self.kobo.replay_queue.clear();
                             cx.notify();
                             return;
@@ -1587,7 +1705,7 @@ impl JinraiApp {
                     pad,
                     ..
                 } => {
-                    let live_wf = self.active_comfy_inpaint_workflow_stem().or(workflow);
+                    let live_wf = self.active_comfy_outpaint_workflow_stem().or(workflow);
                     let nonce = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_nanos())
@@ -1797,38 +1915,60 @@ impl JinraiApp {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let tmp_crop = std::env::temp_dir().join(format!("jinrai-kobo-cutout-box-{nonce}.png"));
-        match crop_image_to_png(&src_path, rect, &tmp_crop) {
-            Ok((cw, ch)) => {
-                let placement = CutoutPlacementPlan {
-                    orig_w: nw,
-                    orig_h: nh,
-                    crop_x: rect.x,
-                    crop_y: rect.y,
-                    crop_w: cw,
-                    crop_h: ch,
-                    mode,
-                };
-                self.kobo.staged_milestone_op = Some(MilestoneOp::Cutout {
-                    workflow: workflow_override
-                        .clone()
-                        .or_else(|| self.active_comfy_cutout_workflow_stem()),
-                    region: Some(rect),
-                    full_frame: mode == CutoutOutputMode::FullFrame,
-                });
-                self.cutout_region_in_comfy(
-                    tmp_crop.clone(),
-                    src_path,
-                    workflow_override,
-                    Some(placement),
-                    vec![tmp_crop],
-                    cx,
-                );
-            }
-            Err(err) => {
-                self.status_text = SharedString::from(format!("Region cutout prep failed: {err}"));
-                cx.notify();
-            }
-        }
+        let wf_stem = workflow_override
+            .clone()
+            .or_else(|| self.active_comfy_cutout_workflow_stem());
+        self.kobo.prep_busy = true;
+        self.status_text = SharedString::from("Preparing cutout region…");
+        cx.notify();
+        let src_clone = src_path.clone();
+        let tmp_clone = tmp_crop.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crop_image_to_png(&src_clone, rect, &tmp_clone) })
+                .await;
+            let _ = cx.update(|cx| {
+                if let Some(app) = this.upgrade() {
+                    app.update(cx, |app, cx| {
+                        app.kobo.prep_busy = false;
+                        match res {
+                            Ok((cw, ch)) => {
+                                let placement = CutoutPlacementPlan {
+                                    orig_w: nw,
+                                    orig_h: nh,
+                                    crop_x: rect.x,
+                                    crop_y: rect.y,
+                                    crop_w: cw,
+                                    crop_h: ch,
+                                    mode,
+                                };
+                                app.kobo.staged_milestone_op = Some(MilestoneOp::Cutout {
+                                    workflow: wf_stem,
+                                    region: Some(rect),
+                                    full_frame: mode == CutoutOutputMode::FullFrame,
+                                });
+                                app.cutout_region_in_comfy(
+                                    tmp_crop.clone(),
+                                    src_path,
+                                    workflow_override,
+                                    Some(placement),
+                                    vec![tmp_crop],
+                                    cx,
+                                );
+                            }
+                            Err(err) => {
+                                app.status_text = SharedString::from(format!(
+                                    "Region cutout prep failed: {err}"
+                                ));
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
     }
 
     // -------------------------------------------------------------------------
@@ -1867,12 +2007,12 @@ impl JinraiApp {
         let img_ar = (nw.max(1) as f32) / (nh.max(1) as f32);
         let tgt_ar = (aspect.0 / aspect.1).max(0.05);
         let (rw, rh) = if tgt_ar >= img_ar {
-            let w = 0.90_f32;
-            let h = (w * img_ar / tgt_ar).min(0.90);
+            let w = 1.0_f32;
+            let h = (w * img_ar / tgt_ar).min(1.0);
             (w, h)
         } else {
-            let h = 0.90_f32;
-            let w = (h * tgt_ar / img_ar).min(0.90);
+            let h = 1.0_f32;
+            let w = (h * tgt_ar / img_ar).min(1.0);
             (w, h)
         };
         let x0 = (1.0 - rw) * 0.5;
@@ -1880,13 +2020,13 @@ impl JinraiApp {
         (x0, y0, x0 + rw, y0 + rh)
     }
 
-    /// Computes `(left, top, disp_w, disp_h)` of the active image inside Kōbō's canvas viewport.
+    /// Computes the displayed `(left, top, width, height)` of the source image inside the stage.
     /// In Outpaint mode:
-    /// - While dragging an anchor, uses the drag's anchored scale & origin so the source image
-    ///   never jumps under the cursor and the grabbed anchor tracks 1:1 (smoothly zooming out
-    ///   only when the expanded frame nears the stage margin).
-    /// - When idle, frames the total expanded canvas inside ~72% of the stage so all 8 inverted-
-    ///   crop anchors have generous workspace breathing room on every side.
+    /// - During a drag, returns `(drag.img_left, drag.img_top, nw * drag.view_scale, nh * drag.view_scale)`
+    ///   directly so the dragged border is $C^0$-welded to the cursor inside the stage and glides
+    ///   smoothly without runaway when expanding at/past the stage edge.
+    /// - When idle, frames the image with generous desktop pasteboard (`~16%` per side when empty,
+    ///   or `28px` margin around the expanded frame matching the edge-expand zone so mouse-up never jumps).
     pub(crate) fn kobo_image_disp_rect(kobo: &KoboState) -> (f32, f32, f32, f32) {
         let bounds = kobo.stage_bounds.get();
         let sw: f32 = bounds.size.width.into();
@@ -1897,14 +2037,23 @@ impl JinraiApp {
         );
         let (nw, nh) = kobo.natural_size.unwrap_or((1024, 1024));
         if kobo.tool == KoboTool::Outpaint {
+            let pad = kobo.outpaint_pad;
             if let Some(drag) = kobo.outpaint_drag {
-                let dw = (nw as f32) * drag.view_scale;
-                let dh = (nh as f32) * drag.view_scale;
-                return (drag.anchor_img_left, drag.anchor_img_top, dw, dh);
+                let sc = drag.view_scale.max(0.02);
+                let dw = (nw as f32) * sc;
+                let dh = (nh as f32) * sc;
+                return (drag.img_left, drag.img_top, dw, dh);
             }
-            let (tw, th) = kobo.outpaint_pad.total_size(nw, nh);
-            let avail_w = (stage.0 * 0.62).min(stage.0 - 160.0).max(160.0);
-            let avail_h = (stage.1 * 0.62).min(stage.1 - 140.0).max(140.0);
+            let (tw, th) = pad.total_size(nw, nh);
+            let (avail_w, avail_h) = if pad.is_empty() {
+                let mx = (stage.0 * 0.16).clamp(64.0, 160.0);
+                let my = (stage.1 * 0.16).clamp(56.0, 128.0);
+                ((stage.0 - mx * 2.0).max(160.0), (stage.1 - my * 2.0).max(140.0))
+            } else {
+                // Exact 28px edge margin matches `OUTPAINT_EDGE_MARGIN` so releasing after
+                // edge-expansion produces zero visual snap!
+                ((stage.0 - 56.0).max(160.0), (stage.1 - 56.0).max(140.0))
+            };
             let fit_total = Self::lightbox_fit_size(
                 avail_w,
                 avail_h,
@@ -1915,10 +2064,10 @@ impl JinraiApp {
             let sc = sx.min(sy) * kobo.zoom;
             let dw = (nw as f32) * sc;
             let dh = (nh as f32) * sc;
-            let pl = (kobo.outpaint_pad.left as f32) * sc;
-            let pr = (kobo.outpaint_pad.right as f32) * sc;
-            let pt = (kobo.outpaint_pad.top as f32) * sc;
-            let pb = (kobo.outpaint_pad.bottom as f32) * sc;
+            let pl = (pad.left as f32) * sc;
+            let pr = (pad.right as f32) * sc;
+            let pt = (pad.top as f32) * sc;
+            let pb = (pad.bottom as f32) * sc;
             let total_w = dw + pl + pr;
             let total_h = dh + pt + pb;
             let left = (stage.0 - total_w) * 0.5 + pl + kobo.pan.0;
@@ -2135,7 +2284,10 @@ impl JinraiApp {
         match kind {
             KoboResizeKind::ToolRail => {
                 let dx: f32 = (pos.x - start_pos.x).into();
-                self.kobo.rail_width = (start_val + dx).clamp(52.0, 104.0);
+                let raw = (start_val + dx).clamp(40.0, 96.0);
+                // Snap cleanly between exact 1-col (40px) and exact 2-col (76px) widths so there
+                // is never dead right-side whitespace on the Tool Rail!
+                self.kobo.rail_width = if raw >= 62.0 { 76.0 } else { 40.0 };
             }
             KoboResizeKind::Inspector => {
                 let dx: f32 = (start_pos.x - pos.x).into();
@@ -2173,24 +2325,44 @@ impl JinraiApp {
     // Mask Brush & Eraser (true composited WYSIWYG overlay)
     // -------------------------------------------------------------------------
 
-    pub(crate) fn rebuild_kobo_mask_preview(&mut self) {
+    pub(crate) fn rebuild_kobo_mask_preview(&mut self, cx: &mut Context<Self>) {
         if self.kobo.mask_strokes.is_empty() && !self.kobo.mask_invert {
             self.kobo.mask_preview_cache = (0, 0, Vec::new());
+            self.kobo.mask_live_surface = None;
+            self.set_kobo_mask_preview_image(None, cx);
         } else {
             let (nw, nh) = self.kobo.natural_size.unwrap_or((1024, 1024));
-            self.kobo.mask_preview_cache = rasterize_mask_preview_rects(
+            if let Some(surf) = MaskLiveSurface::from_strokes(
                 nw,
                 nh,
                 &self.kobo.mask_strokes,
                 self.kobo.mask_invert,
-                384,
-            );
+                1024,
+            ) {
+                let has_any = surf.has_any_active();
+                let (gw, gh) = (surf.width, surf.height);
+                let img = has_any
+                    .then(|| bgra_to_render_image(gw, gh, surf.bgra.clone()))
+                    .flatten();
+                self.kobo.mask_live_surface = Some(surf);
+                self.set_kobo_mask_preview_image(img, cx);
+                self.kobo.mask_last_upload = Some(Instant::now());
+                self.kobo.mask_preview_cache = if has_any {
+                    (gw, gh, vec![(0, 0, gw as u16, gh as u16)])
+                } else {
+                    (0, 0, Vec::new())
+                };
+            } else {
+                self.kobo.mask_live_surface = None;
+                self.set_kobo_mask_preview_image(None, cx);
+                self.kobo.mask_preview_cache = (0, 0, Vec::new());
+            }
         }
     }
 
     pub(crate) fn kobo_mask_toggle_invert(&mut self, cx: &mut Context<Self>) {
         self.kobo.mask_invert = !self.kobo.mask_invert;
-        self.rebuild_kobo_mask_preview();
+        self.rebuild_kobo_mask_preview(cx);
         cx.notify();
     }
 
@@ -2203,6 +2375,26 @@ impl JinraiApp {
         if self.kobo.mask_brush_mode != mode {
             self.kobo.mask_brush_mode = mode;
             cx.notify();
+        }
+    }
+
+    fn kobo_flush_mask_live_texture(&mut self, cx: &mut Context<Self>) {
+        let upload = self.kobo.mask_live_surface.as_ref().map(|surf| {
+            let has_any = surf.has_any_active();
+            let (gw, gh) = (surf.width, surf.height);
+            let img = has_any
+                .then(|| bgra_to_render_image(gw, gh, surf.bgra.clone()))
+                .flatten();
+            (gw, gh, has_any, img)
+        });
+        if let Some((gw, gh, has_any, img)) = upload {
+            self.set_kobo_mask_preview_image(img, cx);
+            self.kobo.mask_last_upload = Some(Instant::now());
+            self.kobo.mask_preview_cache = if has_any {
+                (gw, gh, vec![(0, 0, gw as u16, gh as u16)])
+            } else {
+                (0, 0, Vec::new())
+            };
         }
     }
 
@@ -2227,14 +2419,31 @@ impl JinraiApp {
             } else {
                 raw_mode
             };
+            let radius = self.kobo.brush_radius_px;
+            let (nw, nh) = self.kobo.natural_size.unwrap_or((1024, 1024));
+            let need_init = self.kobo.mask_live_surface.as_ref().is_none_or(|s| {
+                s.src_width != nw || s.src_height != nh || s.invert != self.kobo.mask_invert
+            });
+            if need_init {
+                self.kobo.mask_live_surface = MaskLiveSurface::from_strokes(
+                    nw,
+                    nh,
+                    &self.kobo.mask_strokes,
+                    self.kobo.mask_invert,
+                    1024,
+                );
+            }
             self.kobo.mask_strokes.push(MaskStroke {
                 mode: effective_mode,
-                radius_px: self.kobo.brush_radius_px,
+                radius_px: radius,
                 points: vec![pt],
             });
             self.kobo.mask_painting = true;
             self.kobo.brush_cursor_img_pos = Some(pt);
-            self.rebuild_kobo_mask_preview();
+            if let Some(ref mut surf) = self.kobo.mask_live_surface {
+                surf.stamp_segment(effective_mode, radius, pt, pt);
+            }
+            self.kobo_flush_mask_live_texture(cx);
             cx.notify();
         }
     }
@@ -2243,20 +2452,33 @@ impl JinraiApp {
         if self.kobo.mask_painting {
             if let Some(pt) = Self::kobo_screen_to_image_px(&self.kobo, pos) {
                 self.kobo.brush_cursor_img_pos = Some(pt);
-                let mut stroke_changed = false;
+                let mut seg = None;
                 if let Some(last) = self.kobo.mask_strokes.last_mut() {
-                    let should_push = last.points.last().is_none_or(|&(lx, ly)| {
+                    let prev_p = last.points.last().copied();
+                    let should_push = prev_p.is_none_or(|(lx, ly)| {
                         let dx = pt.0 - lx;
                         let dy = pt.1 - ly;
                         dx * dx + dy * dy >= 4.0
                     });
                     if should_push {
+                        seg = Some((last.mode, last.radius_px, prev_p.unwrap_or(pt)));
                         last.points.push(pt);
-                        stroke_changed = true;
                     }
                 }
-                if stroke_changed {
-                    self.rebuild_kobo_mask_preview();
+                if let Some((mode, radius, p0)) = seg {
+                    let changed = self
+                        .kobo
+                        .mask_live_surface
+                        .as_mut()
+                        .is_some_and(|surf| surf.stamp_segment(mode, radius, p0, pt));
+                    if changed
+                        && self
+                            .kobo
+                            .mask_last_upload
+                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(16))
+                    {
+                        self.kobo_flush_mask_live_texture(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -2273,6 +2495,7 @@ impl JinraiApp {
     pub(crate) fn kobo_mask_pointer_up(&mut self, cx: &mut Context<Self>) {
         if self.kobo.mask_painting {
             self.kobo.mask_painting = false;
+            self.kobo_flush_mask_live_texture(cx);
             cx.notify();
         }
     }
@@ -2280,7 +2503,7 @@ impl JinraiApp {
     pub(crate) fn kobo_mask_undo(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = self.kobo.mask_strokes.pop() {
             self.kobo.mask_redo.push(s);
-            self.rebuild_kobo_mask_preview();
+            self.rebuild_kobo_mask_preview(cx);
             cx.notify();
         }
     }
@@ -2288,7 +2511,7 @@ impl JinraiApp {
     pub(crate) fn kobo_mask_redo(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = self.kobo.mask_redo.pop() {
             self.kobo.mask_strokes.push(s);
-            self.rebuild_kobo_mask_preview();
+            self.rebuild_kobo_mask_preview(cx);
             cx.notify();
         }
     }
@@ -2298,6 +2521,8 @@ impl JinraiApp {
         self.kobo.mask_redo.clear();
         self.kobo.mask_invert = false;
         self.kobo.mask_preview_cache = (0, 0, Vec::new());
+        self.kobo.mask_live_surface = None;
+        self.set_kobo_mask_preview_image(None, cx);
         cx.notify();
     }
 
@@ -2334,8 +2559,41 @@ impl JinraiApp {
         cx.notify();
     }
 
-    /// Hit-tests all 8 inverted-crop Outpaint anchors (4 corners first, then all 4 full edges)
-    /// with generous grab tolerances so grabbing any anchor feels immediate and effortless.
+    pub(crate) fn kobo_outpaint_nudge_side(
+        &mut self,
+        side: char,
+        delta_px: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let apply = |cur: u32| -> u32 {
+            let next = (cur as i32 + delta_px).clamp(0, 2048) as u32;
+            ((next as f32 / 8.0).round() as u32) * 8
+        };
+        match side {
+            'L' => self.kobo.outpaint_pad.left = apply(self.kobo.outpaint_pad.left),
+            'R' => self.kobo.outpaint_pad.right = apply(self.kobo.outpaint_pad.right),
+            'T' => self.kobo.outpaint_pad.top = apply(self.kobo.outpaint_pad.top),
+            'B' => self.kobo.outpaint_pad.bottom = apply(self.kobo.outpaint_pad.bottom),
+            _ => return,
+        }
+        self.kobo.outpaint_aspect_preset = None;
+        cx.notify();
+    }
+
+    pub(crate) fn kobo_outpaint_zero_side(&mut self, side: char, cx: &mut Context<Self>) {
+        match side {
+            'L' => self.kobo.outpaint_pad.left = 0,
+            'R' => self.kobo.outpaint_pad.right = 0,
+            'T' => self.kobo.outpaint_pad.top = 0,
+            'B' => self.kobo.outpaint_pad.bottom = 0,
+            _ => return,
+        }
+        self.kobo.outpaint_aspect_preset = None;
+        cx.notify();
+    }
+
+    /// Hit-tests all 8 Outpaint handles (4 corner L-brackets prioritized first, then all 4 full
+    /// border lines) with precise desktop mouse tolerances.
     pub(crate) fn kobo_outpaint_hit_test(
         kobo: &KoboState,
         pos: Point<Pixels>,
@@ -2351,7 +2609,7 @@ impl JinraiApp {
         }
         let lx: f32 = f32::from(pos.x) - ox;
         let ly: f32 = f32::from(pos.y) - oy;
-        if lx < -24.0 || ly < -24.0 || lx > sw + 24.0 || ly > sh + 24.0 {
+        if lx < -16.0 || ly < -16.0 || lx > sw + 16.0 || ly > sh + 16.0 {
             return None;
         }
         let (left, top, dw, dh) = Self::kobo_image_disp_rect(kobo);
@@ -2366,8 +2624,8 @@ impl JinraiApp {
         let ey0 = top - (pad.top as f32) * sy;
         let ey1 = top + dh + (pad.bottom as f32) * sy;
 
-        let corner_tol = 20.0;
-        let edge_tol = 16.0;
+        let corner_tol = 14.0;
+        let edge_tol = 10.0;
         let near_l = (lx - ex0).abs() <= corner_tol;
         let near_r = (lx - ex1).abs() <= corner_tol;
         let near_t = (ly - ey0).abs() <= corner_tol;
@@ -2402,16 +2660,18 @@ impl JinraiApp {
         }
     }
 
+    /// Starts an Outpaint edge/corner drag if a handle was hit; returns `false` on empty canvas
+    /// so normal desktop pan / double-click zoom works naturally in Outpaint mode.
     pub(crate) fn kobo_outpaint_pointer_down(
         &mut self,
         pos: Point<Pixels>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some((nw, nh)) = self.kobo.natural_size else {
-            return;
+            return false;
         };
         let Some(handle) = Self::kobo_outpaint_hit_test(&self.kobo, pos) else {
-            return;
+            return false;
         };
         let bounds = self.kobo.stage_bounds.get();
         let ox: f32 = bounds.origin.x.into();
@@ -2420,7 +2680,7 @@ impl JinraiApp {
         let ly: f32 = f32::from(pos.y) - oy;
         let (left, top, dw, dh) = Self::kobo_image_disp_rect(&self.kobo);
         if dw <= 1.0 || dh <= 1.0 {
-            return;
+            return false;
         }
         let view_scale = (dw / (nw.max(1) as f32)).max(0.02);
         let pad = self.kobo.outpaint_pad;
@@ -2443,12 +2703,46 @@ impl JinraiApp {
             handle,
             grab_offset,
             orig_pad: pad,
+            pad_f: (
+                pad.left as f32,
+                pad.right as f32,
+                pad.top as f32,
+                pad.bottom as f32,
+            ),
             view_scale,
-            anchor_img_left: left,
-            anchor_img_top: top,
+            img_left: left,
+            img_top: top,
+            last_pos: pos,
+            last_modifiers: gpui_kit::Modifiers::default(),
+            last_tick: Instant::now(),
         });
         self.kobo.outpaint_aspect_preset = None;
+        // Spawn a steady 60 Hz wall-clock ticker that drives smooth edge auto-expansion whenever
+        // the pointer is held at or beyond the stage border (including over Top Bar / Tool Rail /
+        // Inspector Dock) and exits automatically the instant `outpaint_drag` ends.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let still_dragging = this
+                    .update(cx, |app, cx| {
+                        if app.kobo.outpaint_drag.is_some() {
+                            app.kobo_outpaint_edge_tick(cx);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !still_dragging {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.notify();
+        true
     }
 
     pub(crate) fn kobo_outpaint_pointer_move(
@@ -2457,6 +2751,33 @@ impl JinraiApp {
         modifiers: gpui_kit::Modifiers,
         cx: &mut Context<Self>,
     ) {
+        if let Some(drag) = self.kobo.outpaint_drag.as_mut() {
+            drag.last_pos = pos;
+            drag.last_modifiers = modifiers;
+        } else {
+            return;
+        }
+        self.kobo_outpaint_apply_step(false, cx);
+    }
+
+    /// Wall-clock `16 ms` tick driving smooth edge expansion when the cursor is held in or beyond
+    /// the stage edge zone (even if the cursor stops moving over the Top Bar, Tool Rail, or Dock).
+    pub(crate) fn kobo_outpaint_edge_tick(&mut self, cx: &mut Context<Self>) {
+        if self.kobo.outpaint_drag.is_none() {
+            return;
+        }
+        self.kobo_outpaint_apply_step(true, cx);
+    }
+
+    /// Unified Outpaint drag step:
+    /// - Inside `[EDGE_MARGIN, sw - EDGE_MARGIN] × [EDGE_MARGIN, sh - EDGE_MARGIN]`: exact 1:1
+    ///   cursor-welded tracking (`img_left`, `img_top`, `view_scale` stay 100% stationary!).
+    /// - At or past `EDGE_MARGIN` (even if the cursor fast-flicked into the Top Bar, Tool Rail, or
+    ///   Inspector Dock): immediately snaps the border to the edge margin so it never stalls behind
+    ///   a fast flick, then integrates bounded wall-clock `dt` expansion (`160..680 img_px/s`) while
+    ///   re-solving `(view_scale, img_left, img_top)` with $C^0$ continuity so pulling back onto the
+    ///   canvas immediately resumes 1:1 fine control with zero jump and zero 1000-Hz runaway!
+    fn kobo_outpaint_apply_step(&mut self, from_timer: bool, cx: &mut Context<Self>) {
         let Some(mut drag) = self.kobo.outpaint_drag else {
             return;
         };
@@ -2468,172 +2789,279 @@ impl JinraiApp {
         let oy: f32 = bounds.origin.y.into();
         let sw: f32 = bounds.size.width.into();
         let sh: f32 = bounds.size.height.into();
-        let hx = (f32::from(pos.x) - ox) - drag.grab_offset.0;
-        let hy = (f32::from(pos.y) - oy) - drag.grab_offset.1;
+        if sw <= 40.0 || sh <= 40.0 {
+            return;
+        }
 
+        const EDGE_MARGIN: f32 = 28.0;
+        let nw_f = nw.max(1) as f32;
+        let nh_f = nh.max(1) as f32;
+        let ar = nw_f / nh_f;
         let sc = drag.view_scale.max(0.02);
-        let img_l = drag.anchor_img_left;
-        let img_r = drag.anchor_img_left + (nw as f32) * sc;
-        let img_t = drag.anchor_img_top;
-        let img_b = drag.anchor_img_top + (nh as f32) * sc;
+        let hx = (f32::from(drag.last_pos.x) - ox) - drag.grab_offset.0;
+        let hy = (f32::from(drag.last_pos.y) - oy) - drag.grab_offset.1;
+        let modifiers = drag.last_modifiers;
+        let symmetric = modifiers.alt;
+
+        let now = Instant::now();
+        let raw_dt = now.saturating_duration_since(drag.last_tick).as_secs_f32();
+        // Wall-clock `dt` makes 60 Hz trackpads and 1000 Hz gaming mice expand at the EXACT same
+        // human-controllable rate when held at/past the edge!
+        let dt = raw_dt.min(0.05);
+
+        let depth_w = matches!(
+            drag.handle,
+            OutpaintDragHandle::W | OutpaintDragHandle::NW | OutpaintDragHandle::SW
+        )
+        .then(|| (EDGE_MARGIN - hx).max(0.0))
+        .unwrap_or(0.0);
+        let depth_e = matches!(
+            drag.handle,
+            OutpaintDragHandle::E | OutpaintDragHandle::NE | OutpaintDragHandle::SE
+        )
+        .then(|| (hx - (sw - EDGE_MARGIN)).max(0.0))
+        .unwrap_or(0.0);
+        let depth_n = matches!(
+            drag.handle,
+            OutpaintDragHandle::N | OutpaintDragHandle::NW | OutpaintDragHandle::NE
+        )
+        .then(|| (EDGE_MARGIN - hy).max(0.0))
+        .unwrap_or(0.0);
+        let depth_s = matches!(
+            drag.handle,
+            OutpaintDragHandle::S | OutpaintDragHandle::SW | OutpaintDragHandle::SE
+        )
+        .then(|| (hy - (sh - EDGE_MARGIN)).max(0.0))
+        .unwrap_or(0.0);
+
+        let pushing_x = depth_w > 0.0 || depth_e > 0.0;
+        let pushing_y = depth_n > 0.0 || depth_s > 0.0;
+
+        // If invoked by the 60 Hz timer while pointer is comfortably inside the stage, do nothing.
+        if from_timer && !pushing_x && !pushing_y {
+            drag.last_tick = now;
+            self.kobo.outpaint_drag = Some(drag);
+            return;
+        }
+
+        let speed_for = |depth: f32| -> f32 { (160.0 + depth * 5.0).clamp(160.0, 680.0) };
+        let (mut pl, mut pr, mut pt, mut pb) = drag.pad_f;
+
+        // Horizontal axis
+        match drag.handle {
+            OutpaintDragHandle::W | OutpaintDragHandle::NW | OutpaintDragHandle::SW => {
+                if depth_w > 0.0 {
+                    // Instant catch-up to EDGE_MARGIN on fast flick + bounded wall-clock push
+                    let catchup = ((drag.img_left - EDGE_MARGIN) / sc).clamp(0.0, 2048.0);
+                    if catchup > pl {
+                        pl = catchup;
+                    }
+                    if dt >= 0.004 {
+                        pl = (pl + speed_for(depth_w) * dt).clamp(0.0, 2048.0);
+                    }
+                } else {
+                    pl = ((drag.img_left - hx) / sc).clamp(0.0, 2048.0);
+                }
+                if symmetric {
+                    let delta = pl - drag.orig_pad.left as f32;
+                    pr = (drag.orig_pad.right as f32 + delta).clamp(0.0, 2048.0);
+                }
+            }
+            OutpaintDragHandle::E | OutpaintDragHandle::NE | OutpaintDragHandle::SE => {
+                if depth_e > 0.0 {
+                    let catchup = (((sw - EDGE_MARGIN) - (drag.img_left + nw_f * sc)) / sc)
+                        .clamp(0.0, 2048.0);
+                    if catchup > pr {
+                        pr = catchup;
+                    }
+                    if dt >= 0.004 {
+                        pr = (pr + speed_for(depth_e) * dt).clamp(0.0, 2048.0);
+                    }
+                } else {
+                    pr = ((hx - (drag.img_left + nw_f * sc)) / sc).clamp(0.0, 2048.0);
+                }
+                if symmetric {
+                    let delta = pr - drag.orig_pad.right as f32;
+                    pl = (drag.orig_pad.left as f32 + delta).clamp(0.0, 2048.0);
+                }
+            }
+            _ => {}
+        }
+
+        // Vertical axis
+        let is_corner = matches!(
+            drag.handle,
+            OutpaintDragHandle::NW
+                | OutpaintDragHandle::NE
+                | OutpaintDragHandle::SW
+                | OutpaintDragHandle::SE
+        );
+        match drag.handle {
+            OutpaintDragHandle::N | OutpaintDragHandle::NW | OutpaintDragHandle::NE => {
+                if is_corner && modifiers.shift {
+                    let dx_pad = match drag.handle {
+                        OutpaintDragHandle::NW => pl - drag.orig_pad.left as f32,
+                        _ => pr - drag.orig_pad.right as f32,
+                    };
+                    pt = (drag.orig_pad.top as f32 + dx_pad / ar).clamp(0.0, 2048.0);
+                } else if depth_n > 0.0 {
+                    let catchup = ((drag.img_top - EDGE_MARGIN) / sc).clamp(0.0, 2048.0);
+                    if catchup > pt {
+                        pt = catchup;
+                    }
+                    if dt >= 0.004 {
+                        pt = (pt + speed_for(depth_n) * dt).clamp(0.0, 2048.0);
+                    }
+                } else {
+                    pt = ((drag.img_top - hy) / sc).clamp(0.0, 2048.0);
+                }
+                if symmetric {
+                    let delta = pt - drag.orig_pad.top as f32;
+                    pb = (drag.orig_pad.bottom as f32 + delta).clamp(0.0, 2048.0);
+                }
+            }
+            OutpaintDragHandle::S | OutpaintDragHandle::SW | OutpaintDragHandle::SE => {
+                if is_corner && modifiers.shift {
+                    let dx_pad = match drag.handle {
+                        OutpaintDragHandle::SW => pl - drag.orig_pad.left as f32,
+                        _ => pr - drag.orig_pad.right as f32,
+                    };
+                    pb = (drag.orig_pad.bottom as f32 + dx_pad / ar).clamp(0.0, 2048.0);
+                } else if depth_s > 0.0 {
+                    let catchup = (((sh - EDGE_MARGIN) - (drag.img_top + nh_f * sc)) / sc)
+                        .clamp(0.0, 2048.0);
+                    if catchup > pb {
+                        pb = catchup;
+                    }
+                    if dt >= 0.004 {
+                        pb = (pb + speed_for(depth_s) * dt).clamp(0.0, 2048.0);
+                    }
+                } else {
+                    pb = ((hy - (drag.img_top + nh_f * sc)) / sc).clamp(0.0, 2048.0);
+                }
+                if symmetric {
+                    let delta = pb - drag.orig_pad.bottom as f32;
+                    pt = (drag.orig_pad.top as f32 + delta).clamp(0.0, 2048.0);
+                }
+            }
+            _ => {}
+        }
+
+        drag.pad_f = (pl, pr, pt, pb);
+        if dt >= 0.004 || (!pushing_x && !pushing_y) {
+            drag.last_tick = now;
+        }
+
+        // Re-solve `(view_scale, img_left, img_top)` ONLY when edge expansion is active OR the
+        // expanded frame would cross outside `[EDGE_MARGIN, stage - EDGE_MARGIN]`.
+        let avail_w = (sw - EDGE_MARGIN * 2.0).max(120.0);
+        let avail_h = (sh - EDGE_MARGIN * 2.0).max(120.0);
+        let tw = nw_f + pl + pr;
+        let th = nh_f + pt + pb;
+        let ex0_cur = drag.img_left - pl * sc;
+        let ex1_cur = drag.img_left + (nw_f + pr) * sc;
+        let ey0_cur = drag.img_top - pt * sc;
+        let ey1_cur = drag.img_top + (nh_f + pb) * sc;
+        let needs_refit = pushing_x
+            || pushing_y
+            || ex0_cur < EDGE_MARGIN - 0.5
+            || ex1_cur > sw - EDGE_MARGIN + 0.5
+            || ey0_cur < EDGE_MARGIN - 0.5
+            || ey1_cur > sh - EDGE_MARGIN + 0.5;
+
+        if needs_refit {
+            let fit_sc = (avail_w / tw.max(1.0)).min(avail_h / th.max(1.0));
+            let new_sc = sc.min(fit_sc).max(0.05);
+            drag.view_scale = new_sc;
+
+            // Pin the actively pushed edge cleanly at `EDGE_MARGIN` / `stage - EDGE_MARGIN` so
+            // transitioning back inward across the margin is $C^0$ continuous with zero jump!
+            if depth_w > 0.0 && !symmetric {
+                drag.img_left = EDGE_MARGIN + pl * new_sc;
+            } else if depth_e > 0.0 && !symmetric {
+                drag.img_left = (sw - EDGE_MARGIN) - (nw_f + pr) * new_sc;
+            } else {
+                let mut l = drag.img_left;
+                let tot_w = tw * new_sc;
+                if tot_w >= avail_w - 0.5 || symmetric {
+                    l = (sw - tot_w) * 0.5 + pl * new_sc;
+                } else {
+                    if l - pl * new_sc < EDGE_MARGIN {
+                        l = EDGE_MARGIN + pl * new_sc;
+                    }
+                    if l + (nw_f + pr) * new_sc > sw - EDGE_MARGIN {
+                        l = (sw - EDGE_MARGIN) - (nw_f + pr) * new_sc;
+                    }
+                }
+                drag.img_left = l;
+            }
+
+            if depth_n > 0.0 && !symmetric {
+                drag.img_top = EDGE_MARGIN + pt * new_sc;
+            } else if depth_s > 0.0 && !symmetric {
+                drag.img_top = (sh - EDGE_MARGIN) - (nh_f + pb) * new_sc;
+            } else {
+                let mut t = drag.img_top;
+                let tot_h = th * new_sc;
+                if tot_h >= avail_h - 0.5 || symmetric {
+                    t = (sh - tot_h) * 0.5 + pt * new_sc;
+                } else {
+                    if t - pt * new_sc < EDGE_MARGIN {
+                        t = EDGE_MARGIN + pt * new_sc;
+                    }
+                    if t + (nh_f + pb) * new_sc > sh - EDGE_MARGIN {
+                        t = (sh - EDGE_MARGIN) - (nh_f + pb) * new_sc;
+                    }
+                }
+                drag.img_top = t;
+            }
+        }
 
         let snap8 = |v: f32| -> u32 {
             let clamped = v.clamp(0.0, 2048.0);
             ((clamped / 8.0).round() as u32) * 8
         };
-        let mut next = drag.orig_pad;
-        let symmetric = modifiers.alt;
-        match drag.handle {
-            OutpaintDragHandle::W => {
-                let raw_l = (img_l - hx) / sc;
-                next.left = snap8(raw_l);
-                if symmetric {
-                    let delta = raw_l - drag.orig_pad.left as f32;
-                    next.right = snap8(drag.orig_pad.right as f32 + delta);
-                }
-            }
-            OutpaintDragHandle::E => {
-                let raw_r = (hx - img_r) / sc;
-                next.right = snap8(raw_r);
-                if symmetric {
-                    let delta = raw_r - drag.orig_pad.right as f32;
-                    next.left = snap8(drag.orig_pad.left as f32 + delta);
-                }
-            }
-            OutpaintDragHandle::N => {
-                let raw_t = (img_t - hy) / sc;
-                next.top = snap8(raw_t);
-                if symmetric {
-                    let delta = raw_t - drag.orig_pad.top as f32;
-                    next.bottom = snap8(drag.orig_pad.bottom as f32 + delta);
-                }
-            }
-            OutpaintDragHandle::S => {
-                let raw_b = (hy - img_b) / sc;
-                next.bottom = snap8(raw_b);
-                if symmetric {
-                    let delta = raw_b - drag.orig_pad.bottom as f32;
-                    next.top = snap8(drag.orig_pad.top as f32 + delta);
-                }
-            }
-            OutpaintDragHandle::NW => {
-                let raw_l = (img_l - hx) / sc;
-                let raw_t = if modifiers.shift {
-                    drag.orig_pad.top as f32 + (raw_l - drag.orig_pad.left as f32)
-                } else {
-                    (img_t - hy) / sc
-                };
-                next.left = snap8(raw_l);
-                next.top = snap8(raw_t);
-                if symmetric {
-                    next.right = snap8(drag.orig_pad.right as f32 + (raw_l - drag.orig_pad.left as f32));
-                    next.bottom = snap8(drag.orig_pad.bottom as f32 + (raw_t - drag.orig_pad.top as f32));
-                }
-            }
-            OutpaintDragHandle::NE => {
-                let raw_r = (hx - img_r) / sc;
-                let raw_t = if modifiers.shift {
-                    drag.orig_pad.top as f32 + (raw_r - drag.orig_pad.right as f32)
-                } else {
-                    (img_t - hy) / sc
-                };
-                next.right = snap8(raw_r);
-                next.top = snap8(raw_t);
-                if symmetric {
-                    next.left = snap8(drag.orig_pad.left as f32 + (raw_r - drag.orig_pad.right as f32));
-                    next.bottom = snap8(drag.orig_pad.bottom as f32 + (raw_t - drag.orig_pad.top as f32));
-                }
-            }
-            OutpaintDragHandle::SW => {
-                let raw_l = (img_l - hx) / sc;
-                let raw_b = if modifiers.shift {
-                    drag.orig_pad.bottom as f32 + (raw_l - drag.orig_pad.left as f32)
-                } else {
-                    (hy - img_b) / sc
-                };
-                next.left = snap8(raw_l);
-                next.bottom = snap8(raw_b);
-                if symmetric {
-                    next.right = snap8(drag.orig_pad.right as f32 + (raw_l - drag.orig_pad.left as f32));
-                    next.top = snap8(drag.orig_pad.top as f32 + (raw_b - drag.orig_pad.bottom as f32));
-                }
-            }
-            OutpaintDragHandle::SE => {
-                let raw_r = (hx - img_r) / sc;
-                let raw_b = if modifiers.shift {
-                    drag.orig_pad.bottom as f32 + (raw_r - drag.orig_pad.right as f32)
-                } else {
-                    (hy - img_b) / sc
-                };
-                next.right = snap8(raw_r);
-                next.bottom = snap8(raw_b);
-                if symmetric {
-                    next.left = snap8(drag.orig_pad.left as f32 + (raw_r - drag.orig_pad.right as f32));
-                    next.top = snap8(drag.orig_pad.top as f32 + (raw_b - drag.orig_pad.bottom as f32));
-                }
-            }
-        }
+        let next = OutpaintPadding {
+            left: snap8(pl),
+            right: snap8(pr),
+            top: snap8(pt),
+            bottom: snap8(pb),
+        };
+        let changed = self.kobo.outpaint_pad != next
+            || (drag.view_scale - sc).abs() > 1e-4
+            || pushing_x
+            || pushing_y;
         self.kobo.outpaint_pad = next;
-
-        // Smooth edge auto-zoom-out that KEEPS the dragged handle mathematically welded 1:1 to
-        // `(hx, hy)`! Instead of pulling the handle backward away from the mouse, we solve for
-        // `anchor_img_left/top` directly from `(hx, hy)` so the opposite side makes room smoothly.
-        if sw > 120.0 && sh > 120.0 && !symmetric {
-            let edge_zone = 24.0;
-            let pushed_x = match drag.handle {
-                OutpaintDragHandle::W | OutpaintDragHandle::NW | OutpaintDragHandle::SW => {
-                    hx < edge_zone
-                }
-                OutpaintDragHandle::E | OutpaintDragHandle::NE | OutpaintDragHandle::SE => {
-                    hx > sw - edge_zone
-                }
-                _ => false,
-            };
-            let pushed_y = match drag.handle {
-                OutpaintDragHandle::N | OutpaintDragHandle::NW | OutpaintDragHandle::NE => {
-                    hy < edge_zone
-                }
-                OutpaintDragHandle::S | OutpaintDragHandle::SW | OutpaintDragHandle::SE => {
-                    hy > sh - edge_zone
-                }
-                _ => false,
-            };
-            if pushed_x || pushed_y {
-                let new_sc = (sc * 0.96).max(0.05);
-                drag.view_scale = new_sc;
-                match drag.handle {
-                    OutpaintDragHandle::W | OutpaintDragHandle::NW | OutpaintDragHandle::SW => {
-                        drag.anchor_img_left = hx + (next.left as f32) * new_sc;
-                    }
-                    OutpaintDragHandle::E | OutpaintDragHandle::NE | OutpaintDragHandle::SE => {
-                        drag.anchor_img_left = hx - ((nw + next.right) as f32) * new_sc;
-                    }
-                    _ => {}
-                }
-                match drag.handle {
-                    OutpaintDragHandle::N | OutpaintDragHandle::NW | OutpaintDragHandle::NE => {
-                        drag.anchor_img_top = hy + (next.top as f32) * new_sc;
-                    }
-                    OutpaintDragHandle::S | OutpaintDragHandle::SW | OutpaintDragHandle::SE => {
-                        drag.anchor_img_top = hy - ((nh + next.bottom) as f32) * new_sc;
-                    }
-                    _ => {}
-                }
-                self.kobo.outpaint_drag = Some(drag);
-            }
+        self.kobo.outpaint_drag = Some(drag);
+        if changed {
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub(crate) fn kobo_outpaint_pointer_up(&mut self, cx: &mut Context<Self>) {
         if self.kobo.outpaint_drag.take().is_some() {
+            // Reset any residual pan/zoom if we expanded so idle view matches the 28px framing cleanly.
+            if !self.kobo.outpaint_pad.is_empty() {
+                self.kobo.zoom = 1.0;
+                self.kobo.pan = (0.0, 0.0);
+            }
             cx.notify();
         }
     }
 
     // -------------------------------------------------------------------------
-    // Local 0-VRAM Crop: Aspect Dropdown + 8-Handle Drag + Non-Destructive Apply
+    // Local Crop: Desktop Mouse 8-Handle + Marquee + Exact Aspect Lock
     // -------------------------------------------------------------------------
+
+    pub(crate) fn kobo_crop_reset(&mut self, cx: &mut Context<Self>) {
+        if let Some(ar) = self.kobo.crop_aspect {
+            self.kobo.crop_rect = Self::fit_crop_rect_to_aspect(self.kobo.natural_size, ar);
+        } else {
+            self.kobo.crop_rect = (0.0, 0.0, 1.0, 1.0);
+        }
+        self.kobo.crop_drag = None;
+        cx.notify();
+    }
 
     pub(crate) fn kobo_crop_set_aspect_label(&mut self, label: &str, cx: &mut Context<Self>) {
         if label.eq_ignore_ascii_case("free") {
@@ -2657,16 +3085,88 @@ impl JinraiApp {
             let (x0, y0, x1, y1) = self.kobo.crop_rect;
             let cx_c = (x0 + x1) * 0.5;
             let cy_c = (y0 + y1) * 0.5;
-            let rw = (x1 - x0) * 0.5;
-            let rh = (y1 - y0) * 0.5;
+            let (nw, nh) = self.kobo.natural_size.unwrap_or((1024, 1024));
+            let img_ar = (nw.max(1) as f32) / (nh.max(1) as f32);
+            let px_w = (x1 - x0) * (nw.max(1) as f32);
+            let px_h = (y1 - y0) * (nh.max(1) as f32);
+            let new_rw = (px_h / (nw.max(1) as f32)).min(1.0);
+            let new_rh = (px_w / (nh.max(1) as f32)).min(1.0);
+            let _ = img_ar;
+            let nx0 = (cx_c - new_rw * 0.5).clamp(0.0, (1.0 - new_rw).max(0.0));
+            let ny0 = (cy_c - new_rh * 0.5).clamp(0.0, (1.0 - new_rh).max(0.0));
             self.kobo.crop_rect = (
-                (cx_c - rh).clamp(0.0, 0.9),
-                (cy_c - rw).clamp(0.0, 0.9),
-                (cx_c + rh).clamp(0.1, 1.0),
-                (cy_c + rw).clamp(0.1, 1.0),
+                nx0,
+                ny0,
+                (nx0 + new_rw).clamp(nx0 + 0.05, 1.0),
+                (ny0 + new_rh).clamp(ny0 + 0.05, 1.0),
             );
         }
         cx.notify();
+    }
+
+    /// Hit-tests Crop handles with crisp desktop mouse precision:
+    /// 4 corner L-brackets (`14px`) -> 4 full border lines (`10px`) -> inside frame (`Move`).
+    pub(crate) fn kobo_crop_hit_test(
+        kobo: &KoboState,
+        pos: Point<Pixels>,
+    ) -> Option<CropDragHandle> {
+        let bounds = kobo.stage_bounds.get();
+        let ox: f32 = bounds.origin.x.into();
+        let oy: f32 = bounds.origin.y.into();
+        let sw: f32 = bounds.size.width.into();
+        let sh: f32 = bounds.size.height.into();
+        if sw <= 1.0 || sh <= 1.0 {
+            return None;
+        }
+        let lx: f32 = f32::from(pos.x) - ox;
+        let ly: f32 = f32::from(pos.y) - oy;
+        if lx < 0.0 || ly < 0.0 || lx > sw || ly > sh {
+            return None;
+        }
+        let (left, top, dw, dh) = Self::kobo_image_disp_rect(kobo);
+        if dw <= 1.0 || dh <= 1.0 {
+            return None;
+        }
+        let (x0, y0, x1, y1) = kobo.crop_rect;
+        let rx0 = left + x0 * dw;
+        let ry0 = top + y0 * dh;
+        let rx1 = left + x1 * dw;
+        let ry1 = top + y1 * dh;
+        let corner_tol = 14.0;
+        let edge_tol = 10.0;
+        let near_l = (lx - rx0).abs() <= corner_tol;
+        let near_r = (lx - rx1).abs() <= corner_tol;
+        let near_t = (ly - ry0).abs() <= corner_tol;
+        let near_b = (ly - ry1).abs() <= corner_tol;
+        if near_l && near_t {
+            Some(CropDragHandle::NW)
+        } else if near_r && near_t {
+            Some(CropDragHandle::NE)
+        } else if near_l && near_b {
+            Some(CropDragHandle::SW)
+        } else if near_r && near_b {
+            Some(CropDragHandle::SE)
+        } else if (lx - rx0).abs() <= edge_tol && ly >= ry0 - edge_tol && ly <= ry1 + edge_tol {
+            Some(CropDragHandle::W)
+        } else if (lx - rx1).abs() <= edge_tol && ly >= ry0 - edge_tol && ly <= ry1 + edge_tol {
+            Some(CropDragHandle::E)
+        } else if (ly - ry0).abs() <= edge_tol && lx >= rx0 - edge_tol && lx <= rx1 + edge_tol {
+            Some(CropDragHandle::N)
+        } else if (ly - ry1).abs() <= edge_tol && lx >= rx0 - edge_tol && lx <= rx1 + edge_tol {
+            Some(CropDragHandle::S)
+        } else if lx >= rx0 && lx <= rx1 && ly >= ry0 && ly <= ry1 {
+            Some(CropDragHandle::Move)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn kobo_crop_hover_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let hit = Self::kobo_crop_hit_test(&self.kobo, pos);
+        if self.kobo.crop_hover_handle != hit {
+            self.kobo.crop_hover_handle = hit;
+            cx.notify();
+        }
     }
 
     pub(crate) fn kobo_crop_pointer_down(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -2679,100 +3179,328 @@ impl JinraiApp {
         if dw <= 1.0 || dh <= 1.0 {
             return;
         }
-        let (x0, y0, x1, y1) = self.kobo.crop_rect;
-        let rx0 = left + x0 * dw;
-        let ry0 = top + y0 * dh;
-        let rx1 = left + x1 * dw;
-        let ry1 = top + y1 * dh;
-        let tol = 14.0;
-        let near_l = (lx - rx0).abs() <= tol;
-        let near_r = (lx - rx1).abs() <= tol;
-        let near_t = (ly - ry0).abs() <= tol;
-        let near_b = (ly - ry1).abs() <= tol;
-        let handle = if near_l && near_t {
-            Some(CropDragHandle::NW)
-        } else if near_r && near_t {
-            Some(CropDragHandle::NE)
-        } else if near_l && near_b {
-            Some(CropDragHandle::SW)
-        } else if near_r && near_b {
-            Some(CropDragHandle::SE)
-        } else if near_l && ly >= ry0 - tol && ly <= ry1 + tol {
-            Some(CropDragHandle::W)
-        } else if near_r && ly >= ry0 - tol && ly <= ry1 + tol {
-            Some(CropDragHandle::E)
-        } else if near_t && lx >= rx0 - tol && lx <= rx1 + tol {
-            Some(CropDragHandle::N)
-        } else if near_b && lx >= rx0 - tol && lx <= rx1 + tol {
-            Some(CropDragHandle::S)
-        } else if lx >= rx0 && lx <= rx1 && ly >= ry0 && ly <= ry1 {
-            Some(CropDragHandle::Move)
-        } else {
-            None
-        };
-        if let Some(h) = handle {
-            self.kobo.crop_drag = Some((h, pos, self.kobo.crop_rect));
+        if let Some(h) = Self::kobo_crop_hit_test(&self.kobo, pos) {
+            self.kobo.crop_hover_handle = Some(h);
+            self.kobo.crop_drag = Some(CropDragState {
+                handle: h,
+                start_pos: pos,
+                start_rect: self.kobo.crop_rect,
+                anchor_uv: (0.0, 0.0),
+            });
+            cx.notify();
+        } else if lx >= left - 8.0
+            && lx <= left + dw + 8.0
+            && ly >= top - 8.0
+            && ly <= top + dh + 8.0
+        {
+            // Clicking outside the existing crop frame starts drawing a fresh crop marquee!
+            let u = ((lx - left) / dw).clamp(0.0, 1.0);
+            let v = ((ly - top) / dh).clamp(0.0, 1.0);
+            self.kobo.crop_hover_handle = Some(CropDragHandle::NewMarquee);
+            self.kobo.crop_drag = Some(CropDragState {
+                handle: CropDragHandle::NewMarquee,
+                start_pos: pos,
+                start_rect: self.kobo.crop_rect,
+                anchor_uv: (u, v),
+            });
             cx.notify();
         }
     }
 
-    pub(crate) fn kobo_crop_pointer_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some((handle, start_pos, orig)) = self.kobo.crop_drag else {
+    pub(crate) fn kobo_crop_pointer_move(
+        &mut self,
+        pos: Point<Pixels>,
+        modifiers: gpui_kit::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.kobo.crop_drag else {
             return;
         };
-        let (_, _, dw, dh) = Self::kobo_image_disp_rect(&self.kobo);
+        let bounds = self.kobo.stage_bounds.get();
+        let ox: f32 = bounds.origin.x.into();
+        let oy: f32 = bounds.origin.y.into();
+        let (left, top, dw, dh) = Self::kobo_image_disp_rect(&self.kobo);
         if dw <= 1.0 || dh <= 1.0 {
             return;
         }
-        let du = f32::from(pos.x - start_pos.x) / dw;
-        let dv = f32::from(pos.y - start_pos.y) / dh;
-        let min_span = 0.05;
+        let du = f32::from(pos.x - drag.start_pos.x) / dw;
+        let dv = f32::from(pos.y - drag.start_pos.y) / dh;
+        let min_span = 0.04_f32;
+        let orig = drag.start_rect;
+        let (nw, nh) = self.kobo.natural_size.unwrap_or((1024, 1024));
+        let img_ar = (nw.max(1) as f32) / (nh.max(1) as f32);
+
+        // Effective normalized aspect ratio (`w_norm / h_norm`):
+        // Uses locked `crop_aspect` OR dynamically locks to starting box when holding `Shift`!
+        let locked_norm_ar: Option<f32> = if let Some((aw, ah)) = self.kobo.crop_aspect {
+            Some(((aw / ah).max(0.05)) / img_ar)
+        } else if modifiers.shift && drag.handle != CropDragHandle::Move {
+            let ow = (orig.2 - orig.0).max(min_span);
+            let oh = (orig.3 - orig.1).max(min_span);
+            Some((ow / oh).max(0.05))
+        } else {
+            None
+        };
+
         let (mut x0, mut y0, mut x1, mut y1) = orig;
-        match handle {
+        match drag.handle {
             CropDragHandle::Move => {
                 let w = orig.2 - orig.0;
                 let h = orig.3 - orig.1;
-                x0 = (orig.0 + du).clamp(0.0, 1.0 - w);
-                y0 = (orig.1 + dv).clamp(0.0, 1.0 - h);
+                x0 = (orig.0 + du).clamp(0.0, (1.0 - w).max(0.0));
+                y0 = (orig.1 + dv).clamp(0.0, (1.0 - h).max(0.0));
                 x1 = x0 + w;
                 y1 = y0 + h;
             }
-            CropDragHandle::W => x0 = (orig.0 + du).clamp(0.0, orig.2 - min_span),
-            CropDragHandle::E => x1 = (orig.2 + du).clamp(orig.0 + min_span, 1.0),
-            CropDragHandle::N => y0 = (orig.1 + dv).clamp(0.0, orig.3 - min_span),
-            CropDragHandle::S => y1 = (orig.3 + dv).clamp(orig.1 + min_span, 1.0),
-            CropDragHandle::NW => {
-                x0 = (orig.0 + du).clamp(0.0, orig.2 - min_span);
-                y0 = (orig.1 + dv).clamp(0.0, orig.3 - min_span);
-            }
-            CropDragHandle::NE => {
-                x1 = (orig.2 + du).clamp(orig.0 + min_span, 1.0);
-                y0 = (orig.1 + dv).clamp(0.0, orig.3 - min_span);
-            }
-            CropDragHandle::SW => {
-                x0 = (orig.0 + du).clamp(0.0, orig.2 - min_span);
-                y1 = (orig.3 + dv).clamp(orig.1 + min_span, 1.0);
-            }
-            CropDragHandle::SE => {
-                x1 = (orig.2 + du).clamp(orig.0 + min_span, 1.0);
-                y1 = (orig.3 + dv).clamp(orig.1 + min_span, 1.0);
-            }
-        }
-        if handle != CropDragHandle::Move
-            && let Some((aw, ah)) = self.kobo.crop_aspect
-            && let Some((nw, nh)) = self.kobo.natural_size
-        {
-            let img_ar = (nw.max(1) as f32) / (nh.max(1) as f32);
-            let tgt_ar = (aw / ah).max(0.05);
-            let req_norm_ar = tgt_ar / img_ar;
-            let cur_w = (x1 - x0).max(min_span);
-            let target_h = (cur_w / req_norm_ar).clamp(min_span, 1.0);
-            match handle {
-                CropDragHandle::N | CropDragHandle::NW | CropDragHandle::NE => {
-                    y0 = (y1 - target_h).clamp(0.0, y1 - min_span);
+            CropDragHandle::NewMarquee => {
+                let (au, av) = drag.anchor_uv;
+                let cu = ((f32::from(pos.x) - ox - left) / dw).clamp(0.0, 1.0);
+                let cv = ((f32::from(pos.y) - oy - top) / dh).clamp(0.0, 1.0);
+                if (cu - au).abs() < 0.008 && (cv - av).abs() < 0.008 {
+                    return;
                 }
-                _ => {
-                    y1 = (y0 + target_h).clamp(y0 + min_span, 1.0);
+                let sx = if cu >= au { 1.0_f32 } else { -1.0_f32 };
+                let sy = if cv >= av { 1.0_f32 } else { -1.0_f32 };
+                let mut w = (cu - au).abs().max(min_span);
+                let mut h = (cv - av).abs().max(min_span);
+                let max_w = if sx > 0.0 { 1.0 - au } else { au }.max(min_span);
+                let max_h = if sy > 0.0 { 1.0 - av } else { av }.max(min_span);
+                if let Some(nar) = locked_norm_ar {
+                    if w / nar > h {
+                        h = w / nar;
+                    } else {
+                        w = h * nar;
+                    }
+                    if w > max_w {
+                        w = max_w;
+                        h = w / nar;
+                    }
+                    if h > max_h {
+                        h = max_h;
+                        w = h * nar;
+                    }
+                } else {
+                    w = w.min(max_w);
+                    h = h.min(max_h);
+                }
+                let ex = (au + sx * w).clamp(0.0, 1.0);
+                let ey = (av + sy * h).clamp(0.0, 1.0);
+                x0 = au.min(ex);
+                x1 = au.max(ex);
+                y0 = av.min(ey);
+                y1 = av.max(ey);
+            }
+            CropDragHandle::W | CropDragHandle::E | CropDragHandle::N | CropDragHandle::S => {
+                let sym = modifiers.alt;
+                let cx_c = (orig.0 + orig.2) * 0.5;
+                let cy_c = (orig.1 + orig.3) * 0.5;
+                if let Some(nar) = locked_norm_ar {
+                    match drag.handle {
+                        CropDragHandle::W | CropDragHandle::E => {
+                            let (nx0, nx1) = if sym {
+                                let half = if drag.handle == CropDragHandle::W {
+                                    (cx_c - (orig.0 + du)).max(min_span * 0.5)
+                                } else {
+                                    ((orig.2 + du) - cx_c).max(min_span * 0.5)
+                                };
+                                let max_half = cx_c.min(1.0 - cx_c);
+                                let h_clamped = half.min(max_half);
+                                (cx_c - h_clamped, cx_c + h_clamped)
+                            } else if drag.handle == CropDragHandle::W {
+                                ((orig.0 + du).clamp(0.0, orig.2 - min_span), orig.2)
+                            } else {
+                                (orig.0, (orig.2 + du).clamp(orig.0 + min_span, 1.0))
+                            };
+                            let mut w = (nx1 - nx0).max(min_span);
+                            let mut h = w / nar;
+                            let max_h = 2.0 * cy_c.min(1.0 - cy_c);
+                            if h > max_h.max(min_span) {
+                                h = max_h.max(min_span);
+                                w = h * nar;
+                            }
+                            if sym {
+                                x0 = cx_c - w * 0.5;
+                                x1 = cx_c + w * 0.5;
+                            } else if drag.handle == CropDragHandle::W {
+                                x1 = orig.2;
+                                x0 = (x1 - w).clamp(0.0, x1 - min_span);
+                            } else {
+                                x0 = orig.0;
+                                x1 = (x0 + w).clamp(x0 + min_span, 1.0);
+                            }
+                            y0 = (cy_c - h * 0.5).clamp(0.0, 1.0 - h);
+                            y1 = (y0 + h).clamp(y0 + min_span, 1.0);
+                        }
+                        CropDragHandle::N | CropDragHandle::S => {
+                            let (ny0, ny1) = if sym {
+                                let half = if drag.handle == CropDragHandle::N {
+                                    (cy_c - (orig.1 + dv)).max(min_span * 0.5)
+                                } else {
+                                    ((orig.3 + dv) - cy_c).max(min_span * 0.5)
+                                };
+                                let max_half = cy_c.min(1.0 - cy_c);
+                                let h_clamped = half.min(max_half);
+                                (cy_c - h_clamped, cy_c + h_clamped)
+                            } else if drag.handle == CropDragHandle::N {
+                                ((orig.1 + dv).clamp(0.0, orig.3 - min_span), orig.3)
+                            } else {
+                                (orig.1, (orig.3 + dv).clamp(orig.1 + min_span, 1.0))
+                            };
+                            let mut h = (ny1 - ny0).max(min_span);
+                            let mut w = h * nar;
+                            let max_w = 2.0 * cx_c.min(1.0 - cx_c);
+                            if w > max_w.max(min_span) {
+                                w = max_w.max(min_span);
+                                h = w / nar;
+                            }
+                            if sym {
+                                y0 = cy_c - h * 0.5;
+                                y1 = cy_c + h * 0.5;
+                            } else if drag.handle == CropDragHandle::N {
+                                y1 = orig.3;
+                                y0 = (y1 - h).clamp(0.0, y1 - min_span);
+                            } else {
+                                y0 = orig.1;
+                                y1 = (y0 + h).clamp(y0 + min_span, 1.0);
+                            }
+                            x0 = (cx_c - w * 0.5).clamp(0.0, 1.0 - w);
+                            x1 = (x0 + w).clamp(x0 + min_span, 1.0);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match drag.handle {
+                        CropDragHandle::W => {
+                            if sym {
+                                let half = (cx_c - (orig.0 + du))
+                                    .clamp(min_span * 0.5, cx_c.min(1.0 - cx_c));
+                                x0 = cx_c - half;
+                                x1 = cx_c + half;
+                            } else {
+                                x0 = (orig.0 + du).clamp(0.0, orig.2 - min_span);
+                            }
+                        }
+                        CropDragHandle::E => {
+                            if sym {
+                                let half = ((orig.2 + du) - cx_c)
+                                    .clamp(min_span * 0.5, cx_c.min(1.0 - cx_c));
+                                x0 = cx_c - half;
+                                x1 = cx_c + half;
+                            } else {
+                                x1 = (orig.2 + du).clamp(orig.0 + min_span, 1.0);
+                            }
+                        }
+                        CropDragHandle::N => {
+                            if sym {
+                                let half = (cy_c - (orig.1 + dv))
+                                    .clamp(min_span * 0.5, cy_c.min(1.0 - cy_c));
+                                y0 = cy_c - half;
+                                y1 = cy_c + half;
+                            } else {
+                                y0 = (orig.1 + dv).clamp(0.0, orig.3 - min_span);
+                            }
+                        }
+                        CropDragHandle::S => {
+                            if sym {
+                                let half = ((orig.3 + dv) - cy_c)
+                                    .clamp(min_span * 0.5, cy_c.min(1.0 - cy_c));
+                                y0 = cy_c - half;
+                                y1 = cy_c + half;
+                            } else {
+                                y1 = (orig.3 + dv).clamp(orig.1 + min_span, 1.0);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            CropDragHandle::NW | CropDragHandle::NE | CropDragHandle::SW | CropDragHandle::SE => {
+                let sym = modifiers.alt;
+                let (ax, ay) = if sym {
+                    ((orig.0 + orig.2) * 0.5, (orig.1 + orig.3) * 0.5)
+                } else {
+                    match drag.handle {
+                        CropDragHandle::NW => (orig.2, orig.3),
+                        CropDragHandle::NE => (orig.0, orig.3),
+                        CropDragHandle::SW => (orig.2, orig.1),
+                        CropDragHandle::SE => (orig.0, orig.1),
+                        _ => (orig.0, orig.1),
+                    }
+                };
+                let (mx, my) = match drag.handle {
+                    CropDragHandle::NW => (orig.0 + du, orig.1 + dv),
+                    CropDragHandle::NE => (orig.2 + du, orig.1 + dv),
+                    CropDragHandle::SW => (orig.0 + du, orig.3 + dv),
+                    CropDragHandle::SE => (orig.2 + du, orig.3 + dv),
+                    _ => (orig.2 + du, orig.3 + dv),
+                };
+                let sx = match drag.handle {
+                    CropDragHandle::NW | CropDragHandle::SW => -1.0_f32,
+                    _ => 1.0_f32,
+                };
+                let sy = match drag.handle {
+                    CropDragHandle::NW | CropDragHandle::NE => -1.0_f32,
+                    _ => 1.0_f32,
+                };
+                let mult = if sym { 2.0_f32 } else { 1.0_f32 };
+                let max_w = if sym {
+                    2.0 * ax.min(1.0 - ax)
+                } else if sx < 0.0 {
+                    ax
+                } else {
+                    1.0 - ax
+                }
+                .max(min_span);
+                let max_h = if sym {
+                    2.0 * ay.min(1.0 - ay)
+                } else if sy < 0.0 {
+                    ay
+                } else {
+                    1.0 - ay
+                }
+                .max(min_span);
+                let mut w = (sx * (mx - ax) * mult).max(min_span);
+                let mut h = (sy * (my - ay) * mult).max(min_span);
+                if let Some(nar) = locked_norm_ar {
+                    // Pick dominant drag axis, then clamp BOTH dimensions together so locked
+                    // aspect ratio NEVER distorts at image edges!
+                    if (w / nar) >= h {
+                        h = w / nar;
+                    } else {
+                        w = h * nar;
+                    }
+                    if w > max_w {
+                        w = max_w;
+                        h = w / nar;
+                    }
+                    if h > max_h {
+                        h = max_h;
+                        w = h * nar;
+                    }
+                } else {
+                    w = w.min(max_w);
+                    h = h.min(max_h);
+                }
+                if sym {
+                    x0 = (ax - w * 0.5).clamp(0.0, 1.0 - min_span);
+                    x1 = (ax + w * 0.5).clamp(x0 + min_span, 1.0);
+                    y0 = (ay - h * 0.5).clamp(0.0, 1.0 - min_span);
+                    y1 = (ay + h * 0.5).clamp(y0 + min_span, 1.0);
+                } else {
+                    if sx < 0.0 {
+                        x1 = ax;
+                        x0 = (ax - w).clamp(0.0, ax - min_span);
+                    } else {
+                        x0 = ax;
+                        x1 = (ax + w).clamp(ax + min_span, 1.0);
+                    }
+                    if sy < 0.0 {
+                        y1 = ay;
+                        y0 = (ay - h).clamp(0.0, ay - min_span);
+                    } else {
+                        y0 = ay;
+                        y1 = (ay + h).clamp(ay + min_span, 1.0);
+                    }
                 }
             }
         }
@@ -2842,7 +3570,7 @@ impl JinraiApp {
                 );
                 self.kobo.crop_rect = (0.05, 0.05, 0.95, 0.95);
                 self.status_text = SharedString::from(format!(
-                    "Saved cropped PNG: {dst_name} ({out_w}×{out_h})"
+                    "Saved crop: {dst_name} ({out_w}×{out_h})"
                 ));
                 match follow_up {
                     Some("cutout") => {
@@ -2884,7 +3612,7 @@ impl JinraiApp {
             self.kobo.prompt_input.update(cx, |inp, cx| {
                 inp.set_value(prev, window, cx);
             });
-            self.status_text = SharedString::from("Kōbō: restored prompt before AI rewrite");
+            self.status_text = SharedString::from("Kōbō: restored prompt before rewrite");
             cx.notify();
         }
     }
@@ -3210,6 +3938,21 @@ impl JinraiApp {
         None
     }
 
+    pub(crate) fn kobo_set_prompt_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.kobo.pre_enhance_prompt = None;
+        self.kobo.prompt_history_idx = None;
+        self.kobo.prompt_history_draft.clear();
+        let val = text.to_string();
+        self.kobo
+            .prompt_input
+            .update(cx, |inp, cx| inp.set_value(val, window, cx));
+    }
+
     pub(crate) fn kobo_clear_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.kobo.pre_enhance_prompt = None;
         self.kobo.prompt_history_idx = None;
@@ -3241,6 +3984,9 @@ impl JinraiApp {
                     cx.notify();
                     return;
                 }
+                if self.kobo.prep_busy {
+                    return;
+                }
                 let nonce = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos())
@@ -3251,57 +3997,86 @@ impl JinraiApp {
                     std::env::temp_dir().join(format!("jinrai-kobo-inpaint-mask-{nonce}.png"));
                 let tmp_full_mask =
                     std::env::temp_dir().join(format!("jinrai-kobo-inpaint-fullmask-{nonce}.png"));
-                let plan = match prepare_inpaint_crop_and_mask(
-                    &src_path,
-                    &self.kobo.mask_strokes,
-                    invert_mask,
-                    &tmp_work_img,
-                    &tmp_work_mask,
-                    &tmp_full_mask,
-                ) {
-                    Ok((_, _, plan)) => plan,
-                    Err(err) => {
-                        self.status_text =
-                            SharedString::from(format!("Mask crop prep failed: {err}"));
-                        cx.notify();
-                        return;
-                    }
-                };
                 let (wf_ov, effective_prompt) = if is_erase_tool {
                     (self.kobo_effective_erase_workflow_stem(), String::new())
                 } else {
                     (self.kobo.workflow_override.clone(), prompt_txt.clone())
                 };
-                self.kobo.staged_milestone_op = Some(MilestoneOp::Inpaint {
-                    prompt: effective_prompt.clone(),
-                    workflow: wf_ov
-                        .clone()
-                        .or_else(|| self.active_comfy_inpaint_workflow_stem()),
-                    seed: None,
-                    strokes: self.kobo.mask_strokes.clone(),
-                    invert: invert_mask,
-                    negative_prompt: if is_erase_tool {
-                        None
-                    } else {
-                        self.comfy.active_negative.clone()
-                    },
-                });
+                let strokes_snap = self.kobo.mask_strokes.clone();
+                let wf_for_ms = wf_ov
+                    .clone()
+                    .or_else(|| self.active_comfy_inpaint_workflow_stem());
+                let neg_for_ms = if is_erase_tool {
+                    None
+                } else {
+                    self.comfy.active_negative.clone()
+                };
                 if !is_erase_tool {
                     self.kobo_record_submitted_prompt("Inpaint", &effective_prompt);
                 }
-                self.inpaint_image_in_comfy(
-                    tmp_work_img.clone(),
-                    tmp_work_mask.clone(),
-                    effective_prompt,
-                    wf_ov,
-                    false,
-                    src_path,
-                    Some(plan),
-                    vec![tmp_work_img, tmp_work_mask, tmp_full_mask],
-                    cx,
-                );
                 self.kobo_clear_prompt(window, cx);
                 self.kobo.focus_handle.focus(window, cx);
+                self.kobo.prep_busy = true;
+                self.status_text = SharedString::from("Preparing high-res mask crop…");
+                cx.notify();
+
+                let src_bg = src_path.clone();
+                let strokes_bg = strokes_snap.clone();
+                let twi = tmp_work_img.clone();
+                let twm = tmp_work_mask.clone();
+                let tfm = tmp_full_mask.clone();
+                cx.spawn(async move |this, cx| {
+                    let prep = cx
+                        .background_executor()
+                        .spawn(async move {
+                            prepare_inpaint_crop_and_mask(
+                                &src_bg,
+                                &strokes_bg,
+                                invert_mask,
+                                &twi,
+                                &twm,
+                                &tfm,
+                            )
+                        })
+                        .await;
+                    let _ = cx.update(|cx| {
+                        if let Some(app) = this.upgrade() {
+                            app.update(cx, |app, cx| {
+                                app.kobo.prep_busy = false;
+                                match prep {
+                                    Ok((_, _, plan)) => {
+                                        app.kobo.staged_milestone_op = Some(MilestoneOp::Inpaint {
+                                            prompt: effective_prompt.clone(),
+                                            workflow: wf_for_ms,
+                                            seed: None,
+                                            strokes: strokes_snap,
+                                            invert: invert_mask,
+                                            negative_prompt: neg_for_ms,
+                                        });
+                                        app.inpaint_image_in_comfy(
+                                            tmp_work_img.clone(),
+                                            tmp_work_mask.clone(),
+                                            effective_prompt,
+                                            wf_ov,
+                                            false,
+                                            src_path,
+                                            Some(plan),
+                                            vec![tmp_work_img, tmp_work_mask, tmp_full_mask],
+                                            cx,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        app.status_text = SharedString::from(format!(
+                                            "Mask crop prep failed: {err}"
+                                        ));
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                })
+                .detach();
             }
             KoboTool::Outpaint => {
                 if self.kobo.outpaint_pad.is_empty() {
@@ -3309,6 +4084,9 @@ impl JinraiApp {
                         "Pick an Aspect Ratio or drag any anchor outward first",
                     );
                     cx.notify();
+                    return;
+                }
+                if self.kobo.prep_busy {
                     return;
                 }
                 let nonce = std::time::SystemTime::now()
@@ -3319,44 +4097,67 @@ impl JinraiApp {
                     std::env::temp_dir().join(format!("jinrai-kobo-outpaint-img-{nonce}.png"));
                 let tmp_mask =
                     std::env::temp_dir().join(format!("jinrai-kobo-outpaint-mask-{nonce}.png"));
-                let plan = match build_outpaint_canvas_and_mask_with_plan(
-                    &src_path,
-                    self.kobo.outpaint_pad,
-                    12,
-                    &tmp_canvas,
-                    &tmp_mask,
-                ) {
-                    Ok((_, _, plan)) => plan,
-                    Err(err) => {
-                        self.status_text = SharedString::from(format!("Outpaint prep failed: {err}"));
-                        cx.notify();
-                        return;
-                    }
-                };
+                let pad_snap = self.kobo.outpaint_pad;
                 let wf_ov = self.kobo.workflow_override.clone();
-                self.kobo.staged_milestone_op = Some(MilestoneOp::Outpaint {
-                    prompt: prompt_txt.clone(),
-                    workflow: wf_ov
-                        .clone()
-                        .or_else(|| self.active_comfy_inpaint_workflow_stem()),
-                    seed: None,
-                    pad: self.kobo.outpaint_pad,
-                    negative_prompt: self.comfy.active_negative.clone(),
-                });
+                let wf_for_ms = wf_ov
+                    .clone()
+                    .or_else(|| self.active_comfy_outpaint_workflow_stem());
+                let neg_for_ms = self.comfy.active_negative.clone();
                 self.kobo_record_submitted_prompt("Outpaint", &prompt_txt);
-                self.inpaint_image_in_comfy(
-                    tmp_canvas.clone(),
-                    tmp_mask.clone(),
-                    prompt_txt,
-                    wf_ov,
-                    true,
-                    src_path,
-                    Some(plan),
-                    vec![tmp_canvas, tmp_mask],
-                    cx,
-                );
                 self.kobo_clear_prompt(window, cx);
                 self.kobo.focus_handle.focus(window, cx);
+                self.kobo.prep_busy = true;
+                self.status_text = SharedString::from("Preparing outpaint canvas & mask…");
+                cx.notify();
+
+                let src_bg = src_path.clone();
+                let tc = tmp_canvas.clone();
+                let tm = tmp_mask.clone();
+                cx.spawn(async move |this, cx| {
+                    let prep = cx
+                        .background_executor()
+                        .spawn(async move {
+                            build_outpaint_canvas_and_mask_with_plan(&src_bg, pad_snap, 12, &tc, &tm)
+                        })
+                        .await;
+                    let _ = cx.update(|cx| {
+                        if let Some(app) = this.upgrade() {
+                            app.update(cx, |app, cx| {
+                                app.kobo.prep_busy = false;
+                                match prep {
+                                    Ok((_, _, plan)) => {
+                                        app.kobo.staged_milestone_op =
+                                            Some(MilestoneOp::Outpaint {
+                                                prompt: prompt_txt.clone(),
+                                                workflow: wf_for_ms,
+                                                seed: None,
+                                                pad: pad_snap,
+                                                negative_prompt: neg_for_ms,
+                                            });
+                                        app.inpaint_image_in_comfy(
+                                            tmp_canvas.clone(),
+                                            tmp_mask.clone(),
+                                            prompt_txt,
+                                            wf_ov,
+                                            true,
+                                            src_path,
+                                            Some(plan),
+                                            vec![tmp_canvas, tmp_mask],
+                                            cx,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        app.status_text = SharedString::from(format!(
+                                            "Outpaint prep failed: {err}"
+                                        ));
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                })
+                .detach();
             }
             KoboTool::Crop => {
                 self.kobo_commit_crop(None, window, cx);
@@ -3414,36 +4215,18 @@ impl JinraiApp {
                 self.kobo.focus_handle.focus(window, cx);
             }
             KoboTool::Vision => {
-                let cmd = if prompt_txt.is_empty() {
-                    "/describe".to_string()
-                } else if prompt_txt.starts_with('/') {
-                    prompt_txt
-                } else {
-                    prompt_txt
-                };
-                self.kobo_record_submitted_prompt("Vision", &cmd);
-                self.comfy.active_image = Some(src_path.clone());
-                self.prompt.vision_images = vec![src_path];
-                self.send_prompt_from_text(cmd, false, window, cx);
-                self.kobo_clear_prompt(window, cx);
+                self.kobo_run_vision_action(KoboVisionAction::Critique, window, cx);
+            }
+            KoboTool::ToneColor
+            | KoboTool::DetailOptics
+            | KoboTool::Geometry
+            | KoboTool::CloneStamp
+            | KoboTool::DodgeBurn
+            | KoboTool::SoftenSharpen => {
+                self.kobo_apply_finish(cx);
             }
             KoboTool::Pan => {}
         }
-    }
-
-    pub(crate) fn kobo_run_vision_preset(
-        &mut self,
-        cmd: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(src_path) = self.kobo.path.clone() else {
-            return;
-        };
-        self.comfy.active_image = Some(src_path.clone());
-        self.prompt.vision_images = vec![src_path];
-        self.send_prompt_from_text(cmd.to_string(), false, window, cx);
-        self.kobo_clear_prompt(window, cx);
     }
 
     // -------------------------------------------------------------------------
@@ -3496,6 +4279,15 @@ impl JinraiApp {
                     self.kobo_mask_clear(cx);
                     return true;
                 }
+                "enter"
+                    if !ks.modifiers.shift
+                        && self.kobo.tool == KoboTool::Crop
+                        && self.kobo.path.is_some()
+                        && !self.kobo.prep_busy =>
+                {
+                    self.kobo_commit_crop(None, window, cx);
+                    return true;
+                }
                 "left" if !ks.modifiers.shift => {
                     return self.kobo_step_gallery(-1, cx);
                 }
@@ -3508,12 +4300,19 @@ impl JinraiApp {
                         || self.kobo.outpaint_drag.is_some()
                         || self.kobo.cutout_drag.is_some()
                         || self.kobo.crop_drag.is_some()
+                        || self.kobo.transform_drag.is_some()
                         || self.kobo.drag.is_some()
                     {
                         self.kobo.mask_painting = false;
                         self.kobo.outpaint_drag = None;
                         self.kobo.cutout_drag = None;
                         self.kobo.crop_drag = None;
+                        self.kobo.crop_hover_handle = None;
+                        if let Some(tdrag) = self.kobo.transform_drag.take() {
+                            self.kobo.finish_recipe = tdrag.start_recipe;
+                            self.kobo_recompute_finish_preview(cx);
+                        }
+                        self.kobo.transform_hover_handle = None;
                         self.kobo.drag = None;
                         cx.notify();
                     }

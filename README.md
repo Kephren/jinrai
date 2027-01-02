@@ -16,7 +16,7 @@ Jinrai brings chat, structured documents, spreadsheets, long-form writing, and C
 ### Three Integrated Workspaces
 - **Chat & Planning Workspace:** Connect to local or LAN inference servers (**Ollama**, **llama.cpp**, **LM Studio**, **vLLM**, **MLX**, and more) alongside opt-in cloud providers (**OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **Groq**, **Mistral**, **DeepSeek**). Every session attaches an automatic OS-native workspace (`<Documents>/jinrai/<session>/`) with safe approval diffs, time-travel backups, recoverable trash, and native support for `.md`, `.txt`, `.csv`, `.tsv`, `.xlsx`, `.json`, `.yaml`, `.toml`, `.xml`, plus offline reading of `.docx`, `.odt`, `.pdf`, `.html`, `.pptx`, and `.odp`.
 - **Shosai (書斎) Writing Mode (`Ctrl+Alt+Z`):** A distraction-free, book-width writing study with side-by-side preview or reference documents, a docked Writing Companion (`Alt+I`), word-level editorial redlines, offline dictionary and reverse lookup (`Alt+L`), scoped project dictionaries, quiet grammar and pre-flight checks (`/preflight`), and manuscript scaffolding (`/scaffold novel`).
-- **Kōbō (工房) Media Mode (`Ctrl+Alt+K`):** A persistent media workspace backed by local, LAN, or remote ComfyUI. Ships with 12 API workflow templates covering **Create**, **Edit** (1–4 reference images), **Pose** (1–4 references), **Inpaint**, **Outpaint**, **Erase Object** (generative removal + optional fast spot-heal), **Cutout**, and **Upscale**, plus local 0-VRAM **Crop**, multi-track branching milestone timelines with Undo-to-Fork and selective replay, branch-tip gallery stacks, and a lightweight double-click preview lightbox.
+- **Kōbō (工房) Media Mode (`Ctrl+Alt+K`):** A persistent media workspace backed by local, LAN, or remote ComfyUI. Ships with 12 API workflow templates covering **Create**, **Edit** (1–4 reference images), **Pose** (1–4 references), **Inpaint**, **Outpaint**, **Erase Object** (generative removal + optional fast spot-heal), **Cutout**, and **Upscale**, plus local **Crop**, multi-track branching **Pass** timelines with Undo-to-Fork and selective replay, branch-tip gallery stacks, and a lightweight double-click preview lightbox.
 
 ### Built-In Privacy, Data & Ergonomics
 - **Local-First by Default:** The top-left **Global `Online`** switch defaults to **Local Only** (loopback, RFC1918 LAN, `*.local`, and Tailscale `*.ts.net`) and blocks external hosts at the HTTP client layer until explicitly enabled. Credentials are stored in mode-`0600` `secrets.toml`.
@@ -103,7 +103,7 @@ Jinrai stores configuration and data in standard OS directories (`directories::P
 | `<config>/secrets.toml` | Mode `0600` credential store for API keys and tokens (`env:VAR_NAME` supported) |
 | `<config>/comfy-workflows/*.json` | API-format ComfyUI workflow templates (seeded automatically; existing files are never overwritten) |
 | `<config>/skills/<name>/SKILL.md` | Custom skills merged with bundled skills |
-| `<data>/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, workspace index, Kōbō milestone timelines, and guides |
+| `<data>/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, workspace index, Kōbō pass timelines, and guides |
 | `<data>/lexicon.db` | Optional offline dictionary, thesaurus, and reverse-lookup index |
 | `<Documents>/jinrai/<session>/` | Auto-managed per-session workspace folders (with `.jinrai-backups/` and `.jinrai-trash/`) |
 | `<Pictures>/jinrai/<session>/` | Saved ComfyUI outputs (configurable in Providers → Kōbō) |
@@ -148,7 +148,7 @@ jinrai/
 ├── crates/
 │   ├── jinrai-core/   # Headless engine: SQLite WAL + FTS5, provider adapters, ComfyUI patcher & WS client,
 │   │                  # workspace jail & backups, table/formula/structured editors, offline readers & export,
-│   │                  # spellcheck, grammar, lexicon, modal Vim, Kōbō image & milestone timeline utilities
+│   │                  # spellcheck, grammar, lexicon, modal Vim, Kōbō image & pass timeline utilities
 │   └── jinrai-app/    # Native GPUI desktop interface (Linux Wayland/X11, macOS, Windows)
 ├── comfy-workflows/   # Bundled ComfyUI API workflow templates & setup notes
 ├── skills/            # Bundled skills (web-search, image-search, comfyui, workspace, moss, qwen-image, clean-markdown)

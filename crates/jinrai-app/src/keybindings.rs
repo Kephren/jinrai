@@ -1278,7 +1278,7 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
         "Quick Dictionary & Synonyms  (Alt + L)",
         &[
             ("Alt + L", "Open / close Dictionary, Synonyms & Reverse Lookup on word under cursor"),
-            ("Type / ?:", "Search a word directly, or type a description ('sound a frog makes') for <5 ms offline Reverse Lookup"),
+            ("Type / ?:", "Search a word directly, or type a description ('sound a frog makes') for instant offline Reverse Lookup"),
             ("Alt + Enter", "Trigger Smart Lookup: find fuzzy reverse matches cross-verified against lexicon.db (Smart ✓)"),
             ("Enter", "Look up typed word, or insert selected synonym"),
             ("↑ / ↓", "Move selection through synonyms"),
@@ -1302,7 +1302,7 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
             ("Alt + F", "Expand / Restore active pane to full workspace"),
             ("Deck: ← / →", "Step previous / next render in Gallery, Inspect, Lightbox & Kōbō"),
             ("Deck: Enter / i / f", "Open Preview Lightbox (K → Kōbō) • Toggle Inspect • Toggle Favorite"),
-            ("Kōbō: Ctrl+Z / Ctrl+Shift+Z", "2-tier Undo / Redo (canvas mask strokes & Milestone Timeline)"),
+            ("Kōbō: Ctrl+Z / Ctrl+Shift+Z", "2-tier Undo / Redo (canvas brush strokes & Pass Timeline)"),
             ("Kōbō: Ctrl+= / - / 0 / Alt+D", "Canvas Zoom / Fit • Toggle Right Inspector Dock (Shift+Backspace clears mask)"),
             ("Deck: y / p / c / r", "Yank Prompt • Set Active Directive • Copy Image • Re-render"),
             ("Deck: a / b / x / Del", "Assign Compare A / B • Swap Compare A ↔ B • Trash / Restore"),

@@ -99,7 +99,7 @@ impl JinraiApp {
         self.refresh_semantic_index_stats(cx);
         if enabled {
             self.status_text = SharedString::from(
-                "Offline Semantic Search enabled (CPU-only, 0 MB VRAM) — download a local pack & build index when ready",
+                "Offline Semantic Search enabled — download a local pack & build index when ready",
             );
         } else {
             self.stop_workspace_semantic_indexing(cx);
@@ -123,7 +123,7 @@ impl JinraiApp {
         self.persist_config();
         self.refresh_semantic_index_stats(cx);
         self.status_text = SharedString::from(format!(
-            "Semantic Search engine switched to {} (0 MB VRAM · cached indexes preserved)",
+            "Semantic Search mode switched to {} (cached indexes preserved)",
             mode.label()
         ));
         cx.notify();
@@ -270,8 +270,7 @@ impl JinraiApp {
                     (LocalModelKind::FastModel2Vec, Ok(_)) => {
                         app.semantic.dl_fast_busy = false;
                         app.semantic.dl_fast_error = None;
-                        app.semantic.dl_fast_status =
-                            SharedString::from("Ready offline (0 MB VRAM)");
+                        app.semantic.dl_fast_status = SharedString::from("Ready offline");
                     }
                     (LocalModelKind::FastModel2Vec, Err(err)) => {
                         app.semantic.dl_fast_busy = false;
@@ -281,8 +280,7 @@ impl JinraiApp {
                     (LocalModelKind::PrecisionCandleBge, Ok(_)) => {
                         app.semantic.dl_prec_busy = false;
                         app.semantic.dl_prec_error = None;
-                        app.semantic.dl_prec_status =
-                            SharedString::from("Ready offline (0 MB VRAM)");
+                        app.semantic.dl_prec_status = SharedString::from("Ready offline");
                     }
                     (LocalModelKind::PrecisionCandleBge, Err(err)) => {
                         app.semantic.dl_prec_busy = false;
@@ -345,7 +343,7 @@ impl JinraiApp {
         if kinds.is_empty() {
             let need = self.config.embeddings.mode.primary_model_kind();
             self.semantic.ws_status = SharedString::from(format!(
-                "Download {} above first (one-time offline pack, 0 MB VRAM)",
+                "Download {} above first (one-time offline pack)",
                 need.short_name()
             ));
             cx.notify();
@@ -360,12 +358,9 @@ impl JinraiApp {
         self.semantic.ws_cancel = cancel.clone();
         self.semantic.ws_busy = true;
         self.semantic.ws_status = SharedString::from(if kinds.len() > 1 {
-            "Indexing workspace on CPU (Fast + Precision, 0 MB VRAM)…".to_string()
+            "Indexing workspace (Fast + Precision)…".to_string()
         } else {
-            format!(
-                "Indexing workspace on CPU via {} (0 MB VRAM)…",
-                kinds[0].short_name()
-            )
+            format!("Indexing workspace via {}…", kinds[0].short_name())
         });
         cx.notify();
 
@@ -493,7 +488,7 @@ impl JinraiApp {
         if kinds.is_empty() {
             let need = self.config.embeddings.mode.primary_model_kind();
             self.semantic.lex_status = SharedString::from(format!(
-                "Download {} above first (one-time offline pack, 0 MB VRAM)",
+                "Download {} above first (one-time offline pack)",
                 need.short_name()
             ));
             cx.notify();
@@ -507,12 +502,9 @@ impl JinraiApp {
         self.semantic.lex_cancel = cancel.clone();
         self.semantic.lex_busy = true;
         self.semantic.lex_status = SharedString::from(if kinds.len() > 1 {
-            "Building Lexicon index on CPU (Fast + Precision, 0 MB VRAM)…".to_string()
+            "Building Lexicon index (Fast + Precision)…".to_string()
         } else {
-            format!(
-                "Building Lexicon index on CPU via {} (0 MB VRAM)…",
-                kinds[0].short_name()
-            )
+            format!("Building Lexicon index via {}…", kinds[0].short_name())
         });
         cx.notify();
 
@@ -709,7 +701,7 @@ impl JinraiApp {
                         .selected_idx
                         .min(total.saturating_sub(1));
                     app.status_text = SharedString::from(format!(
-                        "Reverse Lookup: {total} match{} (FTS + {} · 0 VRAM) for “{clean_desc}”",
+                        "Reverse Lookup: {total} match{} ({}) for “{clean_desc}”",
                         if total == 1 { "" } else { "es" },
                         mode.label()
                     ));
@@ -892,7 +884,7 @@ impl JinraiApp {
                 theme.primary,
                 "Stop".to_string(),
                 false,
-                "Stop active CPU indexing (completed batches stay cached)".to_string(),
+                "Stop active indexing (completed batches stay saved)".to_string(),
             );
         }
         if tot == 0 {
@@ -925,7 +917,7 @@ impl JinraiApp {
                         theme.success,
                         "Indexed".to_string(),
                         true,
-                        "Fast Model2Vec cache is 100% up to date".to_string(),
+                        "Fast index is up to date".to_string(),
                     )
                 } else if fast_emb > 0 {
                     (
@@ -934,7 +926,7 @@ impl JinraiApp {
                         theme.warning,
                         format!("Update (+{fast_pending})"),
                         false,
-                        "Index remaining items with Fast Model2Vec on CPU".to_string(),
+                        "Index remaining items with Fast mode".to_string(),
                     )
                 } else {
                     (
@@ -943,7 +935,7 @@ impl JinraiApp {
                         theme.muted_foreground,
                         build_verb.to_string(),
                         false,
-                        "Build Fast Model2Vec index on CPU (< 1 s)".to_string(),
+                        "Build Fast search index".to_string(),
                     )
                 }
             }
@@ -965,7 +957,7 @@ impl JinraiApp {
                         theme.success,
                         "Indexed".to_string(),
                         true,
-                        "Precision Candle CPU cache is 100% up to date".to_string(),
+                        "Precision index is up to date".to_string(),
                     )
                 } else if prec_emb > 0 {
                     (
@@ -974,7 +966,7 @@ impl JinraiApp {
                         theme.warning,
                         "Resume Precision".to_string(),
                         false,
-                        "Resume Precision Candle CPU indexing from saved progress".to_string(),
+                        "Resume Precision indexing from saved progress".to_string(),
                     )
                 } else {
                     (
@@ -983,7 +975,7 @@ impl JinraiApp {
                         theme.muted_foreground,
                         "Index Precision".to_string(),
                         false,
-                        "Build Precision Candle CPU index (0 MB VRAM)".to_string(),
+                        "Build Precision search index".to_string(),
                     )
                 }
             }
@@ -1054,7 +1046,7 @@ impl JinraiApp {
                         theme.warning,
                         lbl,
                         false,
-                        "Fast recall works now; click to finish caching Precision vectors on CPU (resumable anytime)"
+                        "Fast recall works now; click to finish Precision indexing (resumable anytime)"
                             .to_string(),
                     )
                 } else {
@@ -1064,7 +1056,7 @@ impl JinraiApp {
                         theme.muted_foreground,
                         "Index Both".to_string(),
                         false,
-                        "Indexes Fast (< 1 s) followed by Precision on CPU (0 MB VRAM)"
+                        "Indexes Fast followed by Precision locally"
                             .to_string(),
                     )
                 }
@@ -1280,7 +1272,7 @@ impl JinraiApp {
                                         .disabled(busy)
                                         .label(if busy { "Downloading…" } else { "Download" })
                                         .tooltip(compact_tooltip(format!(
-                                            "One-time offline download of {} ({})\nCPU-only, 0 MB VRAM",
+                                            "One-time offline download of {} ({})",
                                             kind.short_name(),
                                             kind.approx_size_label()
                                         )))
@@ -1398,7 +1390,7 @@ impl JinraiApp {
                                     .whitespace_nowrap()
                                     .text_base()
                                     .text_color(theme.muted_foreground)
-                                    .child("Pure-Rust CPU · 0 MB VRAM"),
+                                    .child("Offline Local"),
                             ),
                     )
                     .child(
@@ -1414,7 +1406,7 @@ impl JinraiApp {
                     .text_base()
                     .text_color(theme.muted_foreground)
                     .child(
-                        "100% offline local CPU search for Workspace concepts (Ctrl+Shift+F) and Lexicon meaning lookup (Alt+L).",
+                        "Offline meaning search for Workspace concepts (Ctrl+Shift+F) and Lexicon reverse lookup (Alt+L).",
                     ),
             )
             .when(enabled, |card| {
