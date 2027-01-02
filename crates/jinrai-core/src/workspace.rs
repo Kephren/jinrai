@@ -299,7 +299,7 @@ Welcome to your Jinr.ai session workspace. Everything in this folder is live-ind
 - **Yank just this section:** `{yank_k}` (or `/yank example.md::section[quick-shortcuts]`) — edits only this heading and splices cleanly back.\n\
 - **Navigate structure:** `{nav_k}` steps across files, headings, table sheets/rows/cells, or JSON/YAML/XML keys; `{insert_k}` inserts the focused path into the Prompt.\n\
 - **Open AI Drawer / Companion:** `{ai_k}` to run `/proofread`, `/grammar`, `/radar`, or rewrites (`tighten this`) on your Selection, Prompt draft, or open Document — review diffs with `{approve_k}` / `{reject_k}` without cluttering chat.\n\
-- **Focus / Zen Mode:** `{zen_k}` for distraction-free writing with side-by-side reference docs and word-level redline diffs.\n\n\
+- **Shosai Mode (書斎):** `{zen_k}` for distraction-free writing with side-by-side reference docs and word-level redline diffs.\n\n\
 ## Working with AI & Files\n\n\
 - **Ask AI to edit a file:** Start with `/write` (e.g. `/write expand the next steps below`). In Approval mode, review the inline diff and press `{approve_k}` to approve or `{reject_k}` to reject.\n\
 - **Create new files:** Run `/new notes.md`, `/new budget.xlsx`, or `/scaffold story|business|novel`.\n\

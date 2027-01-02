@@ -13,6 +13,32 @@ use crate::workspace_index::{
     diff_workspace_stamps, extract_file_chunks, scan_workspace_file_stamps,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WorkspaceLayoutMode {
+    #[default]
+    Chat,
+    Shosai,
+    Kobo,
+}
+
+impl WorkspaceLayoutMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Shosai => "shosai",
+            Self::Kobo => "kobo",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "shosai" | "zen" => Self::Shosai,
+            "kobo" | "studio" => Self::Kobo,
+            _ => Self::Chat,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub id: String,
@@ -40,6 +66,7 @@ pub struct SessionRecord {
     pub workspace_mode: String,
     pub workspace_pane_open: bool,
     pub collage_mode: bool,
+    pub workspace_layout_mode: WorkspaceLayoutMode,
     pub workspace_active_doc: Option<String>,
     pub pinned_context: Vec<WorkspacePin>,
     pub sidebar_open: Option<bool>,
@@ -164,8 +191,10 @@ pub enum TurnKind {
     Mood,
     /// `/spark` offline creative spark card.
     Spark,
-    /// `/draw-image` or `/draft-prompt` image prompt card turn.
+    /// `/render-image-prompt` or `/draft-image-prompt` Create prompt card turn.
     DrawPrompt,
+    /// `/draft-image-edit` or `/render-image-edit` Vision-grounded Edit prompt card turn.
+    EditPrompt,
     /// ComfyUI rendered image output turn.
     ComfyRender,
     /// Offline diagnostic / utility report (`/grammar`, `/guide`, `/radar`, `/continuity`, etc.).
@@ -183,6 +212,7 @@ impl TurnKind {
             Self::Mood => "mood",
             Self::Spark => "spark",
             Self::DrawPrompt => "draw_prompt",
+            Self::EditPrompt => "edit_prompt",
             Self::ComfyRender => "comfy_render",
             Self::Report => "report",
             Self::Error => "error",
@@ -196,6 +226,7 @@ impl TurnKind {
             "mood" => Self::Mood,
             "spark" => Self::Spark,
             "draw_prompt" => Self::DrawPrompt,
+            "edit_prompt" => Self::EditPrompt,
             "comfy_render" => Self::ComfyRender,
             "report" => Self::Report,
             "error" => Self::Error,
@@ -662,6 +693,18 @@ impl JinraiStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_collage_cards_session ON collage_cards(session_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS kobo_timelines (
+                root_id TEXT PRIMARY KEY,
+                timeline_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS kobo_timeline_paths (
+                image_path TEXT PRIMARY KEY,
+                root_id TEXT NOT NULL REFERENCES kobo_timelines(root_id) ON DELETE CASCADE,
+                node_id TEXT NOT NULL
+            );
             "#,
         )?;
         // Idempotent column migrations for existing DBs (zero data loss)
@@ -686,6 +729,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN active_comfy_image TEXT",
             "ALTER TABLE sessions ADD COLUMN prompt_history_seeded INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'",
+            "ALTER TABLE sessions ADD COLUMN workspace_layout_mode TEXT NOT NULL DEFAULT 'chat'",
             "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'",
             "ALTER TABLE turns ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
         ] {
@@ -798,7 +842,7 @@ impl JinraiStore {
                     sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
                     provider_id, provider_models_json, pinned_context_json, collage_mode,
                     active_comfy_prompt, active_comfy_prompt_source, active_comfy_negative,
-                    active_comfy_image, reasoning_effort
+                    active_comfy_image, reasoning_effort, workspace_layout_mode
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -857,6 +901,11 @@ impl JinraiStore {
                 workspace_mode: row.get(15)?,
                 workspace_pane_open: row.get::<_, i64>(16)? != 0,
                 collage_mode,
+                workspace_layout_mode: row
+                    .get::<_, Option<String>>(33)?
+                    .as_deref()
+                    .map(WorkspaceLayoutMode::from_str_lossy)
+                    .unwrap_or_default(),
                 workspace_active_doc: row.get(17)?,
                 pinned_context,
                 sidebar_open: row.get::<_, Option<i64>>(18)?.map(|v| v != 0),
@@ -916,6 +965,7 @@ impl JinraiStore {
             workspace_mode: "approval".to_string(),
             workspace_pane_open: false,
             collage_mode: false,
+            workspace_layout_mode: WorkspaceLayoutMode::Chat,
             workspace_active_doc: None,
             pinned_context: Vec::new(),
             sidebar_open: None,
@@ -1293,6 +1343,9 @@ impl JinraiStore {
         if src.collage_mode {
             let _ = self.update_session_collage_mode(&dup.id, true);
         }
+        if src.workspace_layout_mode != WorkspaceLayoutMode::Chat {
+            let _ = self.update_session_workspace_layout_mode(&dup.id, src.workspace_layout_mode);
+        }
         if let Ok(cards) = self.list_collage_cards(&src.id) {
             for card in cards {
                 let _ = self.add_collage_card(
@@ -1435,6 +1488,18 @@ impl JinraiStore {
         self.conn.execute(
             "UPDATE sessions SET reasoning_effort = ?1, updated_at = ?2 WHERE id = ?3",
             params![effort.as_str(), Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_workspace_layout_mode(
+        &self,
+        session_id: &str,
+        mode: WorkspaceLayoutMode,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET workspace_layout_mode = ?1, updated_at = ?2 WHERE id = ?3",
+            params![mode.as_str(), Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }
@@ -3498,6 +3563,244 @@ impl JinraiStore {
         }
         Ok(out)
     }
+
+    // -------------------------------------------------------------------------
+    // Kōbō (工房) Mode: Persistent Fusion-Style Milestone Timelines
+    // -------------------------------------------------------------------------
+
+    /// Persists a `KoboTimeline` DAG and indexes every node's cached `output_path` so opening any
+    /// image from that lineage later automatically restores its full milestone history & branches.
+    pub fn save_kobo_timeline(&self, timeline: &crate::kobo_timeline::KoboTimeline) -> Result<()> {
+        let json = serde_json::to_string(timeline)
+            .context("Failed to serialize Kōbō milestone timeline")?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO kobo_timelines (root_id, timeline_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(root_id) DO UPDATE SET timeline_json = excluded.timeline_json, updated_at = excluded.updated_at",
+            params![timeline.root_id, json, now],
+        )?;
+        tx.execute(
+            "DELETE FROM kobo_timeline_paths WHERE root_id = ?1",
+            params![timeline.root_id],
+        )?;
+        for node in &timeline.nodes {
+            if !node.output_path.is_empty() && !node.trashed {
+                tx.execute(
+                    "INSERT INTO kobo_timeline_paths (image_path, root_id, node_id)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(image_path) DO UPDATE SET root_id = excluded.root_id, node_id = excluded.node_id",
+                    params![node.output_path, timeline.root_id, node.id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Syncs persisted SQLite Kōbō timelines when `image_path` is moved to Deck Trash
+    /// (`trashed = true`, hidden from active lineage, recoverable on Restore).
+    pub fn sync_kobo_timeline_path_trashed(&self, image_path: &str) -> Result<bool> {
+        let root_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT root_id FROM kobo_timeline_paths WHERE image_path = ?1",
+                params![image_path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(root_id) = root_id else {
+            return Ok(false);
+        };
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT timeline_json FROM kobo_timelines WHERE root_id = ?1",
+                params![root_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(json) = json else {
+            return Ok(false);
+        };
+        let mut tl: crate::kobo_timeline::KoboTimeline = serde_json::from_str(&json)?;
+        if tl.mark_path_trashed(image_path) {
+            self.save_kobo_timeline(&tl)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Syncs persisted SQLite Kōbō timelines when `image_path` is restored from Deck Trash.
+    pub fn sync_kobo_timeline_path_restored(&self, image_path: &str) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT root_id, timeline_json FROM kobo_timelines")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        let mut any = false;
+        for (_, json) in rows {
+            if !json.contains(image_path) {
+                continue;
+            }
+            if let Ok(mut tl) = serde_json::from_str::<crate::kobo_timeline::KoboTimeline>(&json)
+                && tl.mark_path_restored(image_path)
+            {
+                self.save_kobo_timeline(&tl)?;
+                any = true;
+            }
+        }
+        Ok(any)
+    }
+
+    /// Syncs persisted SQLite Kōbō timelines when `image_path` is permanently deleted (or after
+    /// Empty Trash), pruning missing files and deleting empty timelines cleanly.
+    pub fn sync_kobo_timeline_path_deleted(&self, image_path: &str) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT root_id, timeline_json FROM kobo_timelines")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        let mut any = false;
+        for (old_root_id, json) in rows {
+            if !json.contains(image_path) {
+                continue;
+            }
+            if let Ok(mut tl) = serde_json::from_str::<crate::kobo_timeline::KoboTimeline>(&json)
+                && tl.prune_path_permanently(image_path)
+            {
+                if tl.nodes.is_empty() {
+                    self.conn.execute(
+                        "DELETE FROM kobo_timelines WHERE root_id = ?1",
+                        params![old_root_id],
+                    )?;
+                } else {
+                    if tl.root_id != old_root_id {
+                        self.conn.execute(
+                            "DELETE FROM kobo_timelines WHERE root_id = ?1",
+                            params![old_root_id],
+                        )?;
+                    }
+                    self.save_kobo_timeline(&tl)?;
+                }
+                any = true;
+            }
+        }
+        Ok(any)
+    }
+
+    /// Prunes any trashed nodes across persisted SQLite timelines whose files were wiped by
+    /// Empty Trash (keeps SQLite timelines 100% consistent with disk).
+    pub fn prune_trashed_kobo_timelines(&self) -> Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT root_id, timeline_json FROM kobo_timelines")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        let mut pruned = 0usize;
+        for (old_root_id, json) in rows {
+            if let Ok(mut tl) = serde_json::from_str::<crate::kobo_timeline::KoboTimeline>(&json) {
+                let dead_paths: Vec<String> = tl
+                    .nodes
+                    .iter()
+                    .filter(|n| n.trashed && !std::path::Path::new(&n.output_path).is_file())
+                    .map(|n| n.output_path.clone())
+                    .collect();
+                if dead_paths.is_empty() {
+                    continue;
+                }
+                for p in dead_paths {
+                    if tl.prune_path_permanently(&p) {
+                        pruned += 1;
+                    }
+                }
+                if tl.nodes.is_empty() {
+                    self.conn.execute(
+                        "DELETE FROM kobo_timelines WHERE root_id = ?1",
+                        params![old_root_id],
+                    )?;
+                } else {
+                    if tl.root_id != old_root_id {
+                        self.conn.execute(
+                            "DELETE FROM kobo_timelines WHERE root_id = ?1",
+                            params![old_root_id],
+                        )?;
+                    }
+                    self.save_kobo_timeline(&tl)?;
+                }
+            }
+        }
+        Ok(pruned)
+    }
+
+    /// Looks up the persisted `KoboTimeline` containing `image_path` (if any) and positions its
+    /// active cursor directly on the matching milestone node.
+    pub fn load_kobo_timeline_for_path(
+        &self,
+        image_path: &str,
+    ) -> Result<Option<crate::kobo_timeline::KoboTimeline>> {
+        let found: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT t.timeline_json, p.node_id
+                 FROM kobo_timeline_paths p
+                 JOIN kobo_timelines t ON t.root_id = p.root_id
+                 WHERE p.image_path = ?1",
+                params![image_path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((json, node_id)) = found else {
+            return Ok(None);
+        };
+        let mut tl: crate::kobo_timeline::KoboTimeline = serde_json::from_str(&json)
+            .context("Failed to deserialize persisted Kōbō timeline")?;
+        if tl.node(&node_id).is_some() {
+            tl.scrub_to(&node_id);
+        }
+        Ok(Some(tl))
+    }
+
+    /// Loads all persisted Kōbō timelines (used to build zero-lag Gallery Stacks showing every
+    /// branch tip while collapsing intermediate steps).
+    pub fn load_all_kobo_timelines(&self) -> Result<Vec<crate::kobo_timeline::KoboTimeline>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT timeline_json FROM kobo_timelines ORDER BY updated_at DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            if let Ok(tl) = serde_json::from_str::<crate::kobo_timeline::KoboTimeline>(&row)
+                && tl.has_live_nodes()
+            {
+                out.push(tl);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Removes a persisted Kōbō timeline row (and cascading path index rows) when all non-origin
+    /// steps have been deleted so stale timelines are never resurrected on reload.
+    pub fn delete_kobo_timeline(&self, root_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM kobo_timelines WHERE root_id = ?1",
+            params![root_id],
+        )?;
+        Ok(())
+    }
 }
 
 fn extract_guide_query_terms(raw: &str) -> Vec<String> {
@@ -3816,7 +4119,13 @@ mod tests {
             .update_session_layout(&s1.id, false, 188.0, true, 540.0, 290.0)
             .unwrap();
         store
+            .update_session_workspace_layout_mode(&s1.id, WorkspaceLayoutMode::Kobo)
+            .unwrap();
+        store
             .update_session_layout(&s2.id, true, 310.0, false, 410.0, 175.0)
+            .unwrap();
+        store
+            .update_session_workspace_layout_mode(&s2.id, WorkspaceLayoutMode::Shosai)
             .unwrap();
 
         let dup = store.duplicate_session(&s1.id).unwrap();
@@ -3833,18 +4142,21 @@ mod tests {
         assert!(r1.workspace_pane_open);
         assert_eq!(r1.doc_width, Some(540.0));
         assert_eq!(r1.prompt_height, Some(290.0));
+        assert_eq!(r1.workspace_layout_mode, WorkspaceLayoutMode::Kobo);
 
         assert_eq!(r2.sidebar_open, Some(true));
         assert_eq!(r2.sidebar_width, Some(310.0));
         assert!(!r2.workspace_pane_open);
         assert_eq!(r2.doc_width, Some(410.0));
         assert_eq!(r2.prompt_height, Some(175.0));
+        assert_eq!(r2.workspace_layout_mode, WorkspaceLayoutMode::Shosai);
 
         assert_eq!(rdup.sidebar_open, Some(false));
         assert_eq!(rdup.sidebar_width, Some(188.0));
         assert!(rdup.workspace_pane_open);
         assert_eq!(rdup.doc_width, Some(540.0));
         assert_eq!(rdup.prompt_height, Some(290.0));
+        assert_eq!(rdup.workspace_layout_mode, WorkspaceLayoutMode::Kobo);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4516,10 +4828,22 @@ mod tests {
                 .push_prompt_history(&sess.id, "/edit-image\nMake it brighter")
                 .unwrap();
             store
+                .push_prompt_history(&sess.id, "/draw-image\nA rainy Tokyo alley")
+                .unwrap();
+            store
+                .push_prompt_history(&sess.id, "/draft-prompt 16:9\nBrutalist lighthouse")
+                .unwrap();
+            store
                 .append_turn(&sess.id, "user", "/web latest news", "", "")
                 .unwrap();
             store
                 .append_turn(&sess.id, "user", "/find-picture red panda", "", "")
+                .unwrap();
+            store
+                .append_turn(&sess.id, "user", "/draw-image\nA red fox", "", "")
+                .unwrap();
+            store
+                .append_turn(&sess.id, "user", "/draft-prompt\nA moody forest", "", "")
                 .unwrap();
             store
                 .append_turn(&sess.id, "assistant", "/web should not be rewritten in assistant replies", "", "gemma4:latest")
@@ -4534,14 +4858,20 @@ mod tests {
         assert!(hist.contains(&"/search-picture snow leopard".to_string()));
         assert!(hist.contains(&"/edit-file notes.md".to_string()));
         assert!(hist.contains(&"/edit-image\nMake it brighter".to_string()));
+        assert!(hist.contains(&"/render-image-prompt\nA rainy Tokyo alley".to_string()));
+        assert!(hist.contains(&"/draft-image-prompt 16:9\nBrutalist lighthouse".to_string()));
         assert!(!hist.iter().any(|h| h.starts_with("/web ")));
         assert!(!hist.iter().any(|h| h.starts_with("/find-picture ")));
+        assert!(!hist.iter().any(|h| h.starts_with("/draw-image")));
+        assert!(!hist.iter().any(|h| h.starts_with("/draft-prompt")));
 
         let turns = reopened.list_turns(&sess.id).unwrap();
         assert_eq!(turns[0].content, "/search-web latest news");
         assert_eq!(turns[1].content, "/search-picture red panda");
+        assert_eq!(turns[2].content, "/render-image-prompt\nA red fox");
+        assert_eq!(turns[3].content, "/draft-image-prompt\nA moody forest");
         assert_eq!(
-            turns[2].content,
+            turns[4].content,
             "/web should not be rewritten in assistant replies"
         );
 
@@ -4562,8 +4892,11 @@ fn rewrite_legacy_slash_command_prefix(raw: &str) -> Option<String> {
         ("/save", "/save-file"),
         ("/write", "/write-file"),
         ("/comfy", "/create-image"),
-        ("/draw", "/draw-image"),
-        ("/draft", "/draft-prompt"),
+        ("/draw", "/render-image-prompt"),
+        ("/draw-image", "/render-image-prompt"),
+        ("/draft", "/draft-image-prompt"),
+        ("/draft-prompt", "/draft-image-prompt"),
+        ("/prompt", "/draft-image-prompt"),
         ("/pose", "/pose-image"),
         ("/upscale", "/upscale-image"),
         ("/mood", "/storyboard"),

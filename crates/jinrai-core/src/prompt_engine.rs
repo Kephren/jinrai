@@ -15,44 +15,86 @@ pub struct SlashCommandSpec {
 pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/render",
-        category: "Studio",
+        category: "Kōbō",
         description: "Re-render latest prompt card or Active Image in active ComfyUI mode",
         needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/create-image",
-        category: "Studio",
+        category: "Kōbō",
         description: "Send exact literal prompt directly to ComfyUI — Line 1: [settings], Line 2+: prompt",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/edit-image",
-        category: "Studio",
-        description: "Edit Active Image in ComfyUI — Line 1: [workflow] [mp] [batch], Line 2+: edit",
+        category: "Kōbō",
+        description: "Edit Active Image (1–4 refs) in ComfyUI — Line 1: [workflow] [mp] [batch], Line 2+: edit",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/pose-image",
-        category: "Studio",
+        category: "Kōbō",
         description: "Pose Active/Subject Image(s) in ComfyUI — write SUBJECT in ALL CAPS (auto-prepended if omitted)",
         needs_arg: true,
     },
     SlashCommandSpec {
+        cmd: "/inpaint-image",
+        category: "Kōbō",
+        description: "Open Kōbō Inpaint on Active/target image for generative masked fill & replace",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/erase-image",
+        category: "Kōbō",
+        description: "Open Kōbō Erase Object (LaMa) on Active/target image for 0-prompt object removal",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/outpaint-image",
+        category: "Kōbō",
+        description: "Open Kōbō Outpaint Frame to expand edges or aspect ratio via ComfyUI Inpaint",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/cutout-image",
+        category: "Kōbō",
+        description: "Remove background from Active/target image to a transparent RGBA PNG (BiRefNet/RMBG)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/crop-image",
+        category: "Kōbō",
+        description: "Open Kōbō Local Crop (0-VRAM) to save a non-destructive cropped PNG copy",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/upscale-image",
-        category: "Studio",
+        category: "Kōbō",
         description: "Upscale Active Image in ComfyUI with optional workflow and scale override",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/draw-image",
-        category: "Studio",
-        description: "Craft an optimized prompt and render an image once — Line 1: [settings], Line 2+: description",
+        cmd: "/render-image-prompt",
+        category: "Kōbō",
+        description: "Have the LLM craft a Create prompt and render an image once — Line 1: [settings], Line 2+: description",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/draft-prompt",
-        category: "Studio",
-        description: "Draft or refine an image prompt without rendering — Line 1: [settings], Line 2+: description",
+        cmd: "/draft-image-prompt",
+        category: "Kōbō",
+        description: "Have the LLM draft or refine an image Create prompt without rendering — Line 1: [settings], Line 2+: description",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/render-image-edit",
+        category: "Kōbō",
+        description: "Have Vision LLM rewrite a targeted Edit prompt for the image(s) and run ComfyUI Edit — Line 1: [settings], Line 2+: edit",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/draft-image-edit",
+        category: "Kōbō",
+        description: "Have Vision LLM inspect the image(s) and draft a targeted Edit prompt without rendering — Line 1: [settings], Line 2+: edit",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -254,9 +296,9 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/zen",
+        cmd: "/shosai",
         category: "App",
-        description: "Toggle distraction-free Focus / Zen Writing Mode (Ctrl+Alt+Z / F11)",
+        description: "Toggle distraction-free Shosai (書斎) Writing Mode (Ctrl+Alt+Z / F11)",
         needs_arg: false,
     },
     SlashCommandSpec {
@@ -320,7 +362,7 @@ pub const SLASH_COMMAND_ALIASES: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/workflow",
-        category: "Studio",
+        category: "Kōbō",
         description: "Switch active session's ComfyUI workflow preset",
         needs_arg: true,
     },
@@ -1654,10 +1696,19 @@ mod tests {
     fn slash_command_filter_and_parse() {
         let all = filter_slash_commands("/");
         assert_eq!(all.len(), SLASH_COMMANDS.len());
-        assert_eq!(SLASH_COMMANDS.len(), 42);
+        assert_eq!(SLASH_COMMANDS.len(), 49);
         assert!(all.iter().any(|s| s.cmd == "/edit-image"));
         assert!(all.iter().any(|s| s.cmd == "/pose-image"));
+        assert!(all.iter().any(|s| s.cmd == "/inpaint-image"));
+        assert!(all.iter().any(|s| s.cmd == "/erase-image"));
+        assert!(all.iter().any(|s| s.cmd == "/outpaint-image"));
+        assert!(all.iter().any(|s| s.cmd == "/cutout-image"));
+        assert!(all.iter().any(|s| s.cmd == "/crop-image"));
         assert!(all.iter().any(|s| s.cmd == "/upscale-image"));
+        assert!(all.iter().any(|s| s.cmd == "/render-image-prompt"));
+        assert!(all.iter().any(|s| s.cmd == "/draft-image-prompt"));
+        assert!(all.iter().any(|s| s.cmd == "/render-image-edit"));
+        assert!(all.iter().any(|s| s.cmd == "/draft-image-edit"));
         assert!(all.iter().any(|s| s.cmd == "/describe"));
         assert!(all.iter().any(|s| s.cmd == "/critique"));
         assert!(all.iter().any(|s| s.cmd == "/reverse-prompt"));
@@ -1672,8 +1723,17 @@ mod tests {
         assert!(!co.iter().any(|s| s.cmd == "/copy"));
         let cr = filter_slash_commands("/cr");
         assert!(cr.iter().any(|s| s.cmd == "/create-image"));
-        // Retired commands are removed cleanly (no silent aliases for /comfy, /pic, /mood, /board, /draw, /draft)
-        for retired in ["/comfy", "/pic", "/mood", "/board", "/draw", "/draft"] {
+        // Retired commands are removed cleanly (no silent aliases for /comfy, /pic, /mood, /board, /draw, /draft, /draw-image, /draft-prompt)
+        for retired in [
+            "/comfy",
+            "/pic",
+            "/mood",
+            "/board",
+            "/draw",
+            "/draft",
+            "/draw-image",
+            "/draft-prompt",
+        ] {
             assert!(
                 !is_known_slash_command(retired),
                 "retired command {retired} must not remain registered"

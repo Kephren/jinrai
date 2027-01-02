@@ -1,0 +1,128 @@
+{
+  "1": {
+    "inputs": {
+      "image": "input.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Input Image to Remove Object"
+    }
+  },
+  "2": {
+    "inputs": {
+      "image": "mask.png",
+      "channel": "red"
+    },
+    "class_type": "LoadImageMask",
+    "_meta": {
+      "title": "Removal Mask (White=Remove, Black=Keep)"
+    }
+  },
+  "3": {
+    "inputs": {
+      "mask": [
+        "2",
+        0
+      ],
+      "expand": 6,
+      "tapered_corners": true
+    },
+    "class_type": "GrowMask",
+    "_meta": {
+      "title": "Grow Mask (Remove Edge Halo)"
+    }
+  },
+  "4": {
+    "inputs": {
+      "model_name": "big-lama.pt"
+    },
+    "class_type": "INPAINT_LoadInpaintModel",
+    "_meta": {
+      "title": "Load LaMa Inpaint Model"
+    }
+  },
+  "5": {
+    "inputs": {
+      "inpaint_model": [
+        "4",
+        0
+      ],
+      "image": [
+        "1",
+        0
+      ],
+      "mask": [
+        "3",
+        0
+      ],
+      "seed": 0
+    },
+    "class_type": "INPAINT_InpaintWithModel",
+    "_meta": {
+      "title": "LaMa Object Removal"
+    }
+  },
+  "6": {
+    "inputs": {
+      "image": [
+        "3",
+        0
+      ],
+      "blur_radius": 4,
+      "sigma": 2.0
+    },
+    "class_type": "ImageBlur",
+    "_meta": {
+      "title": "Feather Composite Mask"
+    }
+  },
+  "7": {
+    "inputs": {
+      "destination": [
+        "1",
+        0
+      ],
+      "source": [
+        "5",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "6",
+        0
+      ]
+    },
+    "class_type": "ImageCompositeMasked",
+    "_meta": {
+      "title": "Pixel-Exact Masked Composite"
+    }
+  },
+  "8": {
+    "inputs": {
+      "clean_cache": true,
+      "image_pass": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "CacheCleaner",
+    "_meta": {
+      "title": "Cache Cleaner"
+    }
+  },
+  "9": {
+    "inputs": {
+      "filename_prefix": "lama-remove",
+      "images": [
+        "8",
+        1
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Cleaned Image"
+    }
+  }
+}

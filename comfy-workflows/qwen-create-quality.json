@@ -62,7 +62,7 @@
       "shift": 3.5,
       "sampling": "flow",
       "model": [
-        "117",
+        "72",
         0
       ]
     },
@@ -79,8 +79,8 @@
         "91",
         0
       ],
-      "steps": 6,
-      "cfg": 1,
+      "steps": 25,
+      "cfg": 2,
       "sampler_name": "euler",
       "scheduler": "simple",
       "denoise": 1,
@@ -154,7 +154,7 @@
   },
   "91": {
     "inputs": {
-      "seed": 589300965509572
+      "seed": 314779955788527
     },
     "class_type": "SeedNode",
     "_meta": {
@@ -165,10 +165,10 @@
   },
   "94": {
     "inputs": {
-      "filename_prefix": "qwen-turbo",
+      "filename_prefix": "qwen-create-quality",
       "images": [
-        "88",
-        0
+        "116",
+        1
       ]
     },
     "class_type": "SaveImage",
@@ -181,7 +181,7 @@
   "115": {
     "inputs": {
       "aspect_ratio": "1:1 (Square)",
-      "megapixels": 1,
+      "megapixels": 2,
       "multiple": 32
     },
     "class_type": "ResolutionSelector",
@@ -204,22 +204,6 @@
       "title": "Cache Cleaner",
       "cnr_id": "cache-cleaner",
       "ver": "1.0.1"
-    }
-  },
-  "117": {
-    "inputs": {
-      "lora_name": "qwen-image-2.1-lightning-4step.safetensors",
-      "strength_model": 0.85,
-      "model": [
-        "72",
-        0
-      ]
-    },
-    "class_type": "LoraLoaderModelOnly",
-    "_meta": {
-      "title": "Load LoRA",
-      "cnr_id": "comfy-core",
-      "ver": "0.48.0"
     }
   }
 }

@@ -77,7 +77,7 @@ pub fn extract_comfy_lint_segments<'a>(
     }
 
     // 2. Explicit multiline image-prompt slash commands:
-    //    Line 1 = `/create-image [settings]`, `/edit-image [settings]`, `/pose-image [settings]`, `/draw-image [settings]`, `/draft-prompt [settings]`
+    //    Line 1 = `/create-image`, `/edit-image`, `/pose-image`, `/render-image-prompt`, `/draft-image-prompt`, `/render-image-edit`, `/draft-image-edit`
     //    Line 2+ = prompt body (never lint Line 1 settings!)
     let lead_ws = text.len() - text.trim_start().len();
     let trimmed = &text[lead_ws..];
@@ -85,8 +85,10 @@ pub fn extract_comfy_lint_segments<'a>(
         "/create-image",
         "/edit-image",
         "/pose-image",
-        "/draw-image",
-        "/draft-prompt",
+        "/render-image-prompt",
+        "/draft-image-prompt",
+        "/render-image-edit",
+        "/draft-image-edit",
     ] {
         if let Some(rest) = strip_ascii_prefix_ci(trimmed, cmd)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))

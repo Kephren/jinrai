@@ -1,26 +1,39 @@
 {
-  "62": {
+  "72": {
     "inputs": {
-      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
-      "type": "qwen_image",
-      "device": "default"
+      "unet_name": "qwen-image-2.1-Q8_0.gguf"
     },
-    "class_type": "CLIPLoader",
+    "class_type": "UnetLoaderGGUF",
     "_meta": {
-      "title": "Load CLIP",
-      "cnr_id": "comfy-core",
-      "ver": "0.3.73"
+      "title": "Load Qwen 2.1 UNet (GGUF)"
     }
   },
-  "63": {
+  "117": {
     "inputs": {
-      "vae_name": "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"
+      "lora_name": "qwen-image-2.1-lightning-4step.safetensors",
+      "strength_model": 0.85,
+      "model": [
+        "72",
+        0
+      ]
     },
-    "class_type": "VAELoader",
+    "class_type": "LoraLoaderModelOnly",
     "_meta": {
-      "title": "Load VAE",
-      "cnr_id": "comfy-core",
-      "ver": "0.3.73"
+      "title": "Qwen 2.1 Lightning LoRA"
+    }
+  },
+  "120": {
+    "inputs": {
+      "device": "auto",
+      "dtype": "int8",
+      "model": [
+        "117",
+        0
+      ]
+    },
+    "class_type": "QwenImage21Cache",
+    "_meta": {
+      "title": "Qwen 2.1 Reference KV Cache"
     }
   },
   "69": {
@@ -34,9 +47,107 @@
     },
     "class_type": "ModelSamplingAuraFlow",
     "_meta": {
-      "title": "ModelSamplingAuraFlow",
-      "cnr_id": "comfy-core",
-      "ver": "0.3.64"
+      "title": "ModelSamplingAuraFlow"
+    }
+  },
+  "62": {
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load Qwen3-VL CLIP"
+    }
+  },
+  "63": {
+    "inputs": {
+      "vae_name": "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load Qwen 2.1 VAE"
+    }
+  },
+  "121": {
+    "inputs": {
+      "image": "input.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Input Image 1 (Primary \u00b7 <image1>)"
+    }
+  },
+  "123": {
+    "inputs": {
+      "image": "ref2.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Reference Image 2 (Optional \u00b7 <image2>)"
+    }
+  },
+  "124": {
+    "inputs": {
+      "image": "ref3.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Reference Image 3 (Optional \u00b7 <image3>)"
+    }
+  },
+  "125": {
+    "inputs": {
+      "image": "ref4.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Reference Image 4 (Optional \u00b7 <image4>)"
+    }
+  },
+  "122": {
+    "inputs": {
+      "prompt": "Change the lighting in <image1> to warm golden hour sunset while incorporating the requested elements from <image2>, <image3>, and <image4> naturally",
+      "negative_prompt": " ",
+      "resolution": 1024,
+      "clip": [
+        "62",
+        0
+      ],
+      "vae": [
+        "63",
+        0
+      ],
+      "images.image_1": [
+        "121",
+        0
+      ],
+      "images.image_2": [
+        "123",
+        0
+      ],
+      "images.image_3": [
+        "124",
+        0
+      ],
+      "images.image_4": [
+        "125",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {
+      "title": "Edit Prompt (Qwen Image 2.1 \u00b7 Up to 4 Refs)"
+    }
+  },
+  "91": {
+    "inputs": {
+      "seed": 424242
+    },
+    "class_type": "SeedNode",
+    "_meta": {
+      "title": "Seed"
     }
   },
   "70": {
@@ -46,10 +157,10 @@
         0
       ],
       "steps": 6,
-      "cfg": 1,
+      "cfg": 1.0,
       "sampler_name": "euler",
       "scheduler": "simple",
-      "denoise": 1,
+      "denoise": 1.0,
       "model": [
         "69",
         0
@@ -69,20 +180,7 @@
     },
     "class_type": "KSampler",
     "_meta": {
-      "title": "KSampler",
-      "cnr_id": "comfy-core",
-      "ver": "0.3.64"
-    }
-  },
-  "72": {
-    "inputs": {
-      "unet_name": "qwen-image-2.1-Q8_0.gguf"
-    },
-    "class_type": "UnetLoaderGGUF",
-    "_meta": {
-      "title": "Unet Loader (GGUF)",
-      "aux_id": "leejet/ComfyUI-GGUF",
-      "ver": "373048b8403a7820620065210a691263d4da0a61"
+      "title": "KSampler"
     }
   },
   "88": {
@@ -98,35 +196,7 @@
     },
     "class_type": "VAEDecode",
     "_meta": {
-      "title": "VAE Decode",
-      "cnr_id": "comfy-core",
-      "ver": "0.37.0"
-    }
-  },
-  "91": {
-    "inputs": {
-      "seed": 589300965509572
-    },
-    "class_type": "SeedNode",
-    "_meta": {
-      "title": "Seed",
-      "cnr_id": "comfy-core",
-      "ver": "0.43.0"
-    }
-  },
-  "94": {
-    "inputs": {
-      "filename_prefix": "qwen-edit-turbo",
-      "images": [
-        "88",
-        0
-      ]
-    },
-    "class_type": "SaveImage",
-    "_meta": {
-      "title": "Save Image",
-      "cnr_id": "comfy-core",
-      "ver": "0.3.64"
+      "title": "VAE Decode"
     }
   },
   "116": {
@@ -139,77 +209,20 @@
     },
     "class_type": "CacheCleaner",
     "_meta": {
-      "title": "Cache Cleaner",
-      "cnr_id": "cache-cleaner",
-      "ver": "1.0.1"
+      "title": "Cache Cleaner"
     }
   },
-  "117": {
+  "94": {
     "inputs": {
-      "lora_name": "qwen-image-2.1-lightning-4step.safetensors",
-      "strength_model": 0.85,
-      "model": [
-        "72",
-        0
+      "filename_prefix": "qwen-edit-turbo",
+      "images": [
+        "116",
+        1
       ]
     },
-    "class_type": "LoraLoaderModelOnly",
+    "class_type": "SaveImage",
     "_meta": {
-      "title": "Load LoRA",
-      "cnr_id": "comfy-core",
-      "ver": "0.48.0"
-    }
-  },
-  "120": {
-    "inputs": {
-      "device": "auto",
-      "dtype": "default",
-      "model": [
-        "117",
-        0
-      ]
-    },
-    "class_type": "QwenImage21Cache",
-    "_meta": {
-      "title": "Qwen 2.1 Reference KV Cache",
-      "cnr_id": "comfy-core",
-      "ver": "0.46.0"
-    }
-  },
-  "121": {
-    "inputs": {
-      "image": "input.png"
-    },
-    "class_type": "LoadImage",
-    "_meta": {
-      "title": "Input Image to Edit",
-      "cnr_id": "comfy-core",
-      "ver": "0.48.0"
-    }
-  },
-  "122": {
-    "inputs": {
-      "prompt": "Change the lighting to warm golden hour sunset while keeping the subject and details unchanged",
-      "negative_prompt": " ",
-      "resolution": 1024,
-      "clip": [
-        "62",
-        0
-      ],
-      "images.image_1": [
-        "121",
-        0
-      ],
-      "vae": [
-        "63",
-        0
-      ]
-    },
-    "class_type": "TextEncodeQwenImage21",
-    "_meta": {
-      "title": "Edit Prompt (Qwen Image 2.1)",
-      "cnr_id": "comfy-core",
-      "ver": "0.46.0"
+      "title": "Save Edited Image"
     }
   }
 }

@@ -344,6 +344,36 @@ impl JinraiApp {
                 )
                 .map(|w| w.stem);
             }
+            let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
+            if self
+                .comfy
+                .active_inpaint_workflow
+                .as_deref()
+                .map(|cur| !inp_wfs.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy.active_inpaint_workflow = resolve_comfy_workflow_for_role(
+                    &self.comfy.workflows,
+                    WorkflowRole::Inpaint,
+                    self.config.comfyui.default_inpaint_workflow.as_deref(),
+                )
+                .map(|w| w.stem);
+            }
+            let cut_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Cutout);
+            if self
+                .comfy
+                .active_cutout_workflow
+                .as_deref()
+                .map(|cur| !cut_wfs.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy.active_cutout_workflow = resolve_comfy_workflow_for_role(
+                    &self.comfy.workflows,
+                    WorkflowRole::Cutout,
+                    self.config.comfyui.default_cutout_workflow.as_deref(),
+                )
+                .map(|w| w.stem);
+            }
             let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
             if self
                 .comfy
@@ -382,6 +412,24 @@ impl JinraiApp {
         resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Pose, req)
     }
 
+    pub(crate) fn active_comfy_inpaint_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let req = self
+            .comfy
+            .active_inpaint_workflow
+            .as_deref()
+            .or(self.config.comfyui.default_inpaint_workflow.as_deref());
+        resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Inpaint, req)
+    }
+
+    pub(crate) fn active_comfy_cutout_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let req = self
+            .comfy
+            .active_cutout_workflow
+            .as_deref()
+            .or(self.config.comfyui.default_cutout_workflow.as_deref());
+        resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Cutout, req)
+    }
+
     pub(crate) fn active_comfy_upscale_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
         let req = self
             .comfy
@@ -403,6 +451,18 @@ impl JinraiApp {
             .or_else(|| self.comfy.active_pose_workflow.clone())
     }
 
+    pub(crate) fn active_comfy_inpaint_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_inpaint_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| self.comfy.active_inpaint_workflow.clone())
+    }
+
+    pub(crate) fn active_comfy_cutout_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_cutout_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| self.comfy.active_cutout_workflow.clone())
+    }
+
     pub(crate) fn active_comfy_upscale_workflow_stem(&self) -> Option<String> {
         self.active_comfy_upscale_workflow_summary()
             .map(|w| w.stem)
@@ -410,12 +470,14 @@ impl JinraiApp {
     }
 
     /// Returns the workflow currently represented by the ComfyUI configuration controls
-    /// (respecting the active Providers modal tab when open, or the 5-way `Alt+X` bar mode).
+    /// (respecting the active Providers modal tab when open, or the `Alt+X` bar mode).
     pub(crate) fn active_bar_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
         if self.comfy.modal_open {
             return match self.llm.providers_modal_tab {
                 ProvidersModalTab::ComfyEdit => self.active_comfy_edit_workflow_summary(),
                 ProvidersModalTab::ComfyPose => self.active_comfy_pose_workflow_summary(),
+                ProvidersModalTab::ComfyInpaint => self.active_comfy_inpaint_workflow_summary(),
+                ProvidersModalTab::ComfyCutout => self.active_comfy_cutout_workflow_summary(),
                 ProvidersModalTab::ComfyUpscale => self.active_comfy_upscale_workflow_summary(),
                 _ => self.active_comfy_workflow_summary(),
             };
@@ -423,6 +485,8 @@ impl JinraiApp {
         match self.layout.model_bar_mode {
             ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_summary(),
             ModelBarMode::ComfyPose => self.active_comfy_pose_workflow_summary(),
+            ModelBarMode::ComfyInpaint => self.active_comfy_inpaint_workflow_summary(),
+            ModelBarMode::ComfyCutout => self.active_comfy_cutout_workflow_summary(),
             ModelBarMode::ComfyUpscale => self.active_comfy_upscale_workflow_summary(),
             ModelBarMode::Llm | ModelBarMode::Comfy => self.active_comfy_workflow_summary(),
         }
@@ -433,6 +497,8 @@ impl JinraiApp {
             return match self.llm.providers_modal_tab {
                 ProvidersModalTab::ComfyEdit => self.active_comfy_edit_workflow_stem(),
                 ProvidersModalTab::ComfyPose => self.active_comfy_pose_workflow_stem(),
+                ProvidersModalTab::ComfyInpaint => self.active_comfy_inpaint_workflow_stem(),
+                ProvidersModalTab::ComfyCutout => self.active_comfy_cutout_workflow_stem(),
                 ProvidersModalTab::ComfyUpscale => self.active_comfy_upscale_workflow_stem(),
                 _ => self.active_comfy_workflow_stem(),
             };
@@ -440,6 +506,8 @@ impl JinraiApp {
         match self.layout.model_bar_mode {
             ModelBarMode::ComfyEdit => self.active_comfy_edit_workflow_stem(),
             ModelBarMode::ComfyPose => self.active_comfy_pose_workflow_stem(),
+            ModelBarMode::ComfyInpaint => self.active_comfy_inpaint_workflow_stem(),
+            ModelBarMode::ComfyCutout => self.active_comfy_cutout_workflow_stem(),
             ModelBarMode::ComfyUpscale => self.active_comfy_upscale_workflow_stem(),
             ModelBarMode::Llm | ModelBarMode::Comfy => self.active_comfy_workflow_stem(),
         }
@@ -512,6 +580,7 @@ impl JinraiApp {
         };
         self.comfy.active_edit_workflow = Some(found.stem.clone());
         self.config.comfyui.default_edit_workflow = Some(found.stem.clone());
+        self.kobo.workflow_override = None;
         if self.layout.model_bar_mode == ModelBarMode::ComfyEdit
             || (self.comfy.modal_open && self.llm.providers_modal_tab == ProvidersModalTab::ComfyEdit)
         {
@@ -542,6 +611,7 @@ impl JinraiApp {
         };
         self.comfy.active_pose_workflow = Some(found.stem.clone());
         self.config.comfyui.default_pose_workflow = Some(found.stem.clone());
+        self.kobo.workflow_override = None;
         if self.layout.model_bar_mode == ModelBarMode::ComfyPose
             || (self.comfy.modal_open
                 && self.llm.providers_modal_tab == ProvidersModalTab::ComfyPose)
@@ -552,6 +622,63 @@ impl JinraiApp {
         self.persist_config();
         self.status_text = SharedString::from(format!(
             "Image Pose workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn set_inpaint_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let Some(found) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Inpaint,
+            Some(workflow_req),
+        ) else {
+            self.status_text = SharedString::from(format!(
+                "Image Inpaint workflow '{}' not found",
+                workflow_req
+            ));
+            cx.notify();
+            return;
+        };
+        self.comfy.active_inpaint_workflow = Some(found.stem.clone());
+        self.config.comfyui.default_inpaint_workflow = Some(found.stem.clone());
+        self.kobo.workflow_override = None;
+        if self.layout.model_bar_mode == ModelBarMode::ComfyInpaint
+            || (self.comfy.modal_open
+                && self.llm.providers_modal_tab == ProvidersModalTab::ComfyInpaint)
+        {
+            self.config.comfyui.apply_workflow_profile(&found.stem);
+            self.comfy.params_dirty = true;
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Image Inpaint workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn set_cutout_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let Some(found) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Cutout,
+            Some(workflow_req),
+        ) else {
+            self.status_text = SharedString::from(format!(
+                "Image Cutout workflow '{}' not found",
+                workflow_req
+            ));
+            cx.notify();
+            return;
+        };
+        self.comfy.active_cutout_workflow = Some(found.stem.clone());
+        self.config.comfyui.default_cutout_workflow = Some(found.stem.clone());
+        self.kobo.workflow_override = None;
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Image Cutout workflow: {} ({})",
             found.stem,
             found.info.summary_line()
         ));
@@ -573,6 +700,7 @@ impl JinraiApp {
         };
         self.comfy.active_upscale_workflow = Some(found.stem.clone());
         self.config.comfyui.default_upscale_workflow = Some(found.stem.clone());
+        self.kobo.workflow_override = None;
         if self.layout.model_bar_mode == ModelBarMode::ComfyUpscale
             || (self.comfy.modal_open
                 && self.llm.providers_modal_tab == ProvidersModalTab::ComfyUpscale)
@@ -1023,11 +1151,13 @@ impl JinraiApp {
     pub(crate) const POSE_PROMPT_SYSTEM_GUIDANCE: &'static str = "\n\nPOSE MODE ACTIVE (Subject-Preserving ComfyUI Workflow with `{SUBJECT}`):\n\
 The ComfyUI Pose workflow inspects the input reference image(s) directly and automatically substitutes the subject's structural identity (person, animal, motorcycle/vehicle, product, or object) wherever `{SUBJECT}` appears.\n\
 - ALWAYS include the exact literal placeholder `{SUBJECT}` where the subject belongs (never substitute a generic description in its place).\n\
-- DO NOT describe the inherent visual details of the subject from the reference photo — do NOT describe its original face, hair, eye color, skin tone, build, species/markings, or original factory silhouette/hardware/color. Describing those baseline details duplicates or conflicts with the reference image.\n\
-- Focus ONLY on:\n\
-  1. The subject's pose, action, orientation, placement, or expression in the new scene (e.g. `{SUBJECT}, leaning into a rain-slicked mountain hairpin turn...` or `{SUBJECT}, seated on a weathered dock looking toward the horizon...`).\n\
-  2. Any NEW outfit, wardrobe, styling, custom paint job, colorway, livery, wrap, surface finish, or accessories the user wants to apply to `{SUBJECT}`.\n\
-  3. The setting, environment, props, background, weather, lighting, atmosphere, and camera angle/framing.";
+- DO NOT describe the inherent physical identity traits of `{SUBJECT}` from the reference photo (do NOT re-describe face shape, facial features, hair color/style, eye color, skin tone, body build, species/markings, or original factory chassis).\n\
+- DO write a rich, complete, production-ready prompt! Carry forward EVERY relevant visual detail from the user's request and any prior image description in this conversation:\n\
+  1. Full pose & body mechanics: exact posture, weight distribution, torso angle, limb & hand placement, head tilt, gaze direction, and facial expression/mood.\n\
+  2. Complete wardrobe, styling & props: every garment, fabric texture, color, footwear, accessories, or custom paint/finish/livery requested or described.\n\
+  3. Full environment & background: location, surfaces, foreground/midground/background elements, weather, and atmospheric depth.\n\
+  4. Photography & lighting: exact camera framing (full-body / medium / low-angle), lens look & depth of field, light direction, softness/contrast, color palette, and shadows.\n\
+- Never omit scene, wardrobe, pose, or lighting details that were already established in the conversation—only omit `{SUBJECT}`'s locked identity traits.";
 
     pub(crate) fn is_pose_prompt_context_active(&self, prompt: &str) -> bool {
         if !self.comfy.posing_source_images.is_empty()
@@ -1060,6 +1190,204 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         sys
     }
 
+    fn kobo_job_orig_source(job: &QueuedComfyJob) -> Option<&std::path::Path> {
+        match job {
+            QueuedComfyJob::EditImage { source_path, .. } => Some(source_path.as_path()),
+            QueuedComfyJob::PoseImage { source_paths, .. } => {
+                source_paths.first().map(|p| p.as_path())
+            }
+            QueuedComfyJob::InpaintImage {
+                orig_source_path, ..
+            } => Some(orig_source_path.as_path()),
+            QueuedComfyJob::CutoutImage {
+                orig_source_path, ..
+            } => Some(orig_source_path.as_path()),
+            QueuedComfyJob::UpscaleImage { source_path, .. } => Some(source_path.as_path()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn begin_kobo_direct_job(&mut self, orig_source: &std::path::Path) {
+        if self.kobo.active_replay_node_id.is_some() {
+            // Replay jobs are driven by `replay_queue`; don't pollute FIFO lane-chaining state.
+            return;
+        }
+        if let Some(op) = self.kobo.staged_milestone_op.take() {
+            self.kobo.pending_milestone_op = Some(op);
+        }
+        if self.layout.kobo_mode {
+            let src_str = orig_source.to_string_lossy().to_string();
+            let tl = self
+                .kobo
+                .timeline
+                .get_or_insert_with(|| KoboTimeline::new_origin(src_str.clone()));
+            let anchor_node = if tl
+                .active_node()
+                .is_some_and(|n| n.output_path == src_str)
+            {
+                tl.active_node_id.clone()
+            } else if let Some(existing) = tl.find_node_by_path(&src_str) {
+                existing.id.clone()
+            } else {
+                tl.active_node_id.clone()
+            };
+            self.kobo.active_chain_anchor = Some((tl.root_id.clone(), anchor_node));
+            self.kobo.last_chain_output = None;
+        }
+    }
+
+    pub(crate) fn rebase_queued_kobo_entry(&mut self, entry: &mut QueuedComfyEntry) {
+        let Some(meta) = entry.kobo_chain.take() else {
+            return;
+        };
+        self.kobo.pending_milestone_op = meta.milestone_op.clone();
+        if !meta.chain_after_prev {
+            self.kobo.last_chain_output = None;
+            return;
+        }
+        let Some((out_tl, next_src)) = self.kobo.last_chain_output.clone() else {
+            return;
+        };
+        if out_tl != meta.timeline_id || !next_src.is_file() {
+            return;
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        match &mut entry.job {
+            QueuedComfyJob::EditImage { source_path, .. } => {
+                *source_path = next_src;
+            }
+            QueuedComfyJob::PoseImage { source_paths, .. } => {
+                if !source_paths.is_empty() {
+                    source_paths[0] = next_src;
+                }
+            }
+            QueuedComfyJob::UpscaleImage { source_path, .. } => {
+                *source_path = next_src;
+            }
+            QueuedComfyJob::CutoutImage {
+                source_path,
+                orig_source_path,
+                placement,
+                cleanup_temp_files,
+                ..
+            } => {
+                for old in cleanup_temp_files.drain(..) {
+                    let _ = std::fs::remove_file(old);
+                }
+                if let Some(MilestoneOp::Cutout {
+                    region: Some(rect),
+                    full_frame,
+                    ..
+                }) = meta.milestone_op.as_ref()
+                    && let Some((nw, nh)) = jinrai_core::thumbs::read_image_dimensions(&next_src)
+                {
+                    let clamped = CropRectPx {
+                        x: rect.x.min(nw.saturating_sub(1)),
+                        y: rect.y.min(nh.saturating_sub(1)),
+                        width: rect
+                            .width
+                            .min(nw.saturating_sub(rect.x.min(nw.saturating_sub(1))))
+                            .max(1),
+                        height: rect
+                            .height
+                            .min(nh.saturating_sub(rect.y.min(nh.saturating_sub(1))))
+                            .max(1),
+                    };
+                    let tmp_crop = std::env::temp_dir()
+                        .join(format!("jinrai-kobo-cutout-chain-{nonce}.png"));
+                    if let Ok((cw, ch)) = crop_image_to_png(&next_src, clamped, &tmp_crop) {
+                        *source_path = tmp_crop.clone();
+                        *orig_source_path = next_src;
+                        *placement = Some(CutoutPlacementPlan {
+                            orig_w: nw,
+                            orig_h: nh,
+                            crop_x: clamped.x,
+                            crop_y: clamped.y,
+                            crop_w: cw,
+                            crop_h: ch,
+                            mode: if *full_frame {
+                                CutoutOutputMode::FullFrame
+                            } else {
+                                CutoutOutputMode::Trimmed
+                            },
+                        });
+                        *cleanup_temp_files = vec![tmp_crop];
+                    }
+                } else {
+                    *source_path = next_src.clone();
+                    *orig_source_path = next_src;
+                    *placement = None;
+                }
+            }
+            QueuedComfyJob::InpaintImage {
+                source_path,
+                mask_path,
+                is_outpaint,
+                orig_source_path,
+                stitch_plan,
+                cleanup_temp_files,
+                ..
+            } => {
+                if *is_outpaint
+                    && let Some(MilestoneOp::Outpaint { pad, .. }) = meta.milestone_op.as_ref()
+                {
+                    let new_canvas = std::env::temp_dir()
+                        .join(format!("jinrai-kobo-outpaint-chain-img-{nonce}.png"));
+                    let new_mask = std::env::temp_dir()
+                        .join(format!("jinrai-kobo-outpaint-chain-mask-{nonce}.png"));
+                    if let Ok((_, _, new_plan)) = build_outpaint_canvas_and_mask_with_plan(
+                        &next_src,
+                        *pad,
+                        12,
+                        &new_canvas,
+                        &new_mask,
+                    ) {
+                        for old in cleanup_temp_files.drain(..) {
+                            let _ = std::fs::remove_file(old);
+                        }
+                        *source_path = new_canvas.clone();
+                        *mask_path = new_mask.clone();
+                        *orig_source_path = next_src;
+                        *stitch_plan = Some(new_plan);
+                        *cleanup_temp_files = vec![new_canvas, new_mask];
+                    }
+                } else if !*is_outpaint
+                    && let Some(MilestoneOp::Inpaint {
+                        strokes, invert, ..
+                    }) = meta.milestone_op.as_ref()
+                {
+                    let new_img = std::env::temp_dir()
+                        .join(format!("jinrai-kobo-inpaint-chain-crop-{nonce}.png"));
+                    let new_mask = std::env::temp_dir()
+                        .join(format!("jinrai-kobo-inpaint-chain-mask-{nonce}.png"));
+                    let new_full = std::env::temp_dir()
+                        .join(format!("jinrai-kobo-inpaint-chain-full-{nonce}.png"));
+                    if let Ok((_, _, new_plan)) = prepare_inpaint_crop_and_mask(
+                        &next_src,
+                        strokes,
+                        *invert,
+                        &new_img,
+                        &new_mask,
+                        &new_full,
+                    ) {
+                        for old in cleanup_temp_files.drain(..) {
+                            let _ = std::fs::remove_file(old);
+                        }
+                        *source_path = new_img.clone();
+                        *mask_path = new_mask.clone();
+                        *orig_source_path = next_src;
+                        *stitch_plan = Some(new_plan);
+                        *cleanup_temp_files = vec![new_img, new_mask, new_full];
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Queues one or more parsed ```prompt cards sequentially in ComfyUI (auto-capped at
     /// `MAX_AUTO_RENDER_IMAGES`). Each card respects its own structured directives
     /// (`workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`)
@@ -1069,10 +1397,47 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         let id = self.comfy.next_queue_id.max(1);
         self.comfy.next_queue_id = id.saturating_add(1);
         let created_at = format!("Q{id}");
+        let staged_op = self.kobo.staged_milestone_op.take();
+        let kobo_chain = if let Some(src_p) = Self::kobo_job_orig_source(&job)
+            && (self.layout.kobo_mode || staged_op.is_some())
+        {
+            let src_str = src_p.to_string_lossy().to_string();
+            let tl = self
+                .kobo
+                .timeline
+                .get_or_insert_with(|| KoboTimeline::new_origin(src_str.clone()));
+            let cur_node = if tl
+                .active_node()
+                .is_some_and(|n| n.output_path == src_str)
+            {
+                tl.active_node_id.clone()
+            } else if let Some(existing) = tl.find_node_by_path(&src_str) {
+                existing.id.clone()
+            } else {
+                tl.active_node_id.clone()
+            };
+            let tl_id = tl.root_id.clone();
+            let matches_active_lane = self
+                .kobo
+                .active_chain_anchor
+                .as_ref()
+                .is_some_and(|(anc_tl, anc_node)| anc_tl == &tl_id && anc_node == &cur_node);
+            if !matches_active_lane {
+                self.kobo.active_chain_anchor = Some((tl_id.clone(), cur_node));
+            }
+            Some(KoboQueueChainMeta {
+                timeline_id: tl_id,
+                chain_after_prev: matches_active_lane,
+                milestone_op: staged_op,
+            })
+        } else {
+            None
+        };
         self.comfy.queue.push_back(QueuedComfyEntry {
             id,
             created_at,
             job,
+            kobo_chain,
         });
         id
     }
@@ -1165,6 +1530,10 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
     }
 
     pub(crate) fn stop_comfy_generation(&mut self, cx: &mut Context<Self>) -> bool {
+        self.kobo.replay_queue.clear();
+        self.kobo.active_replay_node_id = None;
+        self.kobo.pending_milestone_op = None;
+        self.kobo.next_dispatch_seed = None;
         let had_queue = !self.comfy.queue.is_empty();
         self.comfy.queue.clear();
         self.comfy.queue_paused = false;
@@ -1193,9 +1562,21 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         if self.comfy.busy || self.comfy.queue_paused {
             return;
         }
-        let Some(entry) = self.comfy.queue.pop_front() else {
+        // If a Kōbō Replay step exited via error or cancellation without reaching
+        // `notify_kobo_stage_result_with_milestone`, clear stuck replay state immediately so
+        // subsequent normal renders never overwrite an old milestone!
+        if self.kobo.active_replay_node_id.is_some() {
+            self.kobo.active_replay_node_id = None;
+            self.kobo.replay_queue.clear();
+            self.kobo.next_dispatch_seed = None;
+            self.kobo.pending_milestone_op = None;
+        }
+        let Some(mut entry) = self.comfy.queue.pop_front() else {
+            self.kobo.active_chain_anchor = None;
+            self.kobo.last_chain_output = None;
             return;
         };
+        self.rebase_queued_kobo_entry(&mut entry);
         match entry.job {
             QueuedComfyJob::Single {
                 session_id,
@@ -1276,6 +1657,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                 session_id,
                 session_name,
                 source_path,
+                extra_source_paths,
                 prompt_text,
                 workflow,
                 edit_resolution,
@@ -1286,6 +1668,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                     session_id,
                     session_name,
                     source_path,
+                    extra_source_paths,
                     prompt_text,
                     workflow,
                     edit_resolution,
@@ -1309,6 +1692,54 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                     prompt_text,
                     overrides,
                     session_negative,
+                    cx,
+                );
+            }
+            QueuedComfyJob::InpaintImage {
+                session_id,
+                session_name,
+                source_path,
+                mask_path,
+                prompt_text,
+                workflow,
+                is_outpaint,
+                orig_source_path,
+                stitch_plan,
+                cleanup_temp_files,
+                session_negative,
+            } => {
+                self.start_inpaint_image_comfy_render(
+                    session_id,
+                    session_name,
+                    source_path,
+                    mask_path,
+                    prompt_text,
+                    workflow,
+                    is_outpaint,
+                    orig_source_path,
+                    stitch_plan,
+                    cleanup_temp_files,
+                    session_negative,
+                    cx,
+                );
+            }
+            QueuedComfyJob::CutoutImage {
+                session_id,
+                session_name,
+                source_path,
+                orig_source_path,
+                workflow,
+                placement,
+                cleanup_temp_files,
+            } => {
+                self.start_cutout_image_comfy_render(
+                    session_id,
+                    session_name,
+                    source_path,
+                    orig_source_path,
+                    workflow,
+                    placement,
+                    cleanup_temp_files,
                     cx,
                 );
             }
@@ -1342,6 +1773,12 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
     ) {
         self.overlays.image_context_menu = None;
         self.overlays.image_lightbox = None;
+        if self.layout.kobo_mode {
+            self.comfy.editing_source_image = Some(path.clone());
+            self.comfy.editing_extra_images.clear();
+            self.open_kobo_studio(path, KoboTool::Edit, None, None, None, window, cx);
+            return;
+        }
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1356,6 +1793,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             self.layout.pre_staged_bar_mode = Some(self.layout.model_bar_mode);
         }
         self.comfy.editing_source_image = Some(path.clone());
+        self.comfy.editing_extra_images.clear();
         self.comfy.posing_source_images.clear();
         self.comfy.pose_override_workflow = None;
         self.comfy.pose_override_ar = None;
@@ -1428,11 +1866,105 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         }
         let wf_ov = self.comfy.edit_override_workflow.take();
         let res_ov = self.comfy.edit_override_res.take();
+        let extra_imgs = std::mem::take(&mut self.comfy.editing_extra_images);
         if self.comfy.editing_source_image.take().is_some() {
             self.restore_bar_mode_after_staged_clear(Some(window), cx);
             self.sync_prompt_placeholder(window, cx);
         }
-        self.edit_image_in_comfy(edit_src, instruction, wf_ov, res_ov, None, cx);
+        self.edit_images_in_comfy(edit_src, extra_imgs, instruction, wf_ov, res_ov, None, cx);
+    }
+
+    /// Returns all currently staged Edit reference images (`1..=4`: primary + optional extras).
+    pub(crate) fn all_staged_edit_images(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(ref primary) = self.comfy.editing_source_image {
+            out.push(primary.clone());
+        }
+        for p in &self.comfy.editing_extra_images {
+            if !out.contains(p) && out.len() < 4 {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+
+    /// Appends an additional reference image (up to 4 total: `<image1>`..`<image4>`) into Image Edit.
+    pub(crate) fn add_edit_source_image(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.image_context_menu = None;
+        if self.comfy.editing_source_image.is_none() {
+            self.start_edit_image_from_path(path, window, cx);
+            return;
+        }
+        let all = self.all_staged_edit_images();
+        if all.contains(&path) {
+            self.status_text = SharedString::from("Image is already staged in Image Edit");
+            cx.notify();
+            return;
+        }
+        if all.len() >= 4 {
+            self.status_text = SharedString::from(
+                "Image Edit supports up to 4 reference images (<image1>–<image4>)",
+            );
+            cx.notify();
+            return;
+        }
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image")
+            .to_string();
+        self.comfy.editing_extra_images.push(path);
+        let total = self.all_staged_edit_images().len();
+        self.status_text = SharedString::from(format!(
+            "Added {fname} to Image Edit ({total}/4 — reference as <image{total}>)"
+        ));
+        self.sync_prompt_placeholder(window, cx);
+        cx.notify();
+    }
+
+    /// Removes a reference image by 0-based index from staged Multi-Image Edit.
+    pub(crate) fn remove_edit_source_image(
+        &mut self,
+        idx: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if idx == 0 {
+            if !self.comfy.editing_extra_images.is_empty() {
+                let promoted = self.comfy.editing_extra_images.remove(0);
+                self.comfy.editing_source_image = Some(promoted.clone());
+                self.set_active_comfy_image(Some(promoted), cx);
+                self.status_text = SharedString::from(format!(
+                    "Removed <image1> — {} image(s) left in Image Edit",
+                    self.all_staged_edit_images().len()
+                ));
+                if let Some(win) = window {
+                    self.sync_prompt_placeholder(win, cx);
+                }
+                cx.notify();
+            } else {
+                self.clear_edit_image_source(window, cx);
+            }
+            return;
+        }
+        let extra_idx = idx - 1;
+        if extra_idx < self.comfy.editing_extra_images.len() {
+            self.comfy.editing_extra_images.remove(extra_idx);
+            self.status_text = SharedString::from(format!(
+                "Removed <image{}> from Image Edit ({}/4)",
+                idx + 1,
+                self.all_staged_edit_images().len()
+            ));
+            if let Some(win) = window {
+                self.sync_prompt_placeholder(win, cx);
+            }
+            cx.notify();
+        }
     }
 
     pub(crate) fn clear_edit_image_source(
@@ -1440,7 +1972,10 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        if self.comfy.editing_source_image.take().is_some() {
+        let had = self.comfy.editing_source_image.take().is_some()
+            || !self.comfy.editing_extra_images.is_empty();
+        self.comfy.editing_extra_images.clear();
+        if had {
             self.comfy.edit_override_workflow = None;
             self.comfy.edit_override_res = None;
             if let Some(win) = window {
@@ -1467,6 +2002,28 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
     pub(crate) fn edit_image_in_comfy(
         &mut self,
         source_path: PathBuf,
+        instruction: String,
+        workflow_override: Option<String>,
+        edit_res_override: Option<u32>,
+        batch_override: Option<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_images_in_comfy(
+            source_path,
+            Vec::new(),
+            instruction,
+            workflow_override,
+            edit_res_override,
+            batch_override,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn edit_images_in_comfy(
+        &mut self,
+        source_path: PathBuf,
+        extra_source_paths: Vec<PathBuf>,
         instruction: String,
         workflow_override: Option<String>,
         edit_res_override: Option<u32>,
@@ -1505,6 +2062,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                 session_id,
                 session_name,
                 source_path,
+                extra_source_paths,
                 prompt_text: instruction,
                 workflow: wf_req,
                 edit_resolution: edit_res_override,
@@ -1519,10 +2077,12 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             cx.notify();
             return;
         }
+        self.begin_kobo_direct_job(&source_path);
         self.start_edit_image_comfy_render(
             session_id,
             session_name,
             source_path,
+            extra_source_paths,
             instruction,
             wf_req,
             edit_res_override,
@@ -1538,6 +2098,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         session_id: String,
         session_name: String,
         source_path: PathBuf,
+        extra_source_paths: Vec<PathBuf>,
         prompt_text: String,
         workflow_req: Option<String>,
         edit_res_override: Option<u32>,
@@ -1584,10 +2145,11 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         let neg = session_negative
             .or(prof.negative_prompt.clone())
             .or_else(|| wf.info.defaults.negative_prompt.clone());
+        let pinned_seed = self.kobo.next_dispatch_seed.take();
         let patch_opts = ComfyPatchOptions {
             prompt: prompt_text.clone(),
             negative_prompt: neg,
-            seed: None,
+            seed: pinned_seed,
             megapixels: None,
             aspect_ratio: None,
             max_mp: self.config.comfyui.max_mp as f64,
@@ -1599,6 +2161,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None, // populated after upload_image
             input_image_names: Vec::new(),
+            mask_image_name: None,
             edit_resolution: edit_res_override.or(prof.edit_resolution),
             denoise: prof.denoise.map(|v| v as f64),
             scale_factor: None,
@@ -1636,7 +2199,12 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
         let wf_path = wf.path.clone();
         let wf_stem = wf.stem.clone();
-        let src_bg = source_path.clone();
+        let mut all_src_bg = vec![source_path.clone()];
+        for ep in extra_source_paths {
+            if !all_src_bg.contains(&ep) && all_src_bg.len() < 4 {
+                all_src_bg.push(ep);
+            }
+        }
         let rt = self.rt.clone();
         let cancel_check = cancel.clone();
         let handle = rt.spawn(async move {
@@ -1646,9 +2214,16 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                 global_online,
                 comfy_timeout,
             )?;
-            let uploaded_name = client.upload_image(&src_bg).await?;
+            let mut uploaded_names = Vec::with_capacity(all_src_bg.len());
+            for p in &all_src_bg {
+                uploaded_names.push(client.upload_image(p).await?);
+            }
             let mut opts_with_img = patch_opts;
-            opts_with_img.input_image_name = Some(uploaded_name);
+            if uploaded_names.len() > 1 {
+                opts_with_img.input_image_names = uploaded_names;
+            } else if let Some(first) = uploaded_names.into_iter().next() {
+                opts_with_img.input_image_name = Some(first);
+            }
             client
                 .run_batch(
                     &wf_path,
@@ -1697,6 +2272,19 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                         if let Some(first_out) = images.first() {
                             if is_active {
                                 app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                                app.notify_kobo_stage_result_with_milestone(
+                                    &source_path,
+                                    first_out.path.clone(),
+                                    Some(first_out.seed),
+                                    MilestoneOp::Edit {
+                                        prompt: prompt_text.clone(),
+                                        workflow: Some(wf_label.clone()),
+                                        seed: Some(first_out.seed),
+                                        extra_refs: Vec::new(),
+                                        negative_prompt: None,
+                                    },
+                                    cx,
+                                );
                             } else {
                                 let _ = app.store.update_session_active_comfy_image(
                                     &session_id,
@@ -1821,6 +2409,10 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         self.prompt.vision_images.clear();
         self.comfy.posing_source_images = persisted.into_iter().take(4).collect();
         if let Some(first) = self.comfy.posing_source_images.first().cloned() {
+            if self.layout.kobo_mode {
+                self.open_kobo_studio(first, KoboTool::Pose, None, None, None, window, cx);
+                return;
+            }
             self.set_active_comfy_image(Some(first), cx);
         }
         self.deck.selects_dirty = true;
@@ -1879,6 +2471,33 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
     }
 
     /// Appends additional subject/reference image(s) to the active Pose strip (up to 4).
+    pub(crate) fn prompt_add_edit_reference_images(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Add Edit Reference Image(s) (up to 4)")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                for p in paths {
+                    if app.all_staged_edit_images().len() >= 4 {
+                        break;
+                    }
+                    app.add_edit_source_image(p, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn prompt_add_pose_reference_images(
         &mut self,
         window: &mut Window,
@@ -1905,6 +2524,58 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                     }
                 }
                 app.start_pose_images_from_paths(&combined, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Opens an OS file picker to import an external image from disk directly into an Armed
+    /// Command Bar `image:` parameter slot (e.g. `/edit-image`, `/render-image-edit`,
+    /// `/draft-image-edit`, `/pose-image`, `/describe`, `/critique`).
+    pub(crate) fn prompt_pick_external_image_for_armed_slot(
+        &mut self,
+        slot_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(SharedString::from("Choose External Image from Disk")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(src) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                // Copy into session gallery so the command's image slot resolves reliably!
+                app.import_images_to_gallery_paths(&[src.clone()], false, false, Some(window), cx);
+                let fname = src
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image.png")
+                    .to_string();
+                let resolved_name = app
+                    .deck
+                    .items
+                    .iter()
+                    .find(|it| !it.in_trash && it.filename == fname)
+                    .or_else(|| app.deck.items.first())
+                    .map(|it| it.filename.clone())
+                    .unwrap_or(fname);
+                if let Some(ref mut act) = app.prompt.armed_action
+                    && let Some(param) = act.params.get_mut(slot_idx)
+                {
+                    param.value = Some(resolved_name.clone());
+                    act.dropdown_open = false;
+                }
+                app.status_text =
+                    SharedString::from(format!("Selected external image `{resolved_name}`"));
+                cx.notify();
             });
         })
         .detach();
@@ -2065,6 +2736,9 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             cx.notify();
             return;
         }
+        if let Some(first_pose) = source_paths.first() {
+            self.begin_kobo_direct_job(first_pose);
+        }
         self.start_pose_image_comfy_render(
             session_id,
             session_name,
@@ -2160,6 +2834,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None,
             input_image_names: Vec::new(),
+            mask_image_name: None,
             edit_resolution: None,
             denoise: None,
             scale_factor: None,
@@ -2203,6 +2878,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         let wf_stem = wf.stem.clone();
         let rt = self.rt.clone();
         let cancel_check = cancel.clone();
+        let source_paths_bg = source_paths.clone();
         let handle = rt.spawn(async move {
             let client = ComfyClient::with_auth_and_timeout(
                 comfy_url,
@@ -2210,8 +2886,8 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                 global_online,
                 comfy_timeout,
             )?;
-            let mut uploaded_names = Vec::with_capacity(source_paths.len());
-            for src_p in &source_paths {
+            let mut uploaded_names = Vec::with_capacity(source_paths_bg.len());
+            for src_p in &source_paths_bg {
                 let up = client.upload_image(src_p).await?;
                 uploaded_names.push(up);
             }
@@ -2265,6 +2941,24 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                         if let Some(first_out) = images.first() {
                             if is_active {
                                 app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                                if let Some(primary_pose_ref) = source_paths.first() {
+                                    app.notify_kobo_stage_result_with_milestone(
+                                        primary_pose_ref,
+                                        first_out.path.clone(),
+                                        Some(first_out.seed),
+                                        MilestoneOp::Pose {
+                                            prompt: final_prompt.clone(),
+                                            workflow: Some(wf_label.clone()),
+                                            seed: Some(first_out.seed),
+                                            refs: source_paths
+                                                .iter()
+                                                .map(|p| p.to_string_lossy().to_string())
+                                                .collect(),
+                                            negative_prompt: None,
+                                        },
+                                        cx,
+                                    );
+                                }
                             } else {
                                 let _ = app.store.update_session_active_comfy_image(
                                     &session_id,
@@ -2363,6 +3057,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             cx.notify();
             return;
         }
+        self.begin_kobo_direct_job(&source_path);
         self.start_upscale_image_comfy_render(
             session_id,
             session_name,
@@ -2434,6 +3129,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
             input_image_name: None,
             input_image_names: Vec::new(),
+            mask_image_name: None,
             edit_resolution: None,
             denoise: None,
             scale_factor: scale_used,
@@ -2534,6 +3230,16 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                         if let Some(first_out) = images.first() {
                             if is_active {
                                 app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                                app.notify_kobo_stage_result_with_milestone(
+                                    &source_path,
+                                    first_out.path.clone(),
+                                    None,
+                                    MilestoneOp::Upscale {
+                                        workflow: Some(wf_label.clone()),
+                                        scale_factor: scale_used,
+                                    },
+                                    cx,
+                                );
                             } else {
                                 let _ = app.store.update_session_active_comfy_image(
                                     &session_id,
@@ -2592,6 +3298,788 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                     }
                     Err(join_err) => {
                         let msg = format!("Image Upscale ({wf_label}) task failed: {join_err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                }
+                cx.notify();
+                app.drain_comfy_queue(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Installs any missing bundled sample ComfyUI workflow templates without overwriting user files.
+    pub(crate) fn install_sample_comfy_workflows_action(&mut self, cx: &mut Context<Self>) {
+        let dir_res = self
+            .comfy
+            .workflows_dir
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("missing dir"))
+            .or_else(|_| default_comfy_workflows_dir());
+        match dir_res.and_then(|d| {
+            let n = install_sample_comfy_workflows(&d)?;
+            Ok((d, n))
+        }) {
+            Ok((dir, n)) => {
+                self.comfy.workflows_dir = Some(dir.clone());
+                self.reload_comfy_workflows(cx);
+                self.status_text = SharedString::from(if n > 0 {
+                    format!(
+                        "Installed {n} sample ComfyUI workflow template{} in {}",
+                        if n == 1 { "" } else { "s" },
+                        dir.display()
+                    )
+                } else {
+                    "All bundled sample ComfyUI workflow templates are already installed".to_string()
+                });
+                cx.notify();
+            }
+            Err(e) => {
+                self.status_text =
+                    SharedString::from(format!("Failed to install sample workflows: {e}"));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Cached transparency detection for an image path (avoids disk IO inside `render()`).
+    pub(crate) fn image_has_alpha_cached(&mut self, path: &std::path::Path) -> bool {
+        if let Some(&cached) = self.deck.alpha_cache.get(path) {
+            return cached;
+        }
+        let has = image_has_meaningful_alpha(path);
+        self.deck.alpha_cache.insert(path.to_path_buf(), has);
+        has
+    }
+
+    /// Queues or starts a ComfyUI Inpaint or Outpaint render (using `WorkflowRole::Inpaint`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn inpaint_image_in_comfy(
+        &mut self,
+        source_path: PathBuf,
+        mask_path: PathBuf,
+        prompt_text: String,
+        workflow_override: Option<String>,
+        is_outpaint: bool,
+        orig_source_path: PathBuf,
+        stitch_plan: Option<InpaintStitchPlan>,
+        cleanup_temp_files: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let prompt_trimmed = prompt_text.trim().to_string();
+        // Always honor the user's explicit workflow selection first; if none is selected yet,
+        // prefer SDXL Fooocus Inpaint (`sdxl-fooocus-inpaint`) for generative Inpaint/Outpaint.
+        let wf_req = workflow_override
+            .or_else(|| self.active_comfy_inpaint_workflow_stem())
+            .or_else(|| {
+                resolve_comfy_workflow_for_role(&self.comfy.workflows, WorkflowRole::Inpaint, None)
+                    .map(|w| w.stem)
+            });
+        let wf_is_remove = wf_req.as_deref().is_some_and(|stem| {
+            self.comfy
+                .workflows
+                .iter()
+                .find(|w| w.stem.eq_ignore_ascii_case(stem))
+                .is_some_and(jinrai_core::comfy::is_object_removal_workflow)
+        });
+        // Preserve dedicated removal workflow's anti-object negative prompt instead of overriding
+        // with any unrelated chat-level negative prompt.
+        let session_negative = if wf_is_remove {
+            None
+        } else {
+            self.comfy.active_negative.clone()
+        };
+        let effective_prompt = if prompt_trimmed.is_empty() {
+            if wf_is_remove {
+                String::new()
+            } else {
+                "natural continuation matching surrounding lighting, colors, perspective, and photographic detail"
+                    .to_string()
+            }
+        } else {
+            prompt_trimmed
+        };
+        if self.comfy.busy || self.comfy.queue_paused {
+            let qid = self.push_comfy_queue_job(QueuedComfyJob::InpaintImage {
+                session_id,
+                session_name,
+                source_path,
+                mask_path,
+                prompt_text: effective_prompt,
+                workflow: wf_req,
+                is_outpaint,
+                orig_source_path,
+                stitch_plan,
+                cleanup_temp_files,
+                session_negative,
+            });
+            self.status_text = SharedString::from(format!(
+                "Queued Image {} #{qid} ({} waiting)",
+                if is_outpaint { "Outpaint" } else { "Inpaint" },
+                self.comfy.queue.len()
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return;
+        }
+        self.begin_kobo_direct_job(&orig_source_path);
+        self.start_inpaint_image_comfy_render(
+            session_id,
+            session_name,
+            source_path,
+            mask_path,
+            effective_prompt,
+            wf_req,
+            is_outpaint,
+            orig_source_path,
+            stitch_plan,
+            cleanup_temp_files,
+            session_negative,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_inpaint_image_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        mask_path: PathBuf,
+        prompt_text: String,
+        workflow_req: Option<String>,
+        is_outpaint: bool,
+        orig_source_path: PathBuf,
+        stitch_plan: Option<InpaintStitchPlan>,
+        cleanup_temp_files: Vec<PathBuf>,
+        session_negative: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let op_name = if is_outpaint { "Outpaint" } else { "Inpaint" };
+        let report_err = |this: &mut Self, err_msg: String, cx: &mut Context<Self>| {
+            for tmp in &cleanup_temp_files {
+                let _ = std::fs::remove_file(tmp);
+            }
+            let is_active = this.active_session_id == session_id;
+            if let Ok(turn) = this.store.append_turn(
+                &session_id,
+                "error",
+                &err_msg,
+                "",
+                &format!("ComfyUI {op_name}"),
+            ) && is_active
+            {
+                this.turns.push(turn);
+                this.sync_results_views(None, cx);
+            }
+            this.status_text = SharedString::from(err_msg);
+            cx.notify();
+            this.drain_comfy_queue(cx);
+        };
+        if let Err(msg) = self.ensure_comfy_network_allowed() {
+            report_err(self, msg, cx);
+            return;
+        }
+        let Some(wf) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Inpaint,
+            workflow_req.as_deref(),
+        ) else {
+            report_err(
+                self,
+                "No Image Inpaint workflow found — install sample templates or add an Inpaint workflow (e.g. sdxl-fooocus-inpaint.json or lama-remove.json) in Alt+G → Inpaint".to_string(),
+                cx,
+            );
+            return;
+        };
+        let op_name = if is_outpaint {
+            "Outpaint"
+        } else if jinrai_core::comfy::is_object_removal_workflow(&wf) {
+            "Erase"
+        } else {
+            "Inpaint"
+        };
+        let prof = self.config.comfyui.profile_for(&wf.stem);
+        let neg = session_negative
+            .or(prof.negative_prompt.clone())
+            .or_else(|| wf.info.defaults.negative_prompt.clone());
+        let pinned_seed = self.kobo.next_dispatch_seed.take();
+        let patch_opts = ComfyPatchOptions {
+            prompt: prompt_text.clone(),
+            negative_prompt: neg,
+            seed: pinned_seed,
+            megapixels: None,
+            aspect_ratio: None,
+            max_mp: self.config.comfyui.max_mp as f64,
+            steps: prof.steps,
+            cfg: prof.cfg.map(|v| v as f64),
+            sampler_name: prof.sampler_name.clone(),
+            scheduler: prof.scheduler.clone(),
+            clean_cache: None,
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            input_image_name: None,
+            input_image_names: Vec::new(),
+            mask_image_name: None,
+            edit_resolution: prof.edit_resolution,
+            denoise: prof.denoise.map(|v| v as f64),
+            scale_factor: None,
+        };
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
+        let global_online = self.config.providers.global_online;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
+        let init_prog = ComfyProgress {
+            workflow: wf.stem.clone(),
+            batch_index: 1,
+            batch_total: 1,
+            stage: "uploading image & mask".to_string(),
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
+        let wf_path = wf.path.clone();
+        let wf_stem = wf.stem.clone();
+        let src_bg = source_path.clone();
+        let mask_bg = mask_path.clone();
+        let rt = self.rt.clone();
+        let cancel_check = cancel.clone();
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
+            let uploaded_img = client.upload_image(&src_bg).await?;
+            let uploaded_mask = client.upload_image(&mask_bg).await?;
+            let mut opts_with_img = patch_opts;
+            opts_with_img.input_image_name = Some(uploaded_img);
+            opts_with_img.mask_image_name = Some(uploaded_mask);
+            let mut images = client
+                .run_batch(
+                    &wf_path,
+                    &wf_stem,
+                    &opts_with_img,
+                    1,
+                    &out_root,
+                    &session_name,
+                    thumb_px,
+                    &cancel,
+                    |prog| {
+                        let _ = progress_tx.send(prog);
+                    },
+                )
+                .await?;
+            if let Some(ref plan) = stitch_plan {
+                let thumbs_dir = jinrai_core::thumbs::default_thumbs_cache_dir().ok();
+                let clamped_thumb = thumb_px.clamp(128, 1024);
+                for img in &mut images {
+                    if let Ok((sw, sh)) = apply_inpaint_stitch_plan(plan, &img.path) {
+                        img.width = sw;
+                        img.height = sh;
+                        if img.thumb_path != img.path {
+                            let _ = std::fs::remove_file(&img.thumb_path);
+                        }
+                        if let Some(ref tdir) = thumbs_dir
+                            && let Ok(new_thumb) =
+                                jinrai_core::thumbs::ensure_thumbnail(&img.path, tdir, clamped_thumb)
+                        {
+                            img.thumb_path = new_thumb;
+                        }
+                    }
+                }
+            }
+            Ok::<_, anyhow::Error>(images)
+        });
+
+        let wf_label = wf.stem.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(prog) = progress_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy.progress = Some(prog);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
+            for tmp in &cleanup_temp_files {
+                let _ = std::fs::remove_file(tmp);
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
+                let model_tag = format!("ComfyUI {op_name} ({wf_label})");
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        if let Some(first_out) = images.first() {
+                            if is_active {
+                                app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                                let fallback_op = if is_outpaint {
+                                    MilestoneOp::Outpaint {
+                                        prompt: prompt_text.clone(),
+                                        workflow: Some(wf_label.clone()),
+                                        seed: Some(first_out.seed),
+                                        pad: OutpaintPadding::default(),
+                                        negative_prompt: None,
+                                    }
+                                } else {
+                                    MilestoneOp::Inpaint {
+                                        prompt: prompt_text.clone(),
+                                        workflow: Some(wf_label.clone()),
+                                        seed: Some(first_out.seed),
+                                        strokes: Vec::new(),
+                                        invert: false,
+                                        negative_prompt: None,
+                                    }
+                                };
+                                app.notify_kobo_stage_result_with_milestone(
+                                    &orig_source_path,
+                                    first_out.path.clone(),
+                                    Some(first_out.seed),
+                                    fallback_op,
+                                    cx,
+                                );
+                            } else {
+                                let _ = app.store.update_session_active_comfy_image(
+                                    &session_id,
+                                    Some(&first_out.path.to_string_lossy()),
+                                );
+                            }
+                        }
+                        let md = format_rendered_images_markdown(&images, &prompt_text);
+                        if let Ok(turn) = app.store.append_turn_with_kind(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            &model_tag,
+                            TurnKind::ComfyRender,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                        }
+                        if is_active {
+                            app.refresh_predictive_sources();
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
+                        }
+                        if app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
+                        }
+                        app.status_text = SharedString::from(format!(
+                            "Kōbō {op_name} ({wf_label}) complete — hold Space or click Before/After to compare"
+                        ));
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from(if was_cancelled {
+                            format!("Image {op_name} cancelled")
+                        } else {
+                            format!("Image {op_name} produced no output images")
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("Image {op_name} ({wf_label}) error: {err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                    Err(join_err) => {
+                        let msg = format!("Image {op_name} ({wf_label}) task failed: {join_err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                }
+                cx.notify();
+                app.drain_comfy_queue(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 1-click Background Removal / Transparent RGBA PNG Cutout (`WorkflowRole::Cutout`).
+    pub(crate) fn cutout_image_in_comfy(
+        &mut self,
+        source_path: PathBuf,
+        workflow_override: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cutout_region_in_comfy(
+            source_path.clone(),
+            source_path,
+            workflow_override,
+            None,
+            Vec::new(),
+            cx,
+        );
+    }
+
+    /// Region or Full-Frame BiRefNet Cutout (`WorkflowRole::Cutout`), supporting optional
+    /// post-render trimmed or full-frame transparent placement (`CutoutPlacementPlan`).
+    pub(crate) fn cutout_region_in_comfy(
+        &mut self,
+        source_path: PathBuf,
+        orig_source_path: PathBuf,
+        workflow_override: Option<String>,
+        placement: Option<CutoutPlacementPlan>,
+        cleanup_temp_files: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.image_context_menu = None;
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let wf_req = workflow_override.or_else(|| self.active_comfy_cutout_workflow_stem());
+        if self.comfy.busy || self.comfy.queue_paused {
+            let qid = self.push_comfy_queue_job(QueuedComfyJob::CutoutImage {
+                session_id,
+                session_name,
+                source_path,
+                orig_source_path,
+                workflow: wf_req,
+                placement,
+                cleanup_temp_files,
+            });
+            self.status_text = SharedString::from(format!(
+                "Queued Image Cutout #{qid} ({} waiting)",
+                self.comfy.queue.len()
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return;
+        }
+        self.begin_kobo_direct_job(&orig_source_path);
+        self.start_cutout_image_comfy_render(
+            session_id,
+            session_name,
+            source_path,
+            orig_source_path,
+            wf_req,
+            placement,
+            cleanup_temp_files,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_cutout_image_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        orig_source_path: PathBuf,
+        workflow_req: Option<String>,
+        placement: Option<CutoutPlacementPlan>,
+        cleanup_temp_files: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let report_cut_err = |this: &mut Self, err_msg: String, cx: &mut Context<Self>| {
+            for tmp in &cleanup_temp_files {
+                let _ = std::fs::remove_file(tmp);
+            }
+            let is_active = this.active_session_id == session_id;
+            if let Ok(turn) =
+                this.store
+                    .append_turn(&session_id, "error", &err_msg, "", "ComfyUI Cutout")
+                && is_active
+            {
+                this.turns.push(turn);
+                this.sync_results_views(None, cx);
+            }
+            this.status_text = SharedString::from(err_msg);
+            cx.notify();
+            this.drain_comfy_queue(cx);
+        };
+        if let Err(msg) = self.ensure_comfy_network_allowed() {
+            report_cut_err(self, msg, cx);
+            return;
+        }
+        let Some(wf) = resolve_comfy_workflow_for_role(
+            &self.comfy.workflows,
+            WorkflowRole::Cutout,
+            workflow_req.as_deref(),
+        ) else {
+            report_cut_err(
+                self,
+                "No Image Cutout workflow found — install sample templates or add a Cutout workflow (e.g. birefnet-cutout.json) in Alt+G → Cutout".to_string(),
+                cx,
+            );
+            return;
+        };
+        let patch_opts = ComfyPatchOptions {
+            max_mp: self.config.comfyui.max_mp as f64,
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            ..ComfyPatchOptions::default()
+        };
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let comfy_timeout = self
+            .config
+            .providers
+            .active_comfy(&self.comfy.edit_id)
+            .timeout_secs;
+        let global_online = self.config.providers.global_online;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
+        let init_prog = ComfyProgress {
+            workflow: wf.stem.clone(),
+            batch_index: 1,
+            batch_total: 1,
+            stage: if placement.is_some() {
+                "cutting out selected subject".to_string()
+            } else {
+                "removing background".to_string()
+            },
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
+        let wf_path = wf.path.clone();
+        let wf_stem = wf.stem.clone();
+        let src_bg = source_path.clone();
+        let src_name = orig_source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image")
+            .to_string();
+        let rt = self.rt.clone();
+        let cancel_check = cancel.clone();
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth_and_timeout(
+                comfy_url,
+                auth_hdr,
+                global_online,
+                comfy_timeout,
+            )?;
+            let uploaded_name = client.upload_image(&src_bg).await?;
+            let mut opts_with_img = patch_opts;
+            opts_with_img.input_image_name = Some(uploaded_name);
+            let mut images = client
+                .run_batch(
+                    &wf_path,
+                    &wf_stem,
+                    &opts_with_img,
+                    1,
+                    &out_root,
+                    &session_name,
+                    thumb_px,
+                    &cancel,
+                    |prog| {
+                        let _ = progress_tx.send(prog);
+                    },
+                )
+                .await?;
+            if let Some(plan) = placement {
+                let thumbs_dir = jinrai_core::thumbs::default_thumbs_cache_dir().ok();
+                let clamped_thumb = thumb_px.clamp(128, 1024);
+                for img in &mut images {
+                    if let Ok((sw, sh)) = apply_cutout_placement_plan(plan, &img.path) {
+                        img.width = sw;
+                        img.height = sh;
+                        if img.thumb_path != img.path {
+                            let _ = std::fs::remove_file(&img.thumb_path);
+                        }
+                        if let Some(ref tdir) = thumbs_dir
+                            && let Ok(new_thumb) =
+                                jinrai_core::thumbs::ensure_thumbnail(&img.path, tdir, clamped_thumb)
+                        {
+                            img.thumb_path = new_thumb;
+                        }
+                    }
+                }
+            }
+            Ok::<_, anyhow::Error>(images)
+        });
+
+        let wf_label = wf.stem.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(prog) = progress_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy.progress = Some(prog);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
+            for tmp in &cleanup_temp_files {
+                let _ = std::fs::remove_file(tmp);
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
+                let model_tag = format!("ComfyUI Cutout ({wf_label})");
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        if let Some(first_out) = images.first() {
+                            app.deck.alpha_cache.insert(first_out.path.clone(), true);
+                            if is_active {
+                                app.set_active_comfy_image(Some(first_out.path.clone()), cx);
+                                let cut_op = MilestoneOp::Cutout {
+                                    workflow: Some(wf_label.clone()),
+                                    region: placement.map(|p| CropRectPx {
+                                        x: p.crop_x,
+                                        y: p.crop_y,
+                                        width: p.crop_w,
+                                        height: p.crop_h,
+                                    }),
+                                    full_frame: placement
+                                        .is_some_and(|p| p.mode == CutoutOutputMode::FullFrame),
+                                };
+                                app.notify_kobo_stage_result_with_milestone(
+                                    &orig_source_path,
+                                    first_out.path.clone(),
+                                    None,
+                                    cut_op,
+                                    cx,
+                                );
+                            } else {
+                                let _ = app.store.update_session_active_comfy_image(
+                                    &session_id,
+                                    Some(&first_out.path.to_string_lossy()),
+                                );
+                            }
+                        }
+                        let caption = format!("Cutout {src_name} (RGBA PNG)");
+                        let md = format_rendered_images_markdown(&images, &caption);
+                        if let Ok(turn) = app.store.append_turn_with_kind(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            &model_tag,
+                            TurnKind::ComfyRender,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                        }
+                        if is_active {
+                            app.refresh_predictive_sources();
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
+                        }
+                        if app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
+                        }
+                        app.status_text = SharedString::from(format!(
+                            "Kōbō Cutout ({wf_label}): saved transparent RGBA PNG for {src_name}"
+                        ));
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from(if was_cancelled {
+                            "Image Cutout cancelled"
+                        } else {
+                            "Image Cutout produced no output images"
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("Image Cutout ({wf_label}) error: {err}");
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &msg,
+                            "",
+                            &model_tag,
+                        ) && is_active
+                        {
+                            app.turns.push(turn);
+                            app.sync_results_views(None, cx);
+                        }
+                        app.status_text = SharedString::from(msg);
+                    }
+                    Err(join_err) => {
+                        let msg = format!("Image Cutout ({wf_label}) task failed: {join_err}");
                         if let Ok(turn) = app.store.append_turn(
                             &session_id,
                             "error",
@@ -2923,7 +4411,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                     )
                     .await;
                 match imgs {
-                    Ok(images) => {
+                    Ok::<_, anyhow::Error>(images) => {
                         completed_images += images.len();
                         if !images.is_empty() {
                             let _ = ev_tx.send(MultiCardEvent::CardCompleted {
@@ -3562,6 +5050,8 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         match self.layout.model_bar_mode {
             ModelBarMode::ComfyPose => return WorkflowRole::Pose,
             ModelBarMode::ComfyEdit => return WorkflowRole::Edit,
+            ModelBarMode::ComfyInpaint => return WorkflowRole::Inpaint,
+            ModelBarMode::ComfyCutout => return WorkflowRole::Cutout,
             ModelBarMode::ComfyUpscale => return WorkflowRole::Upscale,
             ModelBarMode::Comfy => return WorkflowRole::Create,
             ModelBarMode::Llm => {}
@@ -3629,6 +5119,25 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
                     overrides.batch_count,
                     cx,
                 );
+            }
+            WorkflowRole::Inpaint => {
+                self.status_text = SharedString::from(
+                    "Inpaint requires a mask — open an image in Kōbō (Mask or Outpaint) to paint & run",
+                );
+                cx.notify();
+            }
+            WorkflowRole::Cutout => {
+                let src = fallback_source_image
+                    .filter(|p| p.is_file())
+                    .or_else(|| self.resolve_target_active_image());
+                let Some(src) = src else {
+                    self.status_text = SharedString::from(
+                        "Cutout needs a source image — set an Active Image or right-click an image",
+                    );
+                    cx.notify();
+                    return;
+                };
+                self.cutout_image_in_comfy(src, overrides.workflow, cx);
             }
             WorkflowRole::Upscale => {
                 let src = fallback_source_image
@@ -3721,10 +5230,10 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         }
         let overrides = parse_render_overrides(arg_text, &self.comfy.workflows);
         if !overrides.leftover_text.is_empty() && in_place_user_turn_id.is_none() {
-            // Natural-language tweak instructions route through /draw-image
+            // Natural-language tweak instructions route through /render-image-prompt
             let tweak = overrides.leftover_text.clone();
             self.prompt.input.update(cx, |inp, cx| {
-                inp.set_value(format!("/draw-image\n{tweak}"), window, cx);
+                inp.set_value(format!("/render-image-prompt\n{tweak}"), window, cx);
             });
             self.send_prompt(window, cx);
             return;
@@ -3772,7 +5281,7 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
             });
         let Some(cards) = latest_cards else {
             self.status_text = SharedString::from(
-                "No snippet found in this session — use /draw-image or /create-image",
+                "No snippet found in this session — use /render-image-prompt or /create-image",
             );
             cx.notify();
             return;
@@ -4861,11 +6370,13 @@ The ComfyUI Pose workflow inspects the input reference image(s) directly and aut
         self.status_text = SharedString::from(format!(
             "Config bar: {}",
             match self.layout.model_bar_mode {
-                ModelBarMode::Llm => "LLM Model",
-                ModelBarMode::Comfy => "Comfy Image Generator (Create)",
-                ModelBarMode::ComfyEdit => "Comfy Image Editor",
-                ModelBarMode::ComfyPose => "Comfy Image Pose",
-                ModelBarMode::ComfyUpscale => "Comfy Image Upscaler",
+                ModelBarMode::Llm => "Chat (LLM)",
+                ModelBarMode::Comfy => "Kōbō · Create",
+                ModelBarMode::ComfyEdit => "Kōbō · Edit",
+                ModelBarMode::ComfyPose => "Kōbō · Pose",
+                ModelBarMode::ComfyInpaint => "Kōbō · Inpaint",
+                ModelBarMode::ComfyCutout => "Kōbō · Cutout",
+                ModelBarMode::ComfyUpscale => "Kōbō · Upscale",
             }
         ));
         cx.notify();

@@ -103,6 +103,30 @@ pub struct UiConfig {
     /// 2D Dataspace navigation arrow orientation: `"tabs"` (Left/Right=Breadth, Up/Down=Depth)
     /// or `"tree"` (Up/Down=Breadth, Left/Right=Depth).
     pub dataspace_arrows: String,
+    /// Persistent Kōbō (工房) workspace pane dimensions.
+    #[serde(default = "default_kobo_rail_width")]
+    pub kobo_rail_width: f32,
+    #[serde(default = "default_kobo_inspector_width")]
+    pub kobo_inspector_width: f32,
+    #[serde(default = "default_kobo_prompt_height")]
+    pub kobo_prompt_height: f32,
+    #[serde(default = "default_kobo_milestone_prompt_height")]
+    pub kobo_milestone_prompt_height: f32,
+    #[serde(default)]
+    pub kobo_gallery_height: Option<f32>,
+}
+
+fn default_kobo_rail_width() -> f32 {
+    52.0
+}
+fn default_kobo_inspector_width() -> f32 {
+    320.0
+}
+fn default_kobo_prompt_height() -> f32 {
+    92.0
+}
+fn default_kobo_milestone_prompt_height() -> f32 {
+    76.0
 }
 
 impl Default for UiConfig {
@@ -129,6 +153,11 @@ impl Default for UiConfig {
             session_sort: "recent".to_string(),
             session_sort_asc: false,
             dataspace_arrows: "tabs".to_string(),
+            kobo_rail_width: default_kobo_rail_width(),
+            kobo_inspector_width: default_kobo_inspector_width(),
+            kobo_prompt_height: default_kobo_prompt_height(),
+            kobo_milestone_prompt_height: default_kobo_milestone_prompt_height(),
+            kobo_gallery_height: None,
         }
     }
 }
@@ -245,6 +274,10 @@ pub struct ComfyUiConfig {
     pub default_edit_workflow: Option<String>,
     /// Persisted default Image Pose workflow stem (e.g. `"qwen-pose-turbo"`).
     pub default_pose_workflow: Option<String>,
+    /// Persisted default Image Inpaint/Outpaint workflow stem (e.g. `"sdxl-fooocus-inpaint"`).
+    pub default_inpaint_workflow: Option<String>,
+    /// Persisted default Image Cutout workflow stem (e.g. `"birefnet-cutout"`).
+    pub default_cutout_workflow: Option<String>,
     /// Persisted default Image Upscale workflow stem (e.g. `"seedvr2-upscale"`).
     pub default_upscale_workflow: Option<String>,
     pub edit_resolution: Option<u32>,
@@ -287,6 +320,8 @@ impl Default for ComfyUiConfig {
             negative_prompt: None,
             default_edit_workflow: None,
             default_pose_workflow: None,
+            default_inpaint_workflow: None,
+            default_cutout_workflow: None,
             default_upscale_workflow: None,
             edit_resolution: None,
             denoise: None,
@@ -494,6 +529,34 @@ impl JinraiConfig {
             cfg.ui.normalize_fonts();
             cfg.providers.normalize(&cfg.ollama.default_url);
             cfg.providers.normalize_comfy(&cfg.comfyui);
+            // Migrate renamed bundled workflow stems (`qwen-turbo` -> `qwen-create-turbo`, etc.)
+            for (old_k, new_k) in [
+                ("qwen-turbo", "qwen-create-turbo"),
+                ("qwen-quality", "qwen-create-quality"),
+            ] {
+                if let Some(prof) = cfg.comfyui.workflow_profiles.remove(old_k) {
+                    cfg.comfyui
+                        .workflow_profiles
+                        .entry(new_k.to_string())
+                        .or_insert(prof);
+                }
+            }
+            if cfg
+                .comfyui
+                .default_inpaint_workflow
+                .as_deref()
+                .is_some_and(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "flux-inpaint-turbo"
+                            | "flux-inpaint-quality"
+                            | "qwen-inpaint-turbo"
+                            | "qwen-inpaint-quality"
+                    )
+                })
+            {
+                cfg.comfyui.default_inpaint_workflow = Some("sdxl-fooocus-inpaint".to_string());
+            }
             return Ok(cfg);
         }
         let mut cfg = Self::default();

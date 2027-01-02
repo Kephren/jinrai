@@ -29,6 +29,10 @@ pub enum ParamKind {
     ComfyEditWorkflow,
     /// Installed ComfyUI Image Pose workflow stem (resolved live).
     ComfyPoseWorkflow,
+    /// Installed ComfyUI Image Inpaint/Outpaint workflow stem (resolved live).
+    ComfyInpaintWorkflow,
+    /// Installed ComfyUI Image Cutout workflow stem (resolved live).
+    ComfyCutoutWorkflow,
     /// Installed ComfyUI Image Upscale workflow stem (resolved live).
     ComfyUpscaleWorkflow,
     /// ComfyUI aspect ratio (`16:9`, `1:1`, etc.).
@@ -76,7 +80,13 @@ impl CommandSchema {
     pub fn body_on_newline(&self) -> bool {
         matches!(
             self.cmd,
-            "/create-image" | "/edit-image" | "/pose-image" | "/draw-image" | "/draft-prompt"
+            "/create-image"
+                | "/edit-image"
+                | "/pose-image"
+                | "/render-image-prompt"
+                | "/draft-image-prompt"
+                | "/render-image-edit"
+                | "/draft-image-edit"
         )
     }
 
@@ -162,6 +172,53 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
+        cmd: "/inpaint-image",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyInpaintWorkflow, required: false, unordered_token: true, hint: "Optional Inpaint workflow (e.g. sdxl-fooocus-inpaint, lama-remove)" },
+            ParamSpec { name: "image", kind: ParamKind::ComfyImage, required: false, unordered_token: true, hint: "Optional target image (defaults to Active Image)" },
+            ParamSpec { name: "prompt", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Optional inpaint prompt (pre-fills Kōbō Inpaint prompt bar)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/erase-image",
+        params: &[
+            ParamSpec { name: "image", kind: ParamKind::ComfyImage, required: false, unordered_token: true, hint: "Optional target image (defaults to Active Image)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/outpaint-image",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyInpaintWorkflow, required: false, unordered_token: true, hint: "Optional Inpaint workflow (defaults to sdxl-fooocus-inpaint)" },
+            ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional target aspect ratio to pre-pad (e.g. 16:9, 4:3, 1:1)" },
+            ParamSpec { name: "image", kind: ParamKind::ComfyImage, required: false, unordered_token: true, hint: "Optional target image (defaults to Active Image)" },
+            ParamSpec { name: "prompt", kind: ParamKind::FreeText, required: false, unordered_token: false, hint: "Optional outpaint extension prompt" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/cutout-image",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyCutoutWorkflow, required: false, unordered_token: true, hint: "Optional Cutout workflow (e.g. birefnet-cutout)" },
+            ParamSpec { name: "image", kind: ParamKind::ComfyImage, required: false, unordered_token: true, hint: "Optional target image (defaults to Active Image)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/crop-image",
+        params: &[
+            ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional initial crop aspect ratio (16:9, 4:3, 1:1, 3:2, 9:16)" },
+            ParamSpec { name: "image", kind: ParamKind::ComfyImage, required: false, unordered_token: true, hint: "Optional target image (defaults to Active Image)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
         cmd: "/upscale-image",
         params: &[
             ParamSpec { name: "workflow", kind: ParamKind::ComfyUpscaleWorkflow, required: false, unordered_token: true, hint: "Optional Upscale workflow (e.g. seedvr2-upscale, hybrid-upscale)" },
@@ -171,24 +228,45 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/draw-image",
+        cmd: "/render-image-prompt",
         params: &[
             ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow (leave blank for configured default)" },
             ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio (16:9, 1:1, 4:3…)" },
             ParamSpec { name: "mp", kind: ParamKind::ComfyMp, required: false, unordered_token: true, hint: "Optional resolution (1mp, 1.5mp, 2mp, 3mp)" },
             ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
-            ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the image on Line 2+ to craft and render once" },
+            ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the image on Line 2+ — LLM crafts the prompt and renders once" },
         ],
         ai_safe_action: false,
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/draft-prompt",
+        cmd: "/draft-image-prompt",
         params: &[
             ParamSpec { name: "workflow", kind: ParamKind::ComfyWorkflow, required: false, unordered_token: true, hint: "Optional Create workflow context" },
             ParamSpec { name: "aspect", kind: ParamKind::ComfyAspect, required: false, unordered_token: true, hint: "Optional aspect ratio hint" },
             ParamSpec { name: "mp", kind: ParamKind::ComfyMp, required: false, unordered_token: true, hint: "Optional resolution hint" },
-            ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe or refine an image prompt on Line 2+ (does not render)" },
+            ParamSpec { name: "description", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe or refine an image prompt on Line 2+ (draft only — does not render)" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/render-image-edit",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyEditWorkflow, required: false, unordered_token: true, hint: "Optional Edit workflow (e.g. qwen-edit-quality, qwen-edit-turbo)" },
+            ParamSpec { name: "mp", kind: ParamKind::ComfyEditRes, required: false, unordered_token: true, hint: "Optional resolution (native, 1mp, 2mp, 3mp, 4mp)" },
+            ParamSpec { name: "batch", kind: ParamKind::ComfyBatch, required: false, unordered_token: true, hint: "Optional batch count (x1..x4)" },
+            ParamSpec { name: "instruction", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the edit on Line 2+ — Vision LLM rewrites a precise edit prompt and runs ComfyUI Edit" },
+        ],
+        ai_safe_action: false,
+        ai_auto_exec: false,
+    },
+    CommandSchema {
+        cmd: "/draft-image-edit",
+        params: &[
+            ParamSpec { name: "workflow", kind: ParamKind::ComfyEditWorkflow, required: false, unordered_token: true, hint: "Optional Edit workflow context (e.g. qwen-edit-quality, qwen-edit-turbo)" },
+            ParamSpec { name: "mp", kind: ParamKind::ComfyEditRes, required: false, unordered_token: true, hint: "Optional resolution hint (native, 1mp, 2mp, 3mp)" },
+            ParamSpec { name: "instruction", kind: ParamKind::FreeText, required: true, unordered_token: false, hint: "Describe the edit on Line 2+ — Vision LLM inspects the image(s) and drafts an Edit prompt card" },
         ],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -427,7 +505,7 @@ pub const COMMAND_SCHEMAS: &[CommandSchema] = &[
         ai_auto_exec: false,
     },
     CommandSchema {
-        cmd: "/zen",
+        cmd: "/shosai",
         params: &[],
         ai_safe_action: false,
         ai_auto_exec: false,
@@ -451,9 +529,12 @@ pub fn find_command_schema(cmd: &str) -> Option<&'static CommandSchema> {
     }
     let canonical = match low.as_str() {
         "/comfy" => "/create-image",
-        "/draw" => "/draw-image",
-        "/prompt" | "/draft" => "/draft-prompt",
         "/pose" => "/pose-image",
+        "/inpaint" => "/inpaint-image",
+        "/erase" => "/erase-image",
+        "/outpaint" => "/outpaint-image",
+        "/cutout" => "/cutout-image",
+        "/crop" => "/crop-image",
         "/upscale" => "/upscale-image",
         "/mood" | "/board" => "/moodboard",
         "/edit" => "/edit-file",
@@ -485,6 +566,8 @@ pub struct CommandRuntimeContext<'a> {
     pub comfy_workflows: &'a [String],
     pub comfy_edit_workflows: &'a [String],
     pub comfy_pose_workflows: &'a [String],
+    pub comfy_inpaint_workflows: &'a [String],
+    pub comfy_cutout_workflows: &'a [String],
     pub comfy_upscale_workflows: &'a [String],
 }
 
@@ -550,6 +633,14 @@ fn token_matches_param_kind(tok: &str, kind: ParamKind, rt: &CommandRuntimeConte
             .comfy_pose_workflows
             .iter()
             .any(|w| w.eq_ignore_ascii_case(&low)),
+        ParamKind::ComfyInpaintWorkflow => rt
+            .comfy_inpaint_workflows
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(&low)),
+        ParamKind::ComfyCutoutWorkflow => rt
+            .comfy_cutout_workflows
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(&low)),
         ParamKind::ComfyUpscaleWorkflow => rt
             .comfy_upscale_workflows
             .iter()
@@ -595,6 +686,8 @@ pub fn candidates_for_param(kind: ParamKind, rt: &CommandRuntimeContext<'_>) -> 
         ParamKind::ComfyWorkflow => rt.comfy_workflows.to_vec(),
         ParamKind::ComfyEditWorkflow => rt.comfy_edit_workflows.to_vec(),
         ParamKind::ComfyPoseWorkflow => rt.comfy_pose_workflows.to_vec(),
+        ParamKind::ComfyInpaintWorkflow => rt.comfy_inpaint_workflows.to_vec(),
+        ParamKind::ComfyCutoutWorkflow => rt.comfy_cutout_workflows.to_vec(),
         ParamKind::ComfyUpscaleWorkflow => rt.comfy_upscale_workflows.to_vec(),
         ParamKind::WorkspaceFile => rt.workspace_files.to_vec(),
         ParamKind::DataspaceAddress => {
@@ -628,7 +721,7 @@ pub fn command_display_label(cmd: &str) -> String {
         "/edit" => "Edit File".to_string(),
         "/open" => "Open File".to_string(),
         "/save" => "Save Reply".to_string(),
-        "/zen" => "Zen Mode".to_string(),
+        "/shosai" => "Shosai Mode".to_string(),
         "/radar" => "Prose Radar".to_string(),
         "/compact" => "Compact Session".to_string(),
         "/render" => "Re-Render".to_string(),
@@ -1124,6 +1217,8 @@ pub fn inspect_command_at_cursor(
                     | ParamKind::ComfyWorkflow
                     | ParamKind::ComfyEditWorkflow
                     | ParamKind::ComfyPoseWorkflow
+                    | ParamKind::ComfyInpaintWorkflow
+                    | ParamKind::ComfyCutoutWorkflow
                     | ParamKind::ComfyUpscaleWorkflow
                     | ParamKind::ComfyAspect
                     | ParamKind::ComfyMp
@@ -1426,6 +1521,52 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Use configured Pose workflow defaults (`{SUBJECT}` is auto-prepended if omitted)",
             },
         ],
+        "/inpaint-image" => &[
+            CommandExample {
+                snippet: "/inpaint-image",
+                note: "Open Kōbō Inpaint on the Active Image for masked ComfyUI inpainting",
+            },
+            CommandExample {
+                snippet: "/inpaint-image sdxl-fooocus-inpaint an antique brass compass",
+                note: "Open Kōbō Inpaint with SDXL Fooocus Inpaint and pre-filled prompt",
+            },
+        ],
+        "/erase-image" => &[
+            CommandExample {
+                snippet: "/erase-image",
+                note: "Open Kōbō Erase Object (LaMa) on the Active Image for 0-prompt object removal",
+            },
+        ],
+        "/outpaint-image" => &[
+            CommandExample {
+                snippet: "/outpaint-image 16:9",
+                note: "Open Kōbō Outpaint Frame pre-padded to 16:9 widescreen",
+            },
+            CommandExample {
+                snippet: "/outpaint-image sdxl-fooocus-inpaint 16:9 Extend the wooden desk and sunlit window naturally",
+                note: "Pre-pad to 16:9 with a custom extension prompt",
+            },
+        ],
+        "/cutout-image" => &[
+            CommandExample {
+                snippet: "/cutout-image",
+                note: "Remove background from the Active Image to a transparent RGBA PNG (BiRefNet)",
+            },
+            CommandExample {
+                snippet: "/cutout-image birefnet-cutout",
+                note: "Run a specific ComfyUI background-removal workflow on the Active Image",
+            },
+        ],
+        "/crop-image" => &[
+            CommandExample {
+                snippet: "/crop-image",
+                note: "Open Kōbō Local Crop (0-VRAM) on the Active Image",
+            },
+            CommandExample {
+                snippet: "/crop-image 16:9",
+                note: "Open Kōbō Local Crop locked to a 16:9 presentation aspect ratio",
+            },
+        ],
         "/upscale-image" => &[
             CommandExample {
                 snippet: "/upscale-image",
@@ -1436,20 +1577,36 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Upscale the Active Image with a specific workflow and 2× scale override",
             },
         ],
-        "/draw-image" => &[
+        "/render-image-prompt" => &[
             CommandExample {
-                snippet: "/draw-image 16:9 2mp\nA quiet rain-soaked Tokyo alley with warm paper lanterns and puddles",
-                note: "Ask the LLM to craft an optimized prompt and render it once in ComfyUI",
+                snippet: "/render-image-prompt 16:9 2mp\nA quiet rain-soaked Tokyo alley with warm paper lanterns and puddles",
+                note: "Have the LLM craft an optimized prompt and render it once in ComfyUI",
             },
             CommandExample {
-                snippet: "/draw-image\nMinimalist mid-century coffee table book cover for an architecture monograph",
+                snippet: "/render-image-prompt\nMinimalist mid-century coffee table book cover for an architecture monograph",
                 note: "Use configured ComfyUI settings and describe the image on Line 2+",
             },
         ],
-        "/draft-prompt" => &[
+        "/draft-image-prompt" => &[
             CommandExample {
-                snippet: "/draft-prompt 16:9\nBrutalist concrete lighthouse above dark Atlantic waves at dawn",
-                note: "Collaborate with the LLM to refine an image prompt without rendering yet",
+                snippet: "/draft-image-prompt 16:9\nBrutalist concrete lighthouse above dark Atlantic waves at dawn",
+                note: "Collaborate with the LLM to draft/refine a Create prompt without rendering yet",
+            },
+        ],
+        "/render-image-edit" => &[
+            CommandExample {
+                snippet: "/render-image-edit\nMake her pants olive green cargo pants and add warm coastal lifestyle details to the scene",
+                note: "Vision LLM inspects the Active/attached image, rewrites a precise Edit prompt, and runs ComfyUI Edit",
+            },
+            CommandExample {
+                snippet: "/render-image-edit qwen-edit-quality 2mp\nChange the jacket to weathered brown leather and shift the lighting to late golden hour",
+                note: "Vision-grounded Edit prompt rewrite rendered with qwen-edit-quality at 2 MP",
+            },
+        ],
+        "/draft-image-edit" => &[
+            CommandExample {
+                snippet: "/draft-image-edit\nMake her pants navy denim and add more personality to the scene while keeping her pose identical",
+                note: "Vision LLM inspects the image and drafts a targeted Edit prompt card for review before running",
             },
         ],
         "/describe" => &[
@@ -1730,10 +1887,10 @@ pub fn command_examples(cmd: &str) -> &'static [CommandExample] {
                 note: "Summarize older turns in this session to reclaim context window",
             },
         ],
-        "/zen" => &[
+        "/shosai" => &[
             CommandExample {
-                snippet: "/zen",
-                note: "Toggle distraction-free Focus / Zen Writing Mode",
+                snippet: "/shosai",
+                note: "Toggle distraction-free Shosai (書斎) Writing Mode",
             },
         ],
         "/guide" => &[
@@ -1790,6 +1947,8 @@ mod tests {
             comfy_workflows: &["moss-t2i".into(), "qwen-image".into()],
             comfy_edit_workflows: &["qwen-edit-quality".into(), "qwen-edit-turbo".into()],
             comfy_pose_workflows: &["qwen-pose-turbo".into()],
+            comfy_inpaint_workflows: &["flux-inpaint-turbo".into(), "qwen-inpaint-turbo".into()],
+            comfy_cutout_workflows: &["birefnet-cutout".into()],
             comfy_upscale_workflows: &["seedvr2-upscale".into(), "hybrid-upscale".into()],
         };
 

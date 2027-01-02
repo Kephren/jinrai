@@ -119,6 +119,7 @@ impl JinraiApp {
         self.overlays.word_web_context_menu = None;
         self.overlays.spark_context_menu = None;
         self.overlays.timeline_context_menu = None;
+        self.overlays.kobo_milestone_context_menu = None;
         self.overlays.workspace_context_menu = Some(WorkspaceContextMenuState {
             rel_path,
             trash_path,
@@ -947,7 +948,7 @@ impl JinraiApp {
                     } else {
                         self.sync_doc_views(None, cx);
                     }
-                    self.status_text = SharedString::from(format!("Zen: {norm_rel}"));
+                    self.status_text = SharedString::from(format!("Shosai: {norm_rel}"));
                 } else {
                     self.sync_doc_views(window, cx);
                     self.status_text = SharedString::from(format!("Viewing {norm_rel}"));
@@ -4263,35 +4264,56 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn enter_zen_mode_internal(
+        &mut self,
+        persist: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout.maximized_pane = None;
+        self.workspace.panel_open = false;
+        self.comfy.modal_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.font_modal_open = false;
+        self.overlays.help_modal = None;
+        self.results.global_search_open = false;
+        self.results.find_bar_open = false;
+        self.overlays.active_picker = None;
+        self.prompt.history_popup_open = false;
+        self.prompt.predictive_popup_open = false;
+        self.prompt.slash_matches.clear();
+
+        if self.layout.kobo_mode {
+            self.layout.kobo_mode = false;
+            if let Some(prev_bar) = self.kobo.pre_kobo_bar_mode.take() {
+                self.layout.model_bar_mode = prev_bar;
+            }
+        }
+        self.layout.zen_mode = true;
+        if self.workspace.editing_file.is_none()
+            && self.workspace.dir.is_some()
+            && (self.workspace.active_doc.is_some() || !self.workspace.files.is_empty())
+        {
+            self.start_edit_ws_file_in_prompt(None, window, cx);
+            self.layout.zen_auto_opened_doc = self.workspace.editing_file.is_some();
+        } else {
+            self.layout.zen_auto_opened_doc = false;
+        }
+        if persist {
+            self.persist_session_workspace_layout_mode();
+        }
+        self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        self.status_text = SharedString::from(
+            "Shosai (書斎) Mode — Alt+I Smart Companion • Ctrl+S Save • Alt+D Reference/Preview • Ctrl+Alt+Z Exit",
+        );
+        cx.notify();
+    }
+
     pub(crate) fn toggle_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.layout.maximized_pane = None;
         if !self.layout.zen_mode {
-            self.workspace.panel_open = false;
-            self.comfy.modal_open = false;
-            self.overlays.skills_modal_open = false;
-            self.overlays.font_modal_open = false;
-            self.overlays.help_modal = None;
-            self.results.global_search_open = false;
-            self.results.find_bar_open = false;
-            self.overlays.active_picker = None;
-            self.prompt.history_popup_open = false;
-            self.prompt.predictive_popup_open = false;
-            self.prompt.slash_matches.clear();
-
-            self.layout.zen_mode = true;
-            if self.workspace.editing_file.is_none()
-                && self.workspace.dir.is_some()
-                && (self.workspace.active_doc.is_some() || !self.workspace.files.is_empty())
-            {
-                self.start_edit_ws_file_in_prompt(None, window, cx);
-                self.layout.zen_auto_opened_doc = self.workspace.editing_file.is_some();
-            } else {
-                self.layout.zen_auto_opened_doc = false;
-            }
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-            self.status_text = SharedString::from(
-                "Zen Mode — Alt+I Smart Companion • Ctrl+S Save • Alt+D Reference/Preview • Ctrl+Alt+Z Exit",
-            );
+            self.enter_zen_mode_internal(true, window, cx);
+            return;
         } else {
             self.ai_drawer.open = false;
             self.overlays.active_picker = None;
@@ -4303,8 +4325,9 @@ impl JinraiApp {
             }
             self.layout.zen_mode = false;
             self.layout.zen_auto_opened_doc = false;
+            self.persist_session_workspace_layout_mode();
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-            self.status_text = SharedString::from("Exited Zen Mode");
+            self.status_text = SharedString::from("Exited Shosai Mode");
         }
         cx.notify();
     }

@@ -339,11 +339,31 @@ fn to_match(img: &SessionImageDescriptor, reason: impl Into<String>) -> Resolved
     }
 }
 
+/// Returns `true` when the user is asking the LLM to write, craft, rewrite, revise, refine,
+/// expand, or update a **prompt** (not inspect/describe an existing image's pixels).
+/// Excludes `reverse-prompt`, which genuinely inspects an image to extract a prompt.
+pub fn is_prompt_drafting_or_rewrite_request(low: &str) -> bool {
+    static PROMPT_CRAFT_RE: OnceLock<Regex> = OnceLock::new();
+    if low.contains("reverse-prompt") || low.contains("reverse prompt") {
+        return false;
+    }
+    if !low.contains("prompt") {
+        return false;
+    }
+    let re = PROMPT_CRAFT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:rewrite|re-write|revise|refine|improve|expand|update|fix|tweak|rework|adjust|change|modify|craft|write|draft|build|create|make|give|generate|turn|convert|add|include|enrich|flesh\s+out|redo|rephrase)\b",
+        )
+        .unwrap()
+    });
+    re.is_match(low)
+}
+
 fn has_image_inspection_verb(low: &str) -> bool {
     static INSPECT_VERB_RE: OnceLock<Regex> = OnceLock::new();
     let re = INSPECT_VERB_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:\?|\b(?:describe|critique|analyze|analyse|inspect|examine|review|explain|identify|read|transcribe|ocr|extract|caption|summarize|summarise|compare|diff|reverse[- ]prompt|what(?:'s|\s+is|\s+are)|who(?:'s|\s+is)|where(?:'s|\s+is)|how\s+many|tell\s+me|look\s+at|check|see|count|list|find|spot|notice|wrong\s+with|lighting|composition|colors?|colours?|details?|text\s+in|wearing|holding)\b)",
+            r"(?i)(?:\?|\b(?:describe|critique|analyze|analyse|inspect|examine|review|explain|identify|read|transcribe|ocr|extract|caption|summarize|summarise|compare|diff|reverse[- ]prompt|what(?:'s|\s+is|\s+are)|who(?:'s|\s+is)|where(?:'s|\s+is)|how\s+many|tell\s+me|look\s+at|check|see|count|list|find|spot|notice|wrong\s+with|text\s+in)\b)",
         )
         .unwrap()
     });
@@ -516,9 +536,13 @@ pub fn resolve_image_reference(
         return ImageResolution::Matched { action, targets };
     }
 
-    // Never hijack fresh image generation prompts like "Draw a sunflower field" when no existing
-    // filename/slug was explicitly named.
-    if has_generation_lead_verb(&low) && matches!(action, ImageRefAction::Inspect) {
+    // Never hijack fresh image generation prompts ("Draw a sunflower field") or prompt
+    // drafting/rewriting turns ("rewrite the prompt with better lighting and details") into
+    // Vision inspection of some unrelated or overwritten gallery image when no exact filename
+    // was explicitly named!
+    if (has_generation_lead_verb(&low) || is_prompt_drafting_or_rewrite_request(&low))
+        && matches!(action, ImageRefAction::Inspect)
+    {
         return ImageResolution::None;
     }
 
@@ -1040,5 +1064,20 @@ mod tests {
             resolve_image_reference("Draw a sunflower field at golden hour", &imgs, true, None),
             ImageResolution::None
         );
+
+        // Prompt drafting / rewriting turns mentioning lighting/details/pose/image MUST NEVER
+        // hijack into Vision inspection of a random or overwritten gallery render!
+        for rewrite in [
+            "Rewrite the prompt with better lighting and details from the original description",
+            "Can you rewrite the pose prompt to include more wardrobe and color details from the image",
+            "Update the prompt for this image with stronger composition and lighting",
+            "Craft a detailed pose prompt using the description above",
+        ] {
+            assert_eq!(
+                resolve_image_reference(rewrite, &imgs, true, None),
+                ImageResolution::None,
+                "Prompt rewrite `{rewrite}` must NEVER hijack into Vision inspection of a gallery image"
+            );
+        }
     }
 }

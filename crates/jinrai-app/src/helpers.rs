@@ -639,7 +639,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+R` | Cycle Repeat penalty (`Rep`) |
 | `Alt+Shift+R` | Reset Repeat penalty to Auto |
 | `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
-| `Alt+G` | Open Unified Providers modal (Studio / ComfyUI tab) |
+| `Alt+G` | Open Unified Providers modal (Kōbō / ComfyUI tab) |
 | `Alt+D` | Toggle Document |
 | `Alt+Shift+D` | Toggle Conversation ↔ Collage layout (`Results` + `Deck` over `Prompt` + `Document`) |
 | `Alt+W` | Open Workspace Manager modal |

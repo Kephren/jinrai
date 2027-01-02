@@ -119,17 +119,20 @@ if [[ "$BUILD" -eq 1 ]]; then
   fi
 fi
 
-# Auto-prune stale version-hashed `jinrai-*` caches (Cargo never GCs old crate version hashes,
-# which otherwise accumulate 1-2 GB per build bump). Keeps the 2 newest hashes per bucket and
-# never touches third-party dependency caches so incremental rebuilds remain warm.
+# Auto-prune stale Cargo caches so `target/` never grows unbounded across version bumps,
+# toolchain updates, or Cargo.lock changes while keeping active debug/test/release caches warm.
 python3 - "$ROOT_DIR/target" <<'PY'
-import os, pathlib, shutil, sys
+import os, pathlib, shutil, sys, time
 
 target = pathlib.Path(sys.argv[1])
 if not target.is_dir():
     raise SystemExit(0)
 
-KEEP = 2
+KEEP_JINRAI = 2
+STALE_DEP_AGE_SECS = 7 * 86400
+STALE_INC_AGE_SECS = 2 * 86400
+MAX_TARGET_BYTES = 12 * (1024 ** 3)
+now = time.time()
 removed = 0
 freed_bytes = 0
 
@@ -148,46 +151,80 @@ def dir_size(p: pathlib.Path) -> int:
         pass
     return total
 
-def prune_entries(entries):
+def remove_path(stale: pathlib.Path):
     global removed, freed_bytes
-    if len(entries) <= KEEP:
+    freed_bytes += dir_size(stale)
+    try:
+        if stale.is_dir() and not stale.is_symlink():
+            shutil.rmtree(stale)
+        else:
+            stale.unlink(missing_ok=True)
+        removed += 1
+    except OSError:
+        pass
+
+def prune_entries(entries, keep=KEEP_JINRAI):
+    if len(entries) <= keep:
         return
     entries.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
-    for stale in entries[KEEP:]:
-        freed_bytes += dir_size(stale)
-        try:
-            if stale.is_dir() and not stale.is_symlink():
-                shutil.rmtree(stale)
-            else:
-                stale.unlink(missing_ok=True)
-            removed += 1
-        except OSError:
-            pass
+    for stale in entries[keep:]:
+        remove_path(stale)
 
 for prof in ("debug", "release"):
     prof_dir = target / prof
     if not prof_dir.is_dir():
         continue
-    # 1. Cargo 1.9x+ per-crate hashed output dirs: target/<prof>/build/jinrai-{app,core}/<hash>
-    for crate_name in ("jinrai-app", "jinrai-core"):
-        crate_dir = prof_dir / "build" / crate_name
-        if crate_dir.is_dir():
-            prune_entries([p for p in crate_dir.iterdir() if p.is_dir()])
-    # 2. Classic Cargo build-script dirs: target/<prof>/build/jinrai-{app,core}-<hash>
     build_dir = prof_dir / "build"
     if build_dir.is_dir():
+        # 1. Cargo 1.9x/1.100+ per-crate hashed dirs: target/<prof>/build/<crate>/<hash>
+        for crate_dir in build_dir.iterdir():
+            if not crate_dir.is_dir():
+                continue
+            hashes = [p for p in crate_dir.iterdir() if p.is_dir()]
+            if crate_dir.name in ("jinrai-app", "jinrai-core"):
+                prune_entries(hashes, KEEP_JINRAI)
+            elif len(hashes) > 2:
+                # Keep all active feature/unit hashes from recent builds, but sweep obsolete
+                # third-party hashes >7 days older than the crate's newest hash.
+                mtimes = [(p, p.stat().st_mtime if p.exists() else 0) for p in hashes]
+                newest = max(mt for _, mt in mtimes)
+                for p, mt in mtimes:
+                    if newest - mt > STALE_DEP_AGE_SECS:
+                        remove_path(p)
+        # 2. Classic Cargo build-script dirs: target/<prof>/build/jinrai-{app,core}-<hash>
         for prefix in ("jinrai-app-", "jinrai-core-"):
-            prune_entries([p for p in build_dir.iterdir() if p.is_dir() and p.name.startswith(prefix)])
-    # 3. Incremental compilation caches: target/<prof>/incremental/jinrai{,_core,_app}-<hash>
+            prune_entries(
+                [p for p in build_dir.iterdir() if p.is_dir() and p.name.startswith(prefix)],
+                KEEP_JINRAI,
+            )
+    # 3. Incremental compilation caches (all prefixes, incl. build_script_build-*)
     inc_dir = prof_dir / "incremental"
     if inc_dir.is_dir():
-        for prefix in ("jinrai-", "jinrai_core-", "jinrai_app-"):
-            prune_entries([p for p in inc_dir.iterdir() if p.is_dir() and p.name.startswith(prefix)])
+        groups = {}
+        for p in inc_dir.iterdir():
+            if not p.is_dir():
+                continue
+            if now - p.stat().st_mtime > STALE_INC_AGE_SECS:
+                remove_path(p)
+                continue
+            prefix = p.name.rsplit("-", 1)[0]
+            groups.setdefault(prefix, []).append(p)
+        for prefix, items in groups.items():
+            keep = 1 if prefix == "build_script_build" else KEEP_JINRAI
+            prune_entries(items, keep)
+
+# 4. Hard ceiling guard: if target/ still exceeds 12 GiB, drop debug/incremental caches first.
+total_after = dir_size(target)
+if total_after > MAX_TARGET_BYTES:
+    dbg_inc = target / "debug" / "incremental"
+    if dbg_inc.is_dir():
+        remove_path(dbg_inc)
+        total_after = dir_size(target)
 
 if removed > 0:
     gib = freed_bytes / (1024 ** 3)
     if gib >= 0.1:
-        print(f"==> Pruned {removed} stale jinrai build caches (freed {gib:.2f} GiB)")
+        print(f"==> Pruned {removed} stale build caches (freed {gib:.2f} GiB; target/ now {total_after / (1024 ** 3):.2f} GiB)")
     else:
-        print(f"==> Pruned {removed} stale jinrai build caches (freed {freed_bytes / (1024 ** 2):.1f} MiB)")
+        print(f"==> Pruned {removed} stale build caches (freed {freed_bytes / (1024 ** 2):.1f} MiB; target/ now {total_after / (1024 ** 3):.2f} GiB)")
 PY

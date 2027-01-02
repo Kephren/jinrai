@@ -242,6 +242,11 @@ impl JinraiApp {
         self.config.ui.markdown_formatted = self.results.markdown_formatted;
         self.config.ui.brief_mode = self.results.brief_mode;
         self.config.ui.show_images = self.results.images_enabled;
+        self.config.ui.kobo_rail_width = self.kobo.rail_width;
+        self.config.ui.kobo_inspector_width = self.kobo.inspector_width;
+        self.config.ui.kobo_prompt_height = self.kobo.prompt_height;
+        self.config.ui.kobo_milestone_prompt_height = self.kobo.milestone_prompt_height;
+        self.config.ui.kobo_gallery_height = self.kobo.gallery_height;
         self.config.editor.spellcheck = self.prompt.spell_enabled;
         self.config.editor.vim_mode = self.prompt.vim_enabled;
         self.config.editor.grammar = self.prompt.grammar_enabled;
@@ -254,6 +259,119 @@ impl JinraiApp {
         }
     }
 
+
+    pub(crate) fn current_workspace_layout_mode(&self) -> WorkspaceLayoutMode {
+        if self.layout.zen_mode {
+            WorkspaceLayoutMode::Shosai
+        } else if self.layout.kobo_mode {
+            WorkspaceLayoutMode::Kobo
+        } else {
+            WorkspaceLayoutMode::Chat
+        }
+    }
+
+    pub(crate) fn persist_session_workspace_layout_mode(&mut self) {
+        let mode = self.current_workspace_layout_mode();
+        let _ = self
+            .store
+            .update_session_workspace_layout_mode(&self.active_session_id, mode);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.workspace_layout_mode = mode;
+        }
+    }
+
+    pub(crate) fn reset_kobo_canvas_for_session_switch(&mut self) {
+        self.kobo.path = None;
+        self.kobo.filename.clear();
+        self.kobo.natural_size = None;
+        self.kobo.has_alpha = false;
+        self.kobo.checkerboard_override = None;
+        self.kobo.before_path = None;
+        self.kobo.showing_before = false;
+        self.kobo.timeline = None;
+        self.kobo.inspected_milestone_id = None;
+        self.kobo.milestone_panel_active = false;
+        self.kobo.replay_queue.clear();
+        self.kobo.active_replay_node_id = None;
+        self.kobo.staged_milestone_op = None;
+        self.kobo.active_chain_anchor = None;
+        self.kobo.last_chain_output = None;
+        self.kobo.mask_strokes.clear();
+        self.kobo.mask_redo.clear();
+        self.kobo.mask_invert = false;
+        self.kobo.mask_painting = false;
+        self.kobo.mask_preview_cache = (0, 0, Vec::new());
+        self.kobo.brush_cursor_img_pos = None;
+        self.kobo.outpaint_pad = OutpaintPadding::default();
+        self.kobo.outpaint_aspect_preset = None;
+        self.kobo.outpaint_drag = None;
+        self.kobo.outpaint_hover_handle = None;
+        self.kobo.cutout_drag = None;
+        self.kobo.crop_rect = (0.05, 0.05, 0.95, 0.95);
+        self.kobo.crop_aspect = None;
+        self.kobo.crop_drag = None;
+        self.kobo.drag = None;
+        self.kobo.active_resize = None;
+        self.kobo.zoom = 1.0;
+        self.kobo.pan = (0.0, 0.0);
+        self.kobo.last_prompt_expanded = false;
+        self.kobo.prompt_history.clear();
+        self.kobo.prompt_history_idx = None;
+        self.kobo.prompt_history_draft.clear();
+        self.kobo.last_deleted_tip_op = None;
+        self.overlays.kobo_milestone_context_menu = None;
+    }
+
+    pub(crate) fn cleanup_active_mode_before_session_switch(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.zen_mode {
+            self.ai_drawer.open = false;
+            if self.workspace.zen_redline.is_some() {
+                self.finish_zen_redline(window, cx);
+            }
+            if self.layout.zen_auto_opened_doc && self.workspace.editing_file.is_some() {
+                self.save_ws_file_from_prompt(true, false, window, cx);
+            }
+            self.layout.zen_mode = false;
+            self.layout.zen_auto_opened_doc = false;
+        }
+        if self.layout.kobo_mode {
+            self.layout.kobo_mode = false;
+            if let Some(prev_bar) = self.kobo.pre_kobo_bar_mode.take() {
+                self.layout.model_bar_mode = prev_bar;
+            }
+        }
+        self.reset_kobo_canvas_for_session_switch();
+    }
+
+    pub(crate) fn apply_session_workspace_layout_mode(
+        &mut self,
+        mode: WorkspaceLayoutMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mode {
+            WorkspaceLayoutMode::Chat => {
+                self.layout.zen_mode = false;
+                self.layout.kobo_mode = false;
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+            WorkspaceLayoutMode::Shosai => {
+                self.enter_zen_mode_internal(false, window, cx);
+            }
+            WorkspaceLayoutMode::Kobo => {
+                self.refresh_deck_items();
+                self.enter_kobo_mode_internal(false, window, cx);
+            }
+        }
+    }
 
     pub(crate) fn persist_session_layout(&mut self) {
         let _ = self.store.update_session_layout(
@@ -424,7 +542,15 @@ impl JinraiApp {
             .map(|(s, _)| {
                 matches!(
                     s.cmd,
-                    "/create-image" | "/render" | "/edit-image" | "/pose-image" | "/upscale-image"
+                    "/create-image"
+                        | "/render"
+                        | "/edit-image"
+                        | "/pose-image"
+                        | "/inpaint-image"
+                        | "/outpaint-image"
+                        | "/cutout-image"
+                        | "/crop-image"
+                        | "/upscale-image"
                 )
             })
             .unwrap_or(false)
@@ -930,7 +1056,7 @@ impl JinraiApp {
                     return;
                 }
                 let clean_visual = strip_markdown_to_plain_text(&card.prompt_text());
-                self.prime_command_mode("/draw-image", &[], clean_visual, true, window, cx);
+                self.prime_command_mode("/render-image-prompt", &[], clean_visual, true, window, cx);
             }
             return;
         }
@@ -1064,6 +1190,14 @@ impl JinraiApp {
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://render-card/") {
             self.prime_rerender_from_turn_id(turn_id, None, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://run-edit-card/") {
+            self.run_edit_prompt_card_by_turn_id(turn_id, false, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://kobo-edit-card/") {
+            self.run_edit_prompt_card_by_turn_id(turn_id, true, window, cx);
             return;
         }
         if let Some(id_str) = url.strip_prefix("jinrai://comfy-queue-drop/") {
@@ -1330,6 +1464,8 @@ impl JinraiApp {
         false
     }
 
+    /// Opens the lightweight Preview Lightbox overlay (`Esc` or backdrop click closes cleanly).
+    /// Full editing tools live in persistent first-class Kōbō Mode (`open_kobo_studio` / `toggle_kobo_mode`).
     pub(crate) fn open_image_lightbox(
         &mut self,
         path: PathBuf,
@@ -1337,10 +1473,7 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) {
         if !path.is_file() {
-            self.status_text = SharedString::from(format!(
-                "Image not found: {}",
-                path.display()
-            ));
+            self.status_text = SharedString::from(format!("Image not found: {}", path.display()));
             cx.notify();
             return;
         }
@@ -1350,6 +1483,7 @@ impl JinraiApp {
             .unwrap_or("image")
             .to_string();
         let natural_size = jinrai_core::thumbs::read_image_dimensions(&path);
+        let has_alpha = self.image_has_alpha_cached(&path);
         self.overlays.active_picker = None;
         self.overlays.image_context_menu = None;
         self.results.turn_actions_popover = None;
@@ -1363,9 +1497,24 @@ impl JinraiApp {
             fullscreen: false,
             drag: None,
             stage_bounds: Rc::new(Cell::new(Bounds::default())),
+            has_alpha,
+            checkerboard_override: None,
         });
+        if self.deck.items.is_empty() {
+            self.refresh_deck_items_async(cx);
+        }
         self.root_focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn lightbox_gallery_position(&self) -> Option<(usize, usize)> {
+        let cur_path = self.overlays.image_lightbox.as_ref().map(|lb| &lb.path)?;
+        let items: Vec<&DeckItem> = self.deck.items.iter().filter(|it| !it.in_trash).collect();
+        if items.is_empty() {
+            return None;
+        }
+        let idx = items.iter().position(|it| &it.path == cur_path)?;
+        Some((idx + 1, items.len()))
     }
 
     pub(crate) fn toggle_lightbox_fullscreen(&mut self, cx: &mut Context<Self>) {
@@ -1454,6 +1603,7 @@ impl JinraiApp {
         self.overlays.word_web_context_menu = None;
         self.overlays.spark_context_menu = None;
         self.overlays.timeline_context_menu = None;
+        self.overlays.kobo_milestone_context_menu = None;
         self.deck.matrix_menu_open = false;
         self.overlays.image_context_menu = Some(ImageContextMenuState {
             path,
@@ -1488,6 +1638,7 @@ impl JinraiApp {
         self.overlays.image_context_menu = None;
         self.overlays.spark_context_menu = None;
         self.overlays.timeline_context_menu = None;
+        self.overlays.kobo_milestone_context_menu = None;
         self.overlays.word_web_context_menu = Some(WordWebContextMenuState {
             word,
             is_seed,
@@ -1519,6 +1670,7 @@ impl JinraiApp {
         self.overlays.image_context_menu = None;
         self.overlays.word_web_context_menu = None;
         self.overlays.timeline_context_menu = None;
+        self.overlays.kobo_milestone_context_menu = None;
         self.overlays.spark_context_menu = Some(SparkContextMenuState { card_idx, position });
         self.root_focus_handle.focus(window, cx);
         cx.notify();
@@ -1576,10 +1728,13 @@ impl JinraiApp {
         } else {
             jinrai_core::thumbs::read_image_dimensions(&next.path)
         };
+        let has_alpha = self.image_has_alpha_cached(&next.path);
         if let Some(lb) = self.overlays.image_lightbox.as_mut() {
             lb.path = next.path;
             lb.filename = next.filename;
             lb.natural_size = natural_size;
+            lb.has_alpha = has_alpha;
+            lb.checkerboard_override = None;
             lb.zoom = 1.0;
             lb.pan = (0.0, 0.0);
             lb.drag = None;
@@ -1595,9 +1750,18 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let ks = &ev.keystroke;
-        let Some(lb_path) = self.overlays.image_lightbox.as_ref().map(|lb| lb.path.clone()) else {
+        let Some(lb_path) = self
+            .overlays
+            .image_lightbox
+            .as_ref()
+            .map(|lb| lb.path.clone())
+        else {
             return false;
         };
+        if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && ks.key == "k" {
+            self.open_kobo_studio(lb_path, KoboTool::Mask, None, None, None, window, cx);
+            return true;
+        }
         let matches = |id: &str| {
             crate::keybindings::keystroke_matches_action(id, ks, &self.config.keybindings)
         };
@@ -1663,10 +1827,10 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let ks = &ev.keystroke;
-        // Never hijack typing inside Deck's own text inputs (Matrix prompt or Word-Web search)!
-        if self.deck.matrix_prompt_input.read(cx).focus_handle(cx).is_focused(window)
-            || self.deck.web_search_input.read(cx).focus_handle(cx).is_focused(window)
-        {
+        // Strict positive allowlist: Deck shortcuts ONLY run when `self.deck.focus_handle`
+        // itself has focus—never when Matrix prompt, Word-Web search, or any future child
+        // text input inside Deck is focused!
+        if !self.deck.focus_handle.is_focused(window) {
             return false;
         }
         if ks.key == "escape" {
@@ -2782,7 +2946,9 @@ impl JinraiApp {
 
     pub(crate) fn capture_live_app_state(&self) -> LiveAppStateSnapshot {
         let layout_mode = if self.layout.zen_mode {
-            "Zen".to_string()
+            "Shosai".to_string()
+        } else if self.layout.kobo_mode {
+            "Kōbō".to_string()
         } else if self.layout.collage_mode {
             "Collage".to_string()
         } else if self.layout.doc_col_open {
@@ -3051,6 +3217,9 @@ impl JinraiApp {
         } else if self.overlays.timeline_context_menu.is_some() {
             self.close_timeline_context_menu(window, cx);
             return;
+        } else if self.overlays.kobo_milestone_context_menu.is_some() {
+            self.close_kobo_milestone_context_menu(window, cx);
+            return;
         } else if self.overlays.workspace_context_menu.is_some() {
             self.close_workspace_context_menu(window, cx);
             return;
@@ -3189,66 +3358,66 @@ impl JinraiApp {
             self.overlays.font_modal_open = false;
             self.overlays.kbd_focus = None;
             self.overlays.kbd_focus_return = None;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.overlays.skills_modal_open {
             self.overlays.skills_modal_open = false;
             self.overlays.kbd_focus = None;
             self.overlays.kbd_focus_return = None;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.comfy.modal_open {
             self.comfy.modal_open = false;
             self.overlays.kbd_focus = None;
             self.overlays.kbd_focus_return = None;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.workspace.panel_open {
             self.workspace.panel_open = false;
             self.overlays.kbd_focus = None;
             self.overlays.kbd_focus_return = None;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.doc.history_open {
             self.doc.history_open = false;
             self.doc.history_diff_preview = None;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.prompt.history_popup_open {
             self.prompt.history_popup_open = false;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.prompt.predictive_popup_open {
             self.prompt.predictive_popup_open = false;
             self.prompt.predictive_items.clear();
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if !self.prompt.slash_matches.is_empty() {
             self.prompt.slash_matches.clear();
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.results.global_search_open {
             self.results.global_search_open = false;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.results.find_bar_open {
             self.results.find_bar_open = false;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.prompt.grammar_hover.is_some() {
             self.dismiss_grammar_hover(cx);
             changed = true;
         } else if self.prompt.triage_open {
             self.prompt.triage_open = false;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.prompt.preflight_open {
             self.prompt.preflight_open = false;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.renaming_session {
             self.renaming_session = false;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.overlays.kbd_focus.is_some() {
             self.kbd_focus_clear_to_prompt(window, cx);
@@ -3744,6 +3913,7 @@ impl JinraiApp {
             || self.overlays.word_web_context_menu.is_some()
             || self.overlays.spark_context_menu.is_some()
             || self.overlays.timeline_context_menu.is_some()
+            || self.overlays.kobo_milestone_context_menu.is_some()
             || self.overlays.workspace_context_menu.is_some()
             || gpui_kit::base::GlobalState::is_in_deferred_context(cx)
     }
@@ -3754,6 +3924,7 @@ impl JinraiApp {
             || self.overlays.word_web_context_menu.is_some()
             || self.overlays.spark_context_menu.is_some()
             || self.overlays.timeline_context_menu.is_some()
+            || self.overlays.kobo_milestone_context_menu.is_some()
             || self.overlays.workspace_context_menu.is_some()
     }
 
@@ -4039,7 +4210,9 @@ impl JinraiApp {
 
 
     pub(crate) fn focus_after_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(te) = self.doc.active_table_editor.as_ref() {
+        if self.layout.kobo_mode {
+            self.kobo.focus_handle.focus(window, cx);
+        } else if let Some(te) = self.doc.active_table_editor.as_ref() {
             if te.editing_cell {
                 self.doc.table_editor_cell_input
                     .update(cx, |inp, cx| inp.focus(window, cx));
@@ -4184,6 +4357,7 @@ impl JinraiApp {
             return;
         }
         if let Some(sess) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
+            self.cleanup_active_mode_before_session_switch(window, cx);
             self.renaming_session = false;
             self.results.turn_actions_popover = None;
             self.active_session_id = sess.id.clone();
@@ -4306,7 +4480,7 @@ impl JinraiApp {
             self.sync_results_views(Some(window), cx);
             self.results.autoscroll = true;
             self.results.scroll.scroll_to_bottom();
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.apply_session_workspace_layout_mode(sess.workspace_layout_mode, window, cx);
             self.status_text = SharedString::from(format!("Session: {}", sess.name));
             if self.results.find_bar_open {
                 self.recompute_find_matches(cx);
@@ -4321,6 +4495,7 @@ impl JinraiApp {
         if self.llm.busy {
             return;
         }
+        self.cleanup_active_mode_before_session_switch(window, cx);
         self.renaming_session = false;
         let mut idx = self.sessions.len() + 1;
         let name = loop {
@@ -4429,6 +4604,7 @@ impl JinraiApp {
         if self.llm.busy {
             return;
         }
+        self.cleanup_active_mode_before_session_switch(window, cx);
         self.renaming_session = false;
         match self.store.duplicate_session(&self.active_session_id) {
             Ok(dup) => {
@@ -4520,6 +4696,147 @@ impl JinraiApp {
     /// Primes the docked command header (`/create-image`, `/edit-image`, `/pose-image`, or
     /// `/upscale-image`) from a Results or Timeline turn so the user can review/tweak the prompt
     /// in command mode and press `Ctrl+Enter` to run using the current top-row settings.
+    /// Permanently removes orphaned `TurnKind::ComfyRender` turns from SQLite + `self.turns`
+    /// after an image is permanently deleted (Flame delete / Empty Trash) or a Kōbō milestone is
+    /// deleted, preventing broken/dead render cards from littering Chat Results.
+    pub(crate) fn prune_orphaned_comfy_render_turns(
+        &mut self,
+        target_path: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) {
+        let target_fname = target_path
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string());
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let trash_dir = out_root.join(".trash");
+
+        let mut turn_ids_to_prune: Vec<String> = Vec::new();
+        for t in &self.turns {
+            let is_comfy_render =
+                t.kind == TurnKind::ComfyRender || t.model.starts_with("ComfyUI");
+            if !is_comfy_render || t.role != "assistant" {
+                continue;
+            }
+            let paths = jinrai_core::extract_local_file_paths(&t.content);
+            if paths.is_empty() {
+                continue;
+            }
+            let all_gone = paths.iter().all(|p| {
+                if p.is_file() {
+                    return false;
+                }
+                if let Some(ref fname) = target_fname
+                    && p.file_name().and_then(|s| s.to_str()) == Some(fname.as_str())
+                {
+                    return true;
+                }
+                // Only prune missing files whose parent directory exists on disk AND that are not
+                // currently recoverable in `.trash/` (so trashed items stay restorable!).
+                let dir_exists = p.parent().is_some_and(|d| d.is_dir());
+                let in_trash = p
+                    .file_name()
+                    .is_some_and(|f| trash_dir.join(f).is_file());
+                dir_exists && !in_trash
+            });
+            if all_gone {
+                turn_ids_to_prune.push(t.id.clone());
+            }
+        }
+
+        if !turn_ids_to_prune.is_empty() {
+            let sid = self.active_session_id.clone();
+            for tid in &turn_ids_to_prune {
+                let _ = self.store.delete_entry_by_user_turn_id(&sid, tid);
+            }
+            self.turns.retain(|t| !turn_ids_to_prune.contains(&t.id));
+        }
+        self.sync_results_views(None, cx);
+    }
+
+    pub(crate) fn run_edit_prompt_card_by_turn_id(
+        &mut self,
+        turn_id: &str,
+        open_in_kobo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(turn_idx) = self.turns.iter().position(|t| t.id == turn_id) else {
+            return;
+        };
+        let turn = self.turns[turn_idx].clone();
+        let card = extract_structured_prompt_cards(&turn.content, &self.comfy.workflows)
+            .into_iter()
+            .last();
+        let edit_text = card
+            .as_ref()
+            .map(|c| c.prompt.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| strip_markdown_to_plain_text(&turn.content).trim().to_string());
+        if edit_text.is_empty() {
+            self.status_text = SharedString::from("Edit prompt card is empty");
+            cx.notify();
+            return;
+        }
+        // Resolve source image(s) from the paired user turn's attached Vision/Edit images first,
+        // falling back to staged Edit images or the session Active Image.
+        let mut sources: Vec<PathBuf> = Vec::new();
+        if turn_idx > 0 && self.turns[turn_idx - 1].role == "user" {
+            for raw_p in &self.turns[turn_idx - 1].images {
+                let p = PathBuf::from(raw_p);
+                if p.is_file() && !sources.contains(&p) {
+                    sources.push(p);
+                }
+            }
+        }
+        if sources.is_empty() {
+            sources = self.all_staged_edit_images();
+        }
+        if sources.is_empty()
+            && let Some(active) = self.resolve_target_active_image()
+        {
+            sources.push(active);
+        }
+        let Some(primary) = sources.first().cloned() else {
+            self.status_text = SharedString::from(
+                "No source image found for this Edit card — set an Active Image in Deck first",
+            );
+            cx.notify();
+            return;
+        };
+        let extras: Vec<PathBuf> = sources.into_iter().skip(1).take(3).collect();
+        if open_in_kobo {
+            self.comfy.editing_source_image = Some(primary.clone());
+            self.comfy.editing_extra_images = extras;
+            self.open_kobo_studio(
+                primary,
+                KoboTool::Edit,
+                card.as_ref().and_then(|c| c.overrides.workflow.clone()),
+                None,
+                Some(edit_text),
+                window,
+                cx,
+            );
+            return;
+        }
+        if !self.comfy.diffusion_enabled {
+            self.status_text = SharedString::from(
+                "Enable Diffusion (Ctrl+Shift+G) first to run ComfyUI Image Edit",
+            );
+            cx.notify();
+            return;
+        }
+        self.edit_images_in_comfy(
+            primary,
+            extras,
+            edit_text,
+            card.as_ref().and_then(|c| c.overrides.workflow.clone()),
+            None,
+            card.as_ref().and_then(|c| c.overrides.batch_count),
+            cx,
+        );
+    }
+
     pub(crate) fn prime_rerender_from_turn_id(
         &mut self,
         turn_id: &str,
@@ -4548,6 +4865,8 @@ impl JinraiApp {
         let cmd = match explicit_role {
             Some(WorkflowRole::Pose) => "/pose-image",
             Some(WorkflowRole::Edit) => "/edit-image",
+            Some(WorkflowRole::Inpaint) => "/inpaint-image",
+            Some(WorkflowRole::Cutout) => "/cutout-image",
             Some(WorkflowRole::Upscale) => "/upscale-image",
             _ => "/create-image",
         };
@@ -4640,6 +4959,7 @@ impl JinraiApp {
         if self.llm.busy {
             return;
         }
+        self.cleanup_active_mode_before_session_switch(window, cx);
         self.renaming_session = false;
         let old_name = self.active_session_name();
         let _ = self.store.delete_session(&self.active_session_id);
@@ -4925,6 +5245,8 @@ impl JinraiApp {
         self.comfy.active_prompt.hash(&mut h);
         self.comfy.active_image.hash(&mut h);
         self.comfy.diffusion_enabled.hash(&mut h);
+        self.deck.items.len().hash(&mut h);
+        self.deck.trash_count.hash(&mut h);
         self.comfy.progress.as_ref().map(|p| (&p.workflow, &p.stage, p.step, p.max_steps)).hash(&mut h);
         self.comfy.queue.len().hash(&mut h);
         self.comfy.queue_paused.hash(&mut h);
@@ -4992,7 +5314,7 @@ impl JinraiApp {
             let cfg_display = display_config_subpath("config.toml");
             let db_display = display_data_subpath("jinrai.db");
             let quick_hints = sc_hint(
-                "- **Quick Start:** Press **`Ctrl+Enter`** to send • Type **`/`** for commands (`/new-file`, `/scaffold`, `/draw-image`, `/search-web`, `/guide`)\n- **Providers & Privacy:** Local/LAN servers work immediately; for cloud APIs toggle **Global `Online`** ON (top-left) and open **Providers (`Alt+A`)** (with per-provider **Timeout**)\n- **Docs, Images & Help:** Workspace **`Alt+W`** • ComfyUI **`Alt+G`** • Offline Dictionary **`Alt+L`** • Interactive Guides **`F1`** • Shortcuts **`Ctrl+/`**",
+                "- **Quick Start:** Press **`Ctrl+Enter`** to send • Type **`/`** for commands (`/new-file`, `/scaffold`, `/render-image-prompt`, `/draft-image-edit`, `/search-web`, `/guide`)\n- **Providers & Privacy:** Local/LAN servers work immediately; for cloud APIs toggle **Global `Online`** ON (top-left) and open **Providers (`Alt+A`)** (with per-provider **Timeout**)\n- **Docs, Images & Help:** Workspace **`Alt+W`** • ComfyUI **`Alt+G`** • Offline Dictionary **`Alt+L`** • Interactive Guides **`F1`** • Shortcuts **`Ctrl+/`**",
             );
             return format!(
                 "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`) • **Model:** `{}`\n- **Config:** `{cfg_display}` • **Sessions:** `{db_display}`\n{quick_hints}\n",
@@ -5208,6 +5530,21 @@ impl JinraiApp {
                     && !extract_markdown_tables_as_csv(&t.content).is_empty();
                 let is_comfy_render =
                     t.kind == TurnKind::ComfyRender || mlabel.starts_with("ComfyUI");
+                // Hide ComfyUI render cards whose session output image(s) were moved to Deck Trash
+                // or deleted on disk (so Trash/deleted Kōbō milestones never litter Chat Results;
+                // restoring from Trash makes the file reappear automatically!).
+                if is_comfy_render {
+                    let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+                    let render_paths = jinrai_core::extract_local_file_paths(&t.content);
+                    if !render_paths.is_empty()
+                        && render_paths
+                            .iter()
+                            .all(|p| p.starts_with(&out_root) && !p.is_file())
+                    {
+                        idx += 1;
+                        continue;
+                    }
+                }
                 let rendered_img_prompt = if is_comfy_render {
                     split_rendered_image_prompt(mlabel, &t.content)
                 } else {
@@ -5255,21 +5592,28 @@ impl JinraiApp {
                     }
                 }
                 if has_prompt_card && mood_frames.len() < 2 {
-                    let card_prompt = extract_prompt_cards(&t.content).into_iter().last();
-                    let is_active_card = card_prompt
-                        .as_deref()
-                        .zip(self.comfy.active_prompt.as_deref())
-                        .is_some_and(|(a, b)| a.trim() == b.trim());
-                    if is_active_card {
-                        actions.push("**● Active**".to_string());
-                    } else if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
-                        actions.push(format!("[● Set Directive](jinrai://set-active-prompt/{})", t.id));
+                    if t.kind == TurnKind::EditPrompt {
+                        actions.push(format!("[✎ Run Edit](jinrai://run-edit-card/{})", t.id));
+                        actions.push(format!("[✦ Open in Kōbō](jinrai://kobo-edit-card/{})", t.id));
+                        actions.push(format!("[↑ Yank](jinrai://pull-card/{})", t.id));
+                        actions.push(format!("[⧉ Copy](jinrai://copy-card/{})", t.id));
+                    } else {
+                        let card_prompt = extract_prompt_cards(&t.content).into_iter().last();
+                        let is_active_card = card_prompt
+                            .as_deref()
+                            .zip(self.comfy.active_prompt.as_deref())
+                            .is_some_and(|(a, b)| a.trim() == b.trim());
+                        if is_active_card {
+                            actions.push("**● Active**".to_string());
+                        } else if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
+                            actions.push(format!("[● Set Directive](jinrai://set-active-prompt/{})", t.id));
+                        }
+                        if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
+                            actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
+                        }
+                        actions.push(format!("[↑ Yank](jinrai://pull-card/{})", t.id));
+                        actions.push(format!("[⧉ Copy](jinrai://copy-card/{})", t.id));
                     }
-                    if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
-                        actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
-                    }
-                    actions.push(format!("[↑ Yank](jinrai://pull-card/{})", t.id));
-                    actions.push(format!("[⧉ Copy](jinrai://copy-card/{})", t.id));
                 }
                 if pending_repair.is_some() {
                     actions.push(format!("[↻ Retry Repair](jinrai://retry-repair/{})", t.id));

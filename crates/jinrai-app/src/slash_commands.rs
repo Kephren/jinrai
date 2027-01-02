@@ -1,5 +1,6 @@
 use crate::*;
 
+#[derive(Default)]
 pub(crate) struct SlashPromptPrep {
     pub(crate) force_ws_write: bool,
     pub(crate) auto_render_after_draw: bool,
@@ -12,9 +13,31 @@ pub(crate) struct SlashPromptPrep {
     pub(crate) reply_turn_kind: TurnKind,
     pub(crate) consume_vision_images: bool,
     pub(crate) fresh_vision_context: bool,
+    pub(crate) forced_comfy_role: Option<WorkflowRole>,
+    pub(crate) forced_comfy_source: Option<PathBuf>,
+    pub(crate) edit_resolution_override: Option<u32>,
+    pub(crate) edit_extra_sources: Vec<PathBuf>,
 }
 
 impl JinraiApp {
+    pub(crate) fn resolve_session_image_token(&self, token: &str) -> Option<PathBuf> {
+        let clean = token.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        if let Some(desc) = find_session_image_by_hint(clean, &self.prompt.session_images) {
+            let p = PathBuf::from(&desc.path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let direct = PathBuf::from(clean);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        None
+    }
+
     /// Dispatches explicit `/commands` and direct ComfyUI/Wikimedia re-executions.
     /// Returns `None` if the command was completely handled without calling the LLM,
     /// or `Some(SlashPromptPrep)` to proceed into the LLM runner with prepared overrides.
@@ -36,6 +59,10 @@ impl JinraiApp {
         let mut reply_turn_kind = TurnKind::Chat;
         let mut consume_vision_images = false;
         let mut fresh_vision_context = false;
+        let mut forced_comfy_role: Option<WorkflowRole> = None;
+        let mut forced_comfy_source: Option<PathBuf> = None;
+        let mut edit_resolution_override: Option<u32> = None;
+        let mut edit_extra_sources: Vec<PathBuf> = Vec::new();
 
         // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
         // re-execute directly through their original engine instead of being sent to Ollama LLM!
@@ -297,7 +324,241 @@ impl JinraiApp {
                     self.pose_image_in_comfy(target_imgs, parsed.body, pose_overrides, cx);
                     return None;
                 }
+                "/inpaint-image" | "/inpaint" => {
+                    self.set_config_bar_mode(ModelBarMode::ComfyInpaint, Some(window), cx);
+                    let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
+                    let mut wf_override: Option<String> = None;
+                    let mut target_img: Option<PathBuf> = None;
+                    let mut prompt_tokens: Vec<&str> = Vec::new();
+                    for tok in arg.split_whitespace() {
+                        let clean = tok.trim_matches(|c| c == '(' || c == ')');
+                        if wf_override.is_none()
+                            && let Some(w) = inp_wfs.iter().find(|w| w.stem.eq_ignore_ascii_case(clean))
+                        {
+                            wf_override = Some(w.stem.clone());
+                            continue;
+                        }
+                        if target_img.is_none()
+                            && let Some(found) = self.resolve_session_image_token(clean)
+                        {
+                            target_img = Some(found);
+                            continue;
+                        }
+                        prompt_tokens.push(tok);
+                    }
+                    let Some(img_path) = target_img.or_else(|| self.resolve_target_active_image())
+                    else {
+                        self.status_text = SharedString::from(
+                            "No Active Image yet — render an image or pick one in Deck first",
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    self.record_prompt_history_entry(&prompt);
+                    self.open_kobo_studio(
+                        img_path,
+                        KoboTool::Mask,
+                        wf_override,
+                        None,
+                        Some(prompt_tokens.join(" ")),
+                        window,
+                        cx,
+                    );
+                    return None;
+                }
+                "/erase-image" | "/erase" => {
+                    self.set_config_bar_mode(ModelBarMode::ComfyInpaint, Some(window), cx);
+                    let mut target_img: Option<PathBuf> = None;
+                    for tok in arg.split_whitespace() {
+                        let clean = tok.trim_matches(|c| c == '(' || c == ')');
+                        if let Some(found) = self.resolve_session_image_token(clean) {
+                            target_img = Some(found);
+                            break;
+                        }
+                    }
+                    let Some(img_path) = target_img.or_else(|| self.resolve_target_active_image())
+                    else {
+                        self.status_text = SharedString::from(
+                            "No Active Image yet — render an image or pick one in Deck first",
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    self.record_prompt_history_entry(&prompt);
+                    self.open_kobo_studio(
+                        img_path,
+                        KoboTool::Erase,
+                        None,
+                        None,
+                        None,
+                        window,
+                        cx,
+                    );
+                    return None;
+                }
+                "/outpaint-image" | "/outpaint" => {
+                    self.set_config_bar_mode(ModelBarMode::ComfyInpaint, Some(window), cx);
+                    let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
+                    let mut wf_override: Option<String> = None;
+                    let mut aspect_override: Option<String> = None;
+                    let mut target_img: Option<PathBuf> = None;
+                    let mut prompt_tokens: Vec<&str> = Vec::new();
+                    for tok in arg.split_whitespace() {
+                        let clean = tok.trim_matches(|c| c == '(' || c == ')');
+                        if wf_override.is_none()
+                            && let Some(w) = inp_wfs.iter().find(|w| w.stem.eq_ignore_ascii_case(clean))
+                        {
+                            wf_override = Some(w.stem.clone());
+                            continue;
+                        }
+                        if aspect_override.is_none()
+                            && (clean.contains(':')
+                                || matches!(
+                                    clean.to_ascii_lowercase().as_str(),
+                                    "16:9" | "9:16" | "4:3" | "3:4" | "1:1" | "3:2" | "2:3" | "21:9"
+                                ))
+                            && clean.split(':').all(|p| !p.is_empty() && p.parse::<u32>().is_ok())
+                        {
+                            aspect_override = Some(clean.to_string());
+                            continue;
+                        }
+                        if target_img.is_none()
+                            && let Some(found) = self.resolve_session_image_token(clean)
+                        {
+                            target_img = Some(found);
+                            continue;
+                        }
+                        prompt_tokens.push(tok);
+                    }
+                    let Some(img_path) = target_img.or_else(|| self.resolve_target_active_image())
+                    else {
+                        self.status_text = SharedString::from(
+                            "No Active Image yet — render an image or pick one in Deck first",
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    self.record_prompt_history_entry(&prompt);
+                    self.open_kobo_studio(
+                        img_path,
+                        KoboTool::Outpaint,
+                        wf_override,
+                        aspect_override,
+                        Some(prompt_tokens.join(" ")),
+                        window,
+                        cx,
+                    );
+                    return None;
+                }
+                "/cutout-image" | "/cutout" => {
+                    if !self.comfy.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /cutout-image",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    self.set_config_bar_mode(ModelBarMode::ComfyCutout, Some(window), cx);
+                    let cut_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Cutout);
+                    let mut wf_override: Option<String> = None;
+                    let mut target_img: Option<PathBuf> = None;
+                    for tok in arg.split_whitespace() {
+                        let clean = tok.trim_matches(|c| c == '(' || c == ')');
+                        if wf_override.is_none()
+                            && let Some(w) = cut_wfs.iter().find(|w| w.stem.eq_ignore_ascii_case(clean))
+                        {
+                            wf_override = Some(w.stem.clone());
+                            continue;
+                        }
+                        if target_img.is_none()
+                            && let Some(found) = self.resolve_session_image_token(clean)
+                        {
+                            target_img = Some(found);
+                            continue;
+                        }
+                    }
+                    let Some(img_path) = target_img.or_else(|| self.resolve_target_active_image())
+                    else {
+                        self.status_text = SharedString::from(
+                            "No Active Image yet — render an image or right-click one → Set as Active Image",
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    self.record_prompt_history_entry(&prompt);
+                    self.cutout_image_in_comfy(img_path, wf_override, cx);
+                    return None;
+                }
+                "/crop-image" | "/crop" => {
+                    let mut aspect_override: Option<String> = None;
+                    let mut target_img: Option<PathBuf> = None;
+                    for tok in arg.split_whitespace() {
+                        let clean = tok.trim_matches(|c| c == '(' || c == ')');
+                        if aspect_override.is_none()
+                            && clean.contains(':')
+                            && clean.split(':').all(|p| !p.is_empty() && p.parse::<u32>().is_ok())
+                        {
+                            aspect_override = Some(clean.to_string());
+                            continue;
+                        }
+                        if target_img.is_none()
+                            && let Some(found) = self.resolve_session_image_token(clean)
+                        {
+                            target_img = Some(found);
+                        }
+                    }
+                    let Some(img_path) = target_img.or_else(|| self.resolve_target_active_image())
+                    else {
+                        self.status_text = SharedString::from(
+                            "No Active Image yet — render an image or pick one in Deck first",
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    if clear_main_prompt {
+                        self.prompt.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        self.clear_prompt_transient_ui();
+                    }
+                    self.record_prompt_history_entry(&prompt);
+                    self.open_kobo_studio(
+                        img_path,
+                        KoboTool::Crop,
+                        None,
+                        aspect_override,
+                        None,
+                        window,
+                        cx,
+                    );
+                    return None;
+                }
                 "/upscale-image" => {
+                    self.set_config_bar_mode(ModelBarMode::ComfyUpscale, Some(window), cx);
                     if !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
                             "Enable Diffusion (Ctrl+Shift+G) first to use /upscale-image",
@@ -404,17 +665,17 @@ impl JinraiApp {
                     self.run_pic_lookup(arg, in_place_uid, window, cx);
                     return None;
                 }
-                "/draw-image" => {
+                "/render-image-prompt" => {
                     if !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
-                            "Enable Diffusion (Ctrl+Shift+G) first to use /draw-image",
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /render-image-prompt",
                         );
                         cx.notify();
                         return None;
                     }
                     let parsed = match parse_comfy_multiline_command(
                         prompt,
-                        "/draw-image",
+                        "/render-image-prompt",
                         &self.comfy.workflows,
                     ) {
                         Ok(p) => p,
@@ -430,6 +691,79 @@ impl JinraiApp {
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(self.build_live_draw_system_prompt());
                     reply_turn_kind = TurnKind::DrawPrompt;
+                    *prompt = parsed.body;
+                }
+                "/draft-image-edit" | "/render-image-edit" => {
+                    let is_render_edit = spec.cmd == "/render-image-edit";
+                    if is_render_edit && !self.comfy.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /render-image-edit",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    let parsed = match parse_comfy_multiline_command(
+                        prompt,
+                        spec.cmd,
+                        &self.comfy.workflows,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            self.on_prompt_changed(cx);
+                            self.status_text = SharedString::from(err.display_message());
+                            cx.notify();
+                            return None;
+                        }
+                    };
+                    // Resolve target source image(s): explicit `(image)` hint -> attached Vision images
+                    // -> staged Edit images -> Active Image.
+                    let mut target_imgs: Vec<PathBuf> = Vec::new();
+                    if let Some(ref hint) = parsed.source_image_hint
+                        && let Some(p) = self.resolve_session_image_token(hint)
+                    {
+                        target_imgs.push(p);
+                    }
+                    if target_imgs.is_empty() && !self.prompt.vision_images.is_empty() {
+                        target_imgs = self.prompt.vision_images.iter().take(4).cloned().collect();
+                    }
+                    if target_imgs.is_empty() {
+                        let staged = self.all_staged_edit_images();
+                        if !staged.is_empty() {
+                            target_imgs = staged.into_iter().take(4).collect();
+                        }
+                    }
+                    if target_imgs.is_empty()
+                        && let Some(active_img) = self.resolve_target_active_image()
+                    {
+                        target_imgs.push(active_img);
+                    }
+                    if target_imgs.is_empty() {
+                        self.status_text = SharedString::from(format!(
+                            "Attach an image (Ctrl+V / 👁) or set an Active Image first to use {}",
+                            spec.cmd
+                        ));
+                        cx.notify();
+                        return None;
+                    }
+                    // Ensure the Vision LLM sees the exact target image(s) (and records them on the user turn!)
+                    self.prompt.vision_images = target_imgs.clone();
+                    extra_system_prompt = Some(build_vision_edit_rewrite_system_prompt(
+                        "edit",
+                        target_imgs.len(),
+                        is_render_edit,
+                    ));
+                    lock_online_off_for_turn = true;
+                    consume_vision_images = true;
+                    fresh_vision_context = true;
+                    reply_turn_kind = TurnKind::EditPrompt;
+                    if is_render_edit {
+                        auto_render_after_draw = true;
+                        draw_render_overrides = parsed.overrides;
+                        edit_resolution_override = parsed.edit_resolution;
+                        forced_comfy_role = Some(WorkflowRole::Edit);
+                        forced_comfy_source = target_imgs.first().cloned();
+                        edit_extra_sources = target_imgs.into_iter().skip(1).collect();
+                    }
                     *prompt = parsed.body;
                 }
                 "/describe" | "/critique" | "/reverse-prompt" => {
@@ -557,10 +891,10 @@ impl JinraiApp {
                         format!("/storyboard {}", req.concept)
                     };
                 }
-                "/draft-prompt" => {
+                "/draft-image-prompt" => {
                     let parsed = match parse_comfy_multiline_command(
                         prompt,
-                        "/draft-prompt",
+                        "/draft-image-prompt",
                         &self.comfy.workflows,
                     ) {
                         Ok(p) => p,
@@ -1364,6 +1698,7 @@ impl JinraiApp {
                                 reply_turn_kind: TurnKind::Report,
                                 consume_vision_images: false,
                                 fresh_vision_context: false,
+                                ..Default::default()
                             });
                         }
                         "/vim" => {
@@ -1459,6 +1794,7 @@ impl JinraiApp {
                                         reply_turn_kind: TurnKind::Report,
                                         consume_vision_images: false,
                                         fresh_vision_context: false,
+                                        ..Default::default()
                                     });
                                 }
                                 GrammarCommand::CheckDefault => {
@@ -1596,13 +1932,14 @@ impl JinraiApp {
                                 reply_turn_kind: TurnKind::Report,
                                 consume_vision_images: false,
                                 fresh_vision_context: false,
+                                ..Default::default()
                             });
                         }
                         "/font" => {
                             self.toggle_font_modal(Some(window), cx);
                             return None;
                         }
-                        "/zen" => {
+                        "/shosai" => {
                             self.toggle_zen_mode(window, cx);
                             return None;
                         }
@@ -1775,6 +2112,10 @@ impl JinraiApp {
             reply_turn_kind,
             consume_vision_images,
             fresh_vision_context,
+            forced_comfy_role,
+            forced_comfy_source,
+            edit_resolution_override,
+            edit_extra_sources,
         })
     }
 }

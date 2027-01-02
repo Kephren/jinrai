@@ -366,20 +366,41 @@ impl JinraiApp {
                                 IconName::Leaf
                             }))
                             .tooltip(sc_hint(if self.layout.zen_mode {
-                                "Return from Zen Mode (Ctrl+Alt+Z / F11)"
+                                "Return from Shosai (書斎) Mode (Ctrl+Alt+Z / F11)"
                             } else {
-                                "Focus / Zen Writing Mode (Ctrl+Alt+Z / F11)"
+                                "Shosai (書斎) Writing Mode (Ctrl+Alt+Z / F11)"
                             }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_zen_mode(window, cx);
+                            }));
+                        let kobo_btn = Button::new("top-bar-kobo-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::PencilSparkles))
+                            .tooltip(sc_hint(if self.layout.kobo_mode {
+                                "Return from Kōbō (工房) Mode (Ctrl+Alt+K)"
+                            } else {
+                                "Kōbō (工房) Media Mode — Mask, Outpaint, Crop, Cutout, Edit (Ctrl+Alt+K)"
+                            }))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_kobo_mode(window, cx);
                             }));
                         let doc_btn = Button::new("toggle-doc")
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::PanelRight))
-                            .tooltip(sc_hint(control_tooltip("toggle-doc")))
+                            .tooltip(sc_hint(if self.layout.kobo_mode {
+                                "Toggle Kōbō Inspector & Prompt Dock (Alt+D)"
+                            } else {
+                                control_tooltip("toggle-doc")
+                            }))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_doc_column(cx);
+                                if this.layout.kobo_mode {
+                                    this.kobo.inspector_open = !this.kobo.inspector_open;
+                                    cx.notify();
+                                } else {
+                                    this.toggle_doc_column(cx);
+                                }
                             }));
                         let collage_btn = Button::new("toggle-collage-btn")
                             .outline()
@@ -398,7 +419,16 @@ impl JinraiApp {
                             } else {
                                 zen_btn
                             })
-                            .child(if self.layout.doc_col_open {
+                            .child(if self.layout.kobo_mode {
+                                kobo_btn.primary()
+                            } else {
+                                kobo_btn
+                            })
+                            .child(if if self.layout.kobo_mode {
+                                self.kobo.inspector_open
+                            } else {
+                                self.layout.doc_col_open
+                            } {
                                 doc_btn.primary()
                             } else {
                                 doc_btn
@@ -741,16 +771,18 @@ impl JinraiApp {
         let bar_mode = self.layout.model_bar_mode;
         let is_comfy_bar = bar_mode.is_comfy();
         let (mode_badge_icon, mode_badge_label, mode_badge_inner_id) = match bar_mode {
-            ModelBarMode::Llm => (IconName::MessageSquareText, "Chat", "llm-bar-mode-badge"),
-            ModelBarMode::Comfy => (IconName::Paintbrush, "Create", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyEdit => (IconName::Pencil, "Edit", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyPose => (IconName::Focus, "Pose", "comfy-bar-mode-badge"),
-            ModelBarMode::ComfyUpscale => (IconName::Scaling, "Upscale", "comfy-bar-mode-badge"),
+            ModelBarMode::Llm => (Icon::new(IconName::MessageSquareText), "Chat", "llm-bar-mode-badge"),
+            ModelBarMode::Comfy => (Icon::new(IconName::Paintbrush), "Create", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyEdit => (Icon::new(IconName::Pencil), "Edit", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyPose => (pose_icon(), "Pose", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyInpaint => (Icon::new(IconName::Brush), "Inpaint", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyCutout => (Icon::new(IconName::Scissors), "Cutout", "comfy-bar-mode-badge"),
+            ModelBarMode::ComfyUpscale => (Icon::new(IconName::Scaling), "Upscale", "comfy-bar-mode-badge"),
         };
         let unified_mode_btn = {
             let next_mode = bar_mode.next();
             let tip = sc_hint(&format!(
-                "Bar mode: {} — click or Alt+X → {}\nChat → Studio (ComfyUI): Create → Edit → Pose → Upscale",
+                "Bar mode: {} — click or Alt+X → {}\nChat → Kōbō (ComfyUI): Create → Edit → Pose → Inpaint → Cutout → Upscale",
                 bar_mode.short_label(),
                 next_mode.short_label()
             ));
@@ -784,7 +816,7 @@ impl JinraiApp {
                     }),
                 )
                 .child(
-                    Icon::new(mode_badge_icon)
+                    mode_badge_icon
                         .size_3p5()
                         .text_color(theme.primary),
                 )
@@ -812,6 +844,12 @@ impl JinraiApp {
             let (wf_picker_kind, wf_placeholder) = match bar_mode {
                 ModelBarMode::ComfyEdit => (PickerKind::ComfyEditWorkflow, "Edit Workflow…"),
                 ModelBarMode::ComfyPose => (PickerKind::ComfyPoseWorkflow, "Pose Workflow…"),
+                ModelBarMode::ComfyInpaint => {
+                    (PickerKind::ComfyInpaintWorkflow, "Inpaint Workflow…")
+                }
+                ModelBarMode::ComfyCutout => {
+                    (PickerKind::ComfyCutoutWorkflow, "Cutout Workflow…")
+                }
                 ModelBarMode::ComfyUpscale => {
                     (PickerKind::ComfyUpscaleWorkflow, "Upscale Workflow…")
                 }
@@ -829,6 +867,8 @@ impl JinraiApp {
                 .unwrap_or_else(|| format!("Select ComfyUI {mode_badge_label} workflow JSON template"));
             let is_create_bar = matches!(bar_mode, ModelBarMode::Comfy | ModelBarMode::ComfyPose);
             let is_edit_bar = bar_mode == ModelBarMode::ComfyEdit;
+            let is_inpaint_bar = bar_mode == ModelBarMode::ComfyInpaint;
+            let is_cutout_bar = bar_mode == ModelBarMode::ComfyCutout;
             let is_upscale_bar = bar_mode == ModelBarMode::ComfyUpscale;
             return div()
                 .id("jinrai-comfy-bar")
@@ -1090,139 +1130,141 @@ impl JinraiApp {
                                     ),
                             )
                         })
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("comfy-steps-auto-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Footprints))
-                                        .tooltip("Sampling steps (saved per workflow) — click to reset to Auto (✦)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.reset_comfy_steps(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-steps-select-wrap")
-                                        .w(px(66.))
-                                        .flex_shrink_0()
-                                        .tooltip(|window, cx| {
-                                            build_tooltip(
-                                                "Sampling steps override (✦ = workflow default)",
-                                                window,
+                        .when(!is_cutout_bar, |bar| {
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-steps-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Footprints))
+                                            .tooltip("Sampling steps (saved per workflow) — click to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_comfy_steps(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("comfy-steps-select-wrap")
+                                            .w(px(66.))
+                                            .flex_shrink_0()
+                                            .tooltip(|window, cx| {
+                                                build_tooltip(
+                                                    "Sampling steps override (✦ = workflow default)",
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .child(
+                                                Select::new(&self.comfy.steps_select)
+                                                    .id("comfy-bar-steps-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Sampling steps")
+                                                    .menu_width(self.select_menu_width(108.)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-cfg-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Gauge))
+                                            .tooltip("CFG scale (saved per workflow) — click to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_comfy_cfg(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("comfy-cfg-select-wrap")
+                                            .w(px(72.))
+                                            .flex_shrink_0()
+                                            .tooltip(|window, cx| {
+                                                build_tooltip(
+                                                    "CFG guidance scale override (✦ = workflow default)",
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .child(
+                                                Select::new(&self.comfy.cfg_select)
+                                                    .id("comfy-bar-cfg-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("CFG scale")
+                                                    .menu_width(self.select_menu_width(112.)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-sampler-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Shuffle))
+                                            .tooltip("Sampler (saved per workflow) — click to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reset_comfy_sampler(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div().w(px(96.)).flex_shrink_0().child(
+                                            self.render_picker_trigger(
+                                                PickerKind::ComfySampler,
+                                                "comfy-sampler-select",
+                                                AUTO_SYMBOL,
+                                                false,
                                                 cx,
-                                            )
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.steps_select)
-                                                .id("comfy-bar-steps-select")
-                                                .small()
-                                                .text_base()
-                                                .accessibility_label("Sampling steps")
-                                                .menu_width(self.select_menu_width(108.)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("comfy-cfg-auto-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Gauge))
-                                        .tooltip("CFG scale (saved per workflow) — click to reset to Auto (✦)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.reset_comfy_cfg(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-cfg-select-wrap")
-                                        .w(px(72.))
-                                        .flex_shrink_0()
-                                        .tooltip(|window, cx| {
-                                            build_tooltip(
-                                                "CFG guidance scale override (✦ = workflow default)",
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.cfg_select)
-                                                .id("comfy-bar-cfg-select")
-                                                .small()
-                                                .text_base()
-                                                .accessibility_label("CFG scale")
-                                                .menu_width(self.select_menu_width(112.)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("comfy-sampler-auto-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Shuffle))
-                                        .tooltip("Sampler (saved per workflow) — click to reset to Auto (✦)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reset_comfy_sampler(cx);
-                                        })),
-                                )
-                                .child(
-                                    div().w(px(96.)).flex_shrink_0().child(
-                                        self.render_picker_trigger(
-                                            PickerKind::ComfySampler,
-                                            "comfy-sampler-select",
-                                            AUTO_SYMBOL,
-                                            false,
-                                            cx,
+                                            ),
                                         ),
                                     ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("comfy-scheduler-auto-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Spline))
-                                        .tooltip("Scheduler (saved per workflow) — click to reset to Auto (✦)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reset_comfy_scheduler(cx);
-                                        })),
-                                )
-                                .child(
-                                    div().w(px(86.)).flex_shrink_0().child(
-                                        self.render_picker_trigger(
-                                            PickerKind::ComfyScheduler,
-                                            "comfy-scheduler-select",
-                                            AUTO_SYMBOL,
-                                            false,
-                                            cx,
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comfy-scheduler-auto-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Spline))
+                                            .tooltip("Scheduler (saved per workflow) — click to reset to Auto (✦)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reset_comfy_scheduler(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div().w(px(86.)).flex_shrink_0().child(
+                                            self.render_picker_trigger(
+                                                PickerKind::ComfyScheduler,
+                                                "comfy-scheduler-select",
+                                                AUTO_SYMBOL,
+                                                false,
+                                                cx,
+                                            ),
                                         ),
                                     ),
-                                ),
-                        )
-                        .when(is_create_bar || is_edit_bar, |bar| {
+                            )
+                        })
+                        .when(is_create_bar || is_edit_bar || is_inpaint_bar, |bar| {
                             let (eff_neg, neg_src) = self.effective_negative_prompt_display();
                             let neg_supported = self.active_bar_workflow_summary().is_none()
                                 || self.active_workflow_supports_negative();
@@ -1862,6 +1904,26 @@ impl JinraiApp {
                                                         .accessibility_label("Deck scope")
                                                         .menu_width(self.select_menu_width(160.)),
                                                 ),
+                                        )
+                                        .when(
+                                            matches!(self.deck.scope, DeckScope::Session | DeckScope::All),
+                                            |r| {
+                                                let stacked = self.deck.gallery_stacked;
+                                                r.child({
+                                                    let b = Button::new("deck-gallery-stack-btn")
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::Layers))
+                                                        .tooltip(if stacked {
+                                                            "Stacked view (every branch tip) — click for Flat all steps"
+                                                        } else {
+                                                            "Flat view (all steps) — click to Stack edit chains"
+                                                        })
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.toggle_gallery_stacked_mode(cx);
+                                                        }));
+                                                    if stacked { b.primary() } else { b.outline() }
+                                                })
+                                            },
                                         )
                                         .child(deck_import_btn)
                                         .child(deck_refresh_btn)

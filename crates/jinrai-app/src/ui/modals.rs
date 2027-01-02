@@ -272,28 +272,48 @@ impl JinraiApp {
             .clamp(280.0 * font_scale, 760.0)
             .min(max_vp_w);
 
-        let default_list_h = (280.0 * font_scale)
-            .clamp(220.0, 420.0)
+        let is_gallery_ref_picker = matches!(
+            kind,
+            PickerKind::EditGalleryRef | PickerKind::PoseGalleryRef | PickerKind::VisionGalleryRef
+        );
+        let row_est_h = if is_gallery_ref_picker { 54.0 } else { 28.0 } * font_scale;
+        let default_list_h = (if is_gallery_ref_picker { 340.0 } else { 280.0 } * font_scale)
+            .clamp(220.0, 440.0)
             .min((max_vp_h - 92.0).max(120.0));
         let estimated_auto_h =
-            (88.0 + (total.clamp(1, 9) as f32 * (28.0 * font_scale))).clamp(200.0, default_list_h + 88.0);
+            (88.0 + (total.clamp(1, 7) as f32 * row_est_h)).clamp(200.0, default_list_h + 88.0);
         let custom_size = self.overlays.picker_custom_sizes.get(&kind).copied();
         let popup_w = custom_size.map(|(w, _)| w).unwrap_or(auto_w).min(max_vp_w);
         let custom_h = custom_size.map(|(_, h)| h.min(max_vp_h));
 
-        let (anchor_pos, anchor) = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+        let effective_opens_above = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            let pop_h = custom_h.unwrap_or(estimated_auto_h);
+            let space_above = f32::from(bounds.origin.y) - 8.0;
+            let space_below = vp_size.1 - f32::from(bounds.bottom()) - 8.0;
             if kind.opens_above() {
+                space_above >= pop_h || space_above >= space_below
+            } else {
+                space_below < pop_h && space_above > space_below
+            }
+        } else {
+            kind.opens_above()
+        };
+
+        let (anchor_pos, anchor) = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            let max_x = (vp_size.0 - popup_w - 8.0).max(8.0);
+            let ax = px(f32::from(bounds.origin.x).clamp(8.0, max_x));
+            if effective_opens_above {
                 (
-                    point(bounds.origin.x, (bounds.origin.y - px(4.)).max(px(8.))),
+                    point(ax, (bounds.origin.y - px(4.)).max(px(8.))),
                     Anchor::BottomLeft,
                 )
             } else {
                 (
-                    point(bounds.origin.x, bounds.bottom() + px(4.)),
+                    point(ax, bounds.bottom() + px(4.)),
                     Anchor::TopLeft,
                 )
             }
-        } else if kind.opens_above() {
+        } else if effective_opens_above {
             (point(px(320.), px(520.)), Anchor::BottomLeft)
         } else {
             (point(px(140.), px(96.)), Anchor::TopLeft)
@@ -322,6 +342,16 @@ impl JinraiApp {
                     .child("No matching items"),
             );
         } else {
+            let already_staged_gallery: Vec<PathBuf> = if is_gallery_ref_picker {
+                match kind {
+                    PickerKind::EditGalleryRef => self.all_staged_edit_images(),
+                    PickerKind::PoseGalleryRef => self.comfy.posing_source_images.clone(),
+                    PickerKind::VisionGalleryRef => self.prompt.vision_images.clone(),
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
             for (idx, item) in self.overlays.picker_filtered.iter().enumerate() {
                 let item = item.clone();
                 let item_click = item.clone();
@@ -413,39 +443,164 @@ impl JinraiApp {
                 row = row.tooltip(move |window, cx| {
                     build_tooltip(row_tip.as_ref(), window, cx)
                 });
-                rows = rows.child(
-                    row.child(
+                if is_gallery_ref_picker {
+                    let raw = item.as_ref().trim_start_matches("✓ ").trim();
+                    let fname_key = raw.rsplit(" · ").next().unwrap_or(raw).trim();
+                    let deck_hit = self
+                        .deck
+                        .items
+                        .iter()
+                        .find(|it| !it.in_trash && it.filename == fname_key && it.path.is_file());
+                    let desc_hit = self
+                        .prompt
+                        .session_images
+                        .iter()
+                        .find(|d| d.filename == fname_key)
+                        .or_else(|| find_session_image_by_hint(raw, &self.prompt.session_images));
+                    let thumb_src: Option<PathBuf> = deck_hit
+                        .map(|it| it.thumb_path.clone().unwrap_or_else(|| it.path.clone()))
+                        .or_else(|| desc_hit.map(|d| PathBuf::from(&d.path)))
+                        .filter(|p| p.is_file());
+                    let staged = deck_hit
+                        .is_some_and(|it| already_staged_gallery.contains(&it.path));
+                    let alt_text = desc_hit
+                        .map(|d| d.slug.clone())
+                        .unwrap_or_else(|| fname_key.to_string());
+                    let filename_str = deck_hit
+                        .map(|it| it.filename.clone())
+                        .or_else(|| desc_hit.map(|d| d.filename.clone()))
+                        .unwrap_or_else(|| fname_key.to_string());
+                    let meta_str = if let Some(d) = desc_hit {
+                        match d.time_hhmm.as_deref() {
+                            Some(ts) => format!("{} · {ts}", d.role),
+                            None => d.role.clone(),
+                        }
+                    } else if let Some(it) = deck_hit
+                        && !it.meta.workflow.is_empty()
+                    {
+                        it.meta.workflow.clone()
+                    } else {
+                        String::new()
+                    };
+                    let sub_fg = if selected {
+                        theme.primary_foreground.opacity(0.82)
+                    } else {
+                        theme.muted_foreground
+                    };
+                    let mut g_row = row.py(px(4.0));
+                    if let Some(tp) = thumb_src {
+                        g_row = g_row.child(
+                            img(tp)
+                                .w(rems(2.75))
+                                .h(rems(2.75))
+                                .flex_shrink_0()
+                                .rounded_sm()
+                                .object_fit(gpui_kit::gpui::ObjectFit::Cover),
+                        );
+                    }
+                    g_row = g_row.child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_base()
-                            .truncate()
-                            .text_color(text_fg)
-                            .child(item),
-                    )
-                    .when(is_online, |el| {
-                        el.child(
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap_0()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "picker-gallery-alt-{idx}"
+                                            )))
+                                            .test_support()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_base()
+                                            .line_height(relative(1.2))
+                                            .font_medium()
+                                            .text_color(text_fg)
+                                            .child(alt_text),
+                                    )
+                                    .when(!meta_str.is_empty(), |r| {
+                                        r.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .line_height(relative(1.2))
+                                                .text_color(sub_fg)
+                                                .child(meta_str),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "picker-gallery-filename-{idx}"
+                                    )))
+                                    .test_support()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_base()
+                                    .line_height(relative(1.15))
+                                    .text_color(sub_fg)
+                                    .child(filename_str),
+                            ),
+                    );
+                    if staged {
+                        g_row = g_row.child(
+                            Icon::new(IconName::Check)
+                                .xsmall()
+                                .text_color(text_fg),
+                        );
+                    }
+                    rows = rows.child(g_row);
+                } else {
+                    rows = rows.child(
+                        row.child(
                             div()
-                                .id(SharedString::from(format!("picker-online-icon-{idx}")))
-                                .test_support()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .child(
-                                    Icon::new(IconName::Globe)
-                                        .xsmall()
-                                        .text_color(globe_color),
-                                ),
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .truncate()
+                                .text_color(text_fg)
+                                .child(item),
                         )
-                    })
-                    .when(is_current, |el| {
-                        el.child(Icon::new(IconName::Check).xsmall().text_color(text_fg))
-                    }),
-                );
+                        .when(is_online, |el| {
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!("picker-online-icon-{idx}")))
+                                    .test_support()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Icon::new(IconName::Globe)
+                                            .xsmall()
+                                            .text_color(globe_color),
+                                    ),
+                            )
+                        })
+                        .when(is_current, |el| {
+                            el.child(Icon::new(IconName::Check).xsmall().text_color(text_fg))
+                        }),
+                    );
+                }
             }
         }
 
-        let opens_above = kind.opens_above();
+        let opens_above = effective_opens_above;
         let v_edge = if opens_above {
             LexiconResizeEdge::Top
         } else {
@@ -1882,62 +2037,6 @@ impl JinraiApp {
 
     /// Unified Providers & Credentials Modal (Alt+A = LLM Providers tab, Alt+G = ComfyUI / Diffusion tab).
     pub(crate) fn render_comfy_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let prov_profile_trigger = self.render_picker_trigger(
-            PickerKind::ProviderEditProfile,
-            "provider-profile-select",
-            "Select provider…",
-            true,
-            cx,
-        );
-        let prov_add_preset_trigger = self.render_picker_trigger(
-            PickerKind::ProviderAddPreset,
-            "provider-add-preset-select",
-            "+ Add Preset…",
-            false,
-            cx,
-        );
-        let prov_protocol_trigger = self.render_picker_trigger(
-            PickerKind::ProviderProtocol,
-            "provider-protocol-select",
-            "Select protocol…",
-            true,
-            cx,
-        );
-        let prov_timeout_trigger = self.render_picker_trigger(
-            PickerKind::ProviderTimeout,
-            "provider-timeout-select",
-            "Auto",
-            true,
-            cx,
-        );
-        let comfy_profile_trigger = self.render_picker_trigger(
-            PickerKind::ComfyEditProfile,
-            "comfy-profile-select",
-            "Select ComfyUI server…",
-            true,
-            cx,
-        );
-        let comfy_add_preset_trigger = self.render_picker_trigger(
-            PickerKind::ComfyAddPreset,
-            "comfy-add-preset-select",
-            "+ Add Preset…",
-            false,
-            cx,
-        );
-        let comfy_auth_trigger = self.render_picker_trigger(
-            PickerKind::ComfyAuthMode,
-            "comfy-auth-select",
-            "None",
-            true,
-            cx,
-        );
-        let comfy_timeout_trigger = self.render_picker_trigger(
-            PickerKind::ComfyTimeout,
-            "comfy-timeout-select",
-            "Auto",
-            true,
-            cx,
-        );
         let theme = cx.theme().clone();
         let global_on = self.config.providers.global_online;
         let online_amber: Hsla = rgb(0xf59e0b).into();
@@ -1945,6 +2044,8 @@ impl JinraiApp {
         let is_comfy_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUi;
         let is_comfy_edit_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyEdit;
         let is_comfy_pose_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyPose;
+        let is_comfy_inpaint_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyInpaint;
+        let is_comfy_cutout_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyCutout;
         let is_comfy_upscale_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUpscale;
         let is_semantic_tab = self.llm.providers_modal_tab == ProvidersModalTab::Semantic;
 
@@ -1954,33 +2055,6 @@ impl JinraiApp {
             .map(|p| display_tilde_path(p))
             .unwrap_or_else(|| display_config_subpath("comfy-workflows"));
 
-        let edited_prov_live = {
-            let mut p = self
-                .config
-                .providers
-                .find_by_id(&self.llm.provider_edit_id)
-                .cloned()
-                .unwrap_or_default();
-            let u = self.llm.provider_url_input.read(cx).value().trim().to_string();
-            if !u.is_empty() {
-                p.base_url = u;
-            }
-            p
-        };
-        let edited_auth_kind = provider_browser_auth_kind(&edited_prov_live);
-        let edited_console_url = provider_console_key_url(&edited_prov_live);
-        let edited_oauth_connected = self
-            .llm.secrets
-            .oauth_record(&self.llm.provider_edit_id)
-            .map(|r| r.is_connected())
-            .unwrap_or(false);
-        let edited_is_local = is_local_or_lan_url(&edited_prov_live.base_url);
-        let comfy_url_is_local = is_local_or_lan_url(self.comfy.url_input.read(cx).value().trim());
-        let secrets_hint = self
-            .llm.secrets_path
-            .as_ref()
-            .map(|p| display_tilde_path(p))
-            .unwrap_or_else(|| display_config_subpath("secrets.toml"));
 
         div()
             .id("jinrai-comfy-backdrop")
@@ -2071,161 +2145,7 @@ impl JinraiApp {
                                         })),
                                 ),
                         )
-                    .child(
-                        div()
-                            .id("providers-modal-tab-bar")
-                            .test_support()
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1p5()
-                            .pb_1p5()
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child({
-                                let b = Button::new("providers-tab-llm")
-                                    .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::MessageSquareText))
-                                    .label("Chat")
-                                    .tooltip(sc_hint("Chat & Vision Providers (LLM): Ollama, llama-server, LM Studio, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.llm.providers_modal_tab = ProvidersModalTab::Llm;
-                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                        let eid = this.llm.provider_edit_id.clone();
-                                        this.load_provider_into_editor(&eid, window, cx);
-                                        this.start_provider_discovery(DiscoveryTargetKind::Llm, false, cx);
-                                    }));
-                                if is_llm_tab { b.primary() } else { b.outline() }
-                            })
-                            .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
-                            .child(
-                                div()
-                                    .id("providers-tab-studio-group")
-                                    .test_support()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .pr_0p5()
-                                            .text_base()
-                                            .font_medium()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Studio (ComfyUI):"),
-                                    )
-                                    .child({
-                                        let b = Button::new("providers-tab-comfy")
-                                            .large().h(px(28.)).px_2()
-                                            .icon(Icon::new(IconName::Paintbrush))
-                                            .label("Create")
-                                            .tooltip(sc_hint("Studio · ComfyUI Servers & Image Create workflows (Alt+G)\nServers, limits, workflows & output folder"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_current_provider_edit(cx);
-                                                if matches!(
-                                                    this.llm.providers_modal_tab,
-                                                    ProvidersModalTab::ComfyEdit
-                                                        | ProvidersModalTab::ComfyPose
-                                                        | ProvidersModalTab::ComfyUpscale
-                                                ) {
-                                                    this.persist_active_comfy_workflow_profile();
-                                                }
-                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
-                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                                this.reload_comfy_workflows(cx);
-                                                this.apply_active_comfy_workflow_profile();
-                                                this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
-                                            }));
-                                        if is_comfy_tab { b.primary() } else { b.outline() }
-                                    })
-                                    .child({
-                                        let b = Button::new("providers-tab-comfy-edit")
-                                            .large().h(px(28.)).px_2()
-                                            .icon(Icon::new(IconName::Pencil))
-                                            .label("Edit")
-                                            .tooltip("Studio · ComfyUI Image Edit workflows\ne.g. Qwen-Image-Edit, resolution & defaults")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_current_provider_edit(cx);
-                                                if matches!(
-                                                    this.llm.providers_modal_tab,
-                                                    ProvidersModalTab::ComfyUi
-                                                        | ProvidersModalTab::ComfyPose
-                                                        | ProvidersModalTab::ComfyUpscale
-                                                ) {
-                                                    this.persist_active_comfy_workflow_profile();
-                                                }
-                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyEdit;
-                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                                this.reload_comfy_workflows(cx);
-                                                this.apply_active_comfy_workflow_profile();
-                                            }));
-                                        if is_comfy_edit_tab { b.primary() } else { b.outline() }
-                                    })
-                                    .child({
-                                        let b = Button::new("providers-tab-comfy-pose")
-                                            .large().h(px(28.)).px_2()
-                                            .icon(Icon::new(IconName::Focus))
-                                            .label("Pose")
-                                            .tooltip("Studio · ComfyUI Image Pose workflows\ne.g. Qwen-Pose ({SUBJECT}), aspect, MP & defaults")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_current_provider_edit(cx);
-                                                if matches!(
-                                                    this.llm.providers_modal_tab,
-                                                    ProvidersModalTab::ComfyUi
-                                                        | ProvidersModalTab::ComfyEdit
-                                                        | ProvidersModalTab::ComfyUpscale
-                                                ) {
-                                                    this.persist_active_comfy_workflow_profile();
-                                                }
-                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyPose;
-                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                                this.reload_comfy_workflows(cx);
-                                                this.apply_active_comfy_workflow_profile();
-                                            }));
-                                        if is_comfy_pose_tab { b.primary() } else { b.outline() }
-                                    })
-                                    .child({
-                                        let b = Button::new("providers-tab-comfy-upscale")
-                                            .large().h(px(28.)).px_2()
-                                            .icon(Icon::new(IconName::Scaling))
-                                            .label("Upscale")
-                                            .tooltip("Studio · ComfyUI Image Upscale workflows\ne.g. SeedVR2, Hybrid Upscale & scale defaults")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_current_provider_edit(cx);
-                                                if matches!(
-                                                    this.llm.providers_modal_tab,
-                                                    ProvidersModalTab::ComfyUi
-                                                        | ProvidersModalTab::ComfyEdit
-                                                        | ProvidersModalTab::ComfyPose
-                                                ) {
-                                                    this.persist_active_comfy_workflow_profile();
-                                                }
-                                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyUpscale;
-                                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                                this.reload_comfy_workflows(cx);
-                                                this.apply_active_comfy_workflow_profile();
-                                            }));
-                                        if is_comfy_upscale_tab { b.primary() } else { b.outline() }
-                                    }),
-                            )
-                            .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
-                            .child({
-                                let b = Button::new("providers-tab-semantic")
-                                    .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Search))
-                                    .label("Semantic")
-                                    .tooltip("100% offline CPU Semantic Search\n0 MB VRAM & local vector caches")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_current_provider_edit(cx);
-                                        this.llm.providers_modal_tab = ProvidersModalTab::Semantic;
-                                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
-                                        this.refresh_semantic_index_stats(cx);
-                                    }));
-                                if is_semantic_tab { b.primary() } else { b.outline() }
-                            }),
-                    )
+                    .child(self.render_providers_modal_tab_bar(cx))
                     .child({
                         let (tab_heading, tab_desc) = match self.llm.providers_modal_tab {
                             ProvidersModalTab::Llm => (
@@ -2233,19 +2153,27 @@ impl JinraiApp {
                                 "Conversation, writing, Workspace edits, and Vision",
                             ),
                             ProvidersModalTab::ComfyUi => (
-                                "Studio · ComfyUI Server & Create",
+                                "Kōbō · ComfyUI Server & Create",
                                 "Powers /create-image, /draw-image, and Re-render",
                             ),
                             ProvidersModalTab::ComfyEdit => (
-                                "Studio · ComfyUI Edit",
-                                "Powers /edit-image and Image Edit",
+                                "Kōbō · ComfyUI Edit (1–4 refs)",
+                                "Powers /edit-image and multi-reference Image Edit",
                             ),
                             ProvidersModalTab::ComfyPose => (
-                                "Studio · ComfyUI Pose",
+                                "Kōbō · ComfyUI Pose",
                                 "Powers /pose-image and Pose Subject",
                             ),
+                            ProvidersModalTab::ComfyInpaint => (
+                                "Kōbō · ComfyUI Inpaint & Outpaint",
+                                "Powers /inpaint-image, /outpaint-image, and Kōbō Mask/Outpaint canvas",
+                            ),
+                            ProvidersModalTab::ComfyCutout => (
+                                "Kōbō · ComfyUI Background Cutout",
+                                "Powers /cutout-image for transparent RGBA PNGs (BiRefNet / RMBG)",
+                            ),
                             ProvidersModalTab::ComfyUpscale => (
-                                "Studio · ComfyUI Upscale",
+                                "Kōbō · ComfyUI Upscale",
                                 "Powers /upscale-image and Upscale",
                             ),
                             ProvidersModalTab::Semantic => (
@@ -2293,6 +2221,8 @@ impl JinraiApp {
                                         is_comfy_tab
                                             || is_comfy_edit_tab
                                             || is_comfy_pose_tab
+                                            || is_comfy_inpaint_tab
+                                            || is_comfy_cutout_tab
                                             || is_comfy_upscale_tab,
                                         |el| {
                                             let drop_primary = theme.primary;
@@ -2322,2372 +2252,25 @@ impl JinraiApp {
                                     .flex_col()
                                     .gap_2()
                     .when(is_llm_tab, |el| {
-                        let edited_prov_obj = self
-                            .config
-                            .providers
-                            .find_by_id(&self.llm.provider_edit_id)
-                            .cloned()
-                            .unwrap_or_else(|| self.active_llm_provider());
-                        let standard_cloud = is_standard_cloud_preset(&edited_prov_obj);
-                        let show_advanced = !standard_cloud || self.llm.provider_advanced_open;
-                        let setup_guide = provider_setup_guide(&edited_prov_obj);
-                        let live_key_val = self.llm.provider_key_input.read(cx).value().to_string();
-                        let key_mismatch =
-                            detect_api_key_provider_mismatch(&edited_prov_obj, &live_key_val);
-                        let llm_idx = self
-                            .config
-                            .providers
-                            .llm
-                            .iter()
-                            .position(|p| p.id == self.llm.provider_edit_id)
-                            .unwrap_or(0);
-                        let llm_count = self.config.providers.llm.len();
-                        let is_default_llm =
-                            self.config.providers.default_llm_id == self.llm.provider_edit_id;
-                        let _ = &secrets_hint;
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Provider"),
-                                )
-                                .child(div().flex_1().min_w_0().child(prov_profile_trigger))
-                                .child(
-                                    Button::new("provider-move-up-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .disabled(llm_idx == 0)
-                                        .icon(Icon::new(IconName::ChevronUp))
-                                        .tooltip("Move provider up in list")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.move_edited_llm_provider(-1, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("provider-move-down-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .disabled(llm_idx + 1 >= llm_count)
-                                        .icon(Icon::new(IconName::ChevronDown))
-                                        .tooltip("Move provider down in list")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.move_edited_llm_provider(1, cx);
-                                        })),
-                                )
-                                .child({
-                                    let btn = Button::new("provider-default-btn")
-                                        .xsmall()
-                                        .icon(Icon::new(if is_default_llm {
-                                            IconName::StarFill
-                                        } else {
-                                            IconName::Star
-                                        }))
-                                        .tooltip(if is_default_llm {
-                                            "Default LLM provider for new sessions"
-                                        } else {
-                                            "Set as default LLM provider for new sessions"
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_edited_llm_as_default(cx);
-                                        }));
-                                    if is_default_llm { btn.primary() } else { btn.outline() }
-                                })
-                                .child(div().w(px(144.)).child(prov_add_preset_trigger))
-                                .child(
-                                    Button::new("provider-delete-btn")
-                                        .danger()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::Flame))
-                                        .label("Delete")
-                                        .tooltip("Permanently delete this provider profile")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.request_delete_edited_provider(cx);
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(theme.secondary.opacity(0.65))
-                                .border_1()
-                                .border_color(theme.border.opacity(0.8))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_base()
-                                        .text_color(theme.foreground.opacity(0.9))
-                                        .child(setup_guide),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .text_base()
-                                        .bg(theme.background)
-                                        .text_color(if edited_is_local {
-                                            theme.primary
-                                        } else {
-                                            online_amber
-                                        })
-                                        .child(if edited_is_local {
-                                            "Local / LAN"
-                                        } else {
-                                            "Cloud"
-                                        }),
-                                ),
-                        )
-                        .when(
-                            matches!(edited_auth_kind, BrowserAuthKind::OpenRouterPkce),
-                            |el2| {
-                                el2.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Quick Sign-In"),
-                                        )
-                                        .child(
-                                            Button::new("provider-browser-signin-btn")
-                                                .primary()
-                                                .large().h(px(28.)).px_2()
-                                                .icon(Icon::new(if self.llm.provider_oauth_in_flight {
-                                                    IconName::X
-                                                } else {
-                                                    IconName::Globe
-                                                }))
-                                                .label(if self.llm.provider_oauth_in_flight {
-                                                    "Cancel Sign-In"
-                                                } else {
-                                                    "Sign in with OpenRouter"
-                                                })
-                                                .tooltip("Connect your OpenRouter account in one click via browser")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.start_provider_browser_auth(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("or paste an API key below"),
-                                        ),
-                                )
-                            },
-                        )
-                        .when(edited_prov_obj.protocol != LlmProtocol::Ollama, |el2| {
-                            el2.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .w(px(108.))
-                                            .flex_shrink_0()
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child("API Key"),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Input::new(&self.llm.provider_key_input)
-                                                .id("provider-key-input")
-                                                .aria_label("Provider API Key")
-                                                .text_base(),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("provider-key-paste-btn")
-                                            .outline()
-                                            .large().h(px(28.)).px_2()
-                                            .label("Paste")
-                                            .tooltip("Paste API key from clipboard\nTrims extra spaces and quotes")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                if let Some(clip) = cx.read_from_clipboard()
-                                                    && let Some(txt) = clip.text()
-                                                {
-                                                    let clean = txt
-                                                        .trim()
-                                                        .trim_matches(['"', '\''])
-                                                        .to_string();
-                                                    this.llm.provider_key_input.update(cx, |inp, cx| {
-                                                        inp.set_value(clean, window, cx);
-                                                    });
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("provider-key-reveal")
-                                            .outline()
-                                            .large().h(px(28.)).px_2()
-                                            .label(if self.llm.provider_key_revealed {
-                                                "Hide"
-                                            } else {
-                                                "Show"
-                                            })
-                                            .tooltip("Toggle API key visibility")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.llm.provider_key_revealed =
-                                                    !this.llm.provider_key_revealed;
-                                                let masked = !this.llm.provider_key_revealed;
-                                                this.llm.provider_key_input.update(cx, |inp, cx| {
-                                                    inp.set_masked(masked, window, cx);
-                                                });
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .when(edited_console_url.is_some(), |row| {
-                                        row.child(
-                                            Button::new("provider-console-key-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .icon(Icon::new(IconName::ExternalLink))
-                                                .label("Get Key")
-                                                .tooltip("Open this provider's API key page in your browser")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.open_provider_console_keys(cx);
-                                                })),
-                                        )
-                                    }),
-                            )
-                        })
-                        .when_some(key_mismatch, |el2, (target_id, target_name)| {
-                            let move_key = live_key_val.clone();
-                            el2.child(
-                                div()
-                                    .id("provider-key-mismatch-banner")
-                                    .test_support()
-                                    .px_2p5()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .bg(online_amber.opacity(0.14))
-                                    .border_1()
-                                    .border_color(online_amber.opacity(0.6))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .text_color(theme.foreground)
-                                            .child(format!(
-                                                "That key looks like {target_name} rather than {}.",
-                                                edited_prov_obj.name
-                                            )),
-                                    )
-                                    .child(
-                                        Button::new("provider-key-mismatch-switch")
-                                            .primary()
-                                            .large().h(px(28.)).px_2()
-                                            .label(format!("Move to {target_name}"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.switch_provider_to_suggested_preset(
-                                                    target_id,
-                                                    move_key.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Timeout"),
-                                )
-                                .child(div().w(px(164.)).flex_shrink_0().child(prov_timeout_trigger))
-                                .child(
-                                    Button::new("provider-timeout-dec")
-                                        .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("−")
-                                        .tooltip("Decrease timeout to previous preset")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let eid = this.llm.provider_edit_id.clone();
-                                            if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
-                                                let auto_def = p.default_timeout_secs();
-                                                p.timeout_secs = step_timeout_preset(
-                                                    p.timeout_secs,
-                                                    auto_def,
-                                                    LLM_TIMEOUT_PRESETS,
-                                                    -1,
-                                                );
-                                            }
-                                            this.persist_config();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("provider-timeout-inc")
-                                        .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("+")
-                                        .tooltip("Increase timeout to next preset (up to Unlimited)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let eid = this.llm.provider_edit_id.clone();
-                                            if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
-                                                let auto_def = p.default_timeout_secs();
-                                                p.timeout_secs = step_timeout_preset(
-                                                    p.timeout_secs,
-                                                    auto_def,
-                                                    LLM_TIMEOUT_PRESETS,
-                                                    1,
-                                                );
-                                            }
-                                            this.persist_config();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .truncate()
-                                        .child("Per-chunk stream & request"),
-                                ),
-                        )
-                        .when(standard_cloud, |el2| {
-                            el2.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .id("provider-advanced-toggle")
-                                            .test_support()
-                                            .cursor_pointer()
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .hover(|s| s.text_color(theme.foreground))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.llm.provider_advanced_open =
-                                                        !this.llm.provider_advanced_open;
-                                                    cx.notify();
-                                                    cx.stop_propagation();
-                                                }),
-                                            )
-                                            .child(if show_advanced {
-                                                "▾ Advanced settings (Name, Endpoint, OAuth)"
-                                            } else {
-                                                "▸ Advanced settings (Name, Endpoint, OAuth)"
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Keys stay private on this device"),
-                                    ),
-                            )
-                        })
-                        .when(show_advanced, |el2| {
-                            el2.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .w(px(108.))
-                                            .flex_shrink_0()
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Name"),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Input::new(&self.llm.provider_name_input)
-                                                .id("provider-name-input")
-                                                .aria_label("Provider display name")
-                                                .text_base(),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .w(px(108.))
-                                            .flex_shrink_0()
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Protocol"),
-                                    )
-                                    .child(div().flex_1().min_w_0().child(prov_protocol_trigger)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .w(px(108.))
-                                            .flex_shrink_0()
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Base URL"),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Input::new(&self.llm.provider_url_input)
-                                                .id("provider-url-input")
-                                                .aria_label("Provider Base URL")
-                                                .text_base(),
-                                        ),
-                                    )
-                                    .when(edited_is_local, |row| {
-                                        let subnet_prefix = self
-                                            .llm
-                                            .local_subnet
-                                            .as_ref()
-                                            .map(|s| s.prefix.clone());
-                                        row.child(
-                                            Button::new("provider-host-local-btn")
-                                                .outline()
-                                                .large()
-                                                .h(px(28.))
-                                                .px_2()
-                                                .label("localhost")
-                                                .tooltip("Set host to 127.0.0.1 while keeping port & path")
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.apply_host_to_edited_llm_url(
-                                                        "127.0.0.1",
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .when_some(subnet_prefix, |r, prefix| {
-                                            let lbl = format!("LAN ({prefix}…)");
-                                            r.child(
-                                                Button::new("provider-host-lan-btn")
-                                                    .outline()
-                                                    .large()
-                                                    .h(px(28.))
-                                                    .px_2()
-                                                    .label(lbl)
-                                                    .tooltip(format!(
-                                                        "Prefill local LAN subnet ({prefix})\nKeeps port & path"
-                                                    ))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.apply_host_to_edited_llm_url(
-                                                                &prefix,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    )),
-                                            )
-                                        })
-                                    }),
-                            )
-                            .when(
-                                matches!(edited_auth_kind, BrowserAuthKind::GoogleOAuth2Pkce),
-                                |el3| {
-                                    el3.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .w(px(108.))
-                                                    .flex_shrink_0()
-                                                    .text_base()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("OAuth ID"),
-                                            )
-                                            .child(
-                                                div().flex_1().min_w_0().child(
-                                                    Input::new(&self.llm.provider_oauth_client_id_input)
-                                                        .id("provider-oauth-cid-input")
-                                                        .aria_label("Google Desktop OAuth Client ID")
-                                                        .text_base(),
-                                                ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .w(px(108.))
-                                                    .flex_shrink_0()
-                                                    .text_base()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("Client Secret"),
-                                            )
-                                            .child(
-                                                div().flex_1().min_w_0().child(
-                                                    Input::new(
-                                                        &self.llm.provider_oauth_client_secret_input,
-                                                    )
-                                                    .id("provider-oauth-csec-input")
-                                                    .aria_label(
-                                                        "Google Desktop OAuth Client Secret (optional)",
-                                                    )
-                                                    .text_base(),
-                                                ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .w(px(108.))
-                                                    .flex_shrink_0()
-                                                    .text_base()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("Browser Auth"),
-                                            )
-                                            .child(
-                                                Button::new("provider-browser-signin-btn")
-                                                    .outline()
-                                                    .large().h(px(28.)).px_2()
-                                                    .icon(Icon::new(if self.llm.provider_oauth_in_flight {
-                                                        IconName::X
-                                                    } else {
-                                                        IconName::Globe
-                                                    }))
-                                                    .label(if self.llm.provider_oauth_in_flight {
-                                                        "Cancel Sign-In"
-                                                    } else if edited_oauth_connected {
-                                                        "Re-authenticate"
-                                                    } else {
-                                                        "Sign in with Google"
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.start_provider_browser_auth(cx);
-                                                    })),
-                                            )
-                                            .when(edited_oauth_connected, |row| {
-                                                row.child(
-                                                    div()
-                                                        .text_base()
-                                                        .font_semibold()
-                                                        .text_color(theme.primary)
-                                                        .child("Connected ✓"),
-                                                )
-                                                .child(
-                                                    Button::new("provider-oauth-signout-btn")
-                                                        .ghost()
-                                                        .large().h(px(28.)).px_2()
-                                                        .label("Sign Out")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.sign_out_provider_oauth(cx);
-                                                        })),
-                                                )
-                                            }),
-                                    )
-                                },
-                            )
-                        })
-                        .when_some(self.llm.provider_preflight.clone(), |el2, report| {
-                            let billing_url = report.billing_url;
-                            let console_url = report.console_url;
-                            let install_hint = report.local_install_hint;
-                            let any_failed = report.steps.iter().any(|s| s.ok == Some(false));
-                            let mut card = div()
-                                .id("provider-preflight-card")
-                                .test_support()
-                                .p_2()
-                                .rounded_md()
-                                .bg(theme.secondary)
-                                .border_1()
-                                .border_color(if any_failed {
-                                    theme.danger.opacity(0.55)
-                                } else {
-                                    theme.primary.opacity(0.55)
-                                })
-                                .flex()
-                                .flex_col()
-                                .gap_1();
-                            for step in report.steps {
-                                let (glyph, col) = match step.ok {
-                                    Some(true) => ("✓", theme.success),
-                                    Some(false) => ("✕", theme.danger),
-                                    None => ("○", theme.muted_foreground),
-                                };
-                                card = card.child(
-                                    div()
-                                        .flex()
-                                        .items_start()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .w(px(14.))
-                                                .flex_shrink_0()
-                                                .font_semibold()
-                                                .text_base()
-                                                .text_color(col)
-                                                .child(glyph),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(136.))
-                                                .flex_shrink_0()
-                                                .font_semibold()
-                                                .text_base()
-                                                .text_color(theme.foreground)
-                                                .child(step.label),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_base()
-                                                .text_color(if step.ok == Some(false) {
-                                                    theme.foreground
-                                                } else {
-                                                    theme.muted_foreground
-                                                })
-                                                .child(step.detail),
-                                        ),
-                                );
-                            }
-                            if report.needs_online_unlock
-                                || (any_failed && (console_url.is_some() || billing_url.is_some() || install_hint.is_some()))
-                            {
-                                let mut actions = div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .pt_1();
-                                if report.needs_online_unlock {
-                                    actions = actions.child(
-                                        Button::new("provider-unlock-and-test-btn")
-                                            .primary()
-                                            .large().h(px(28.)).px_2()
-                                            .icon(Icon::new(IconName::Globe))
-                                            .label("Unlock Global Online & Test")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.unlock_online_and_test_provider(cx);
-                                            })),
-                                    );
-                                } else {
-                                    if let Some(url) = console_url {
-                                        actions = actions.child(
-                                            Button::new("provider-preflight-keys-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .icon(Icon::new(IconName::ExternalLink))
-                                                .label("Open API Keys")
-                                                .on_click(cx.listener(move |_, _, _, _| {
-                                                    open_external_target(url);
-                                                })),
-                                        );
-                                    }
-                                    if let Some(url) = billing_url {
-                                        actions = actions.child(
-                                            Button::new("provider-preflight-billing-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .icon(Icon::new(IconName::ExternalLink))
-                                                .label("Open Billing")
-                                                .on_click(cx.listener(move |_, _, _, _| {
-                                                    open_external_target(url);
-                                                })),
-                                        );
-                                    }
-                                    if let Some(url) = install_hint {
-                                        actions = actions.child(
-                                            Button::new("provider-preflight-ollama-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .icon(Icon::new(IconName::ExternalLink))
-                                                .label("Download Ollama")
-                                                .on_click(cx.listener(move |_, _, _, _| {
-                                                    open_external_target(url);
-                                                })),
-                                        );
-                                    }
-                                }
-                                card = card.child(actions);
-                            }
-                            el2.child(card)
-                        })
-                        .when(
-                            self.llm.provider_preflight.is_none()
-                                && !self.llm.provider_test_status.is_empty(),
-                            |el2| {
-                                el2.child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme.secondary)
-                                        .text_base()
-                                        .text_color(theme.foreground)
-                                        .child(self.llm.provider_test_status.clone()),
-                                )
-                            },
-                        )
-                        .child(self.render_provider_discovery_card(DiscoveryTargetKind::Llm, cx))
+                        el.child(self.render_providers_llm_tab(cx))
                     })
                     .when(is_comfy_tab, |el| {
-                        let comfy_idx = self
-                            .config
-                            .providers
-                            .comfy
-                            .iter()
-                            .position(|p| p.id == self.comfy.edit_id)
-                            .unwrap_or(0);
-                        let comfy_count = self.config.providers.comfy.len();
-                        let is_default_comfy =
-                            self.config.providers.default_comfy_id == self.comfy.edit_id;
-                        let comfy_subnet_prefix = self
-                            .llm
-                            .local_subnet
-                            .as_ref()
-                            .map(|s| s.prefix.clone());
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Server"),
-                                )
-                                .child(div().flex_1().min_w_0().child(comfy_profile_trigger))
-                                .child(
-                                    Button::new("comfy-move-up-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .disabled(comfy_idx == 0)
-                                        .icon(Icon::new(IconName::ChevronUp))
-                                        .tooltip("Move ComfyUI server up in list")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.move_edited_comfy_provider(-1, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comfy-move-down-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .disabled(comfy_idx + 1 >= comfy_count)
-                                        .icon(Icon::new(IconName::ChevronDown))
-                                        .tooltip("Move ComfyUI server down in list")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.move_edited_comfy_provider(1, cx);
-                                        })),
-                                )
-                                .child({
-                                    let btn = Button::new("comfy-default-btn")
-                                        .xsmall()
-                                        .icon(Icon::new(if is_default_comfy {
-                                            IconName::StarFill
-                                        } else {
-                                            IconName::Star
-                                        }))
-                                        .tooltip(if is_default_comfy {
-                                            "Default ComfyUI server for new sessions"
-                                        } else {
-                                            "Set as default ComfyUI server for new sessions"
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_edited_comfy_as_default(cx);
-                                        }));
-                                    if is_default_comfy { btn.primary() } else { btn.outline() }
-                                })
-                                .child(div().w(px(144.)).child(comfy_add_preset_trigger))
-                                .child(
-                                    Button::new("comfy-delete-btn")
-                                        .danger()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::Flame))
-                                        .label("Delete")
-                                        .tooltip("Permanently delete this ComfyUI server preset")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.request_delete_edited_comfy_profile(cx);
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Name"),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.comfy.name_input)
-                                            .id("comfy-name-input")
-                                            .aria_label("ComfyUI server display name")
-                                            .text_base(),
-                                    ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Server URL"),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.comfy.url_input)
-                                            .id("comfy-url-input")
-                                            .aria_label("ComfyUI Server URL")
-                                            .text_base(),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .text_base()
-                                        .bg(theme.secondary)
-                                        .text_color(if comfy_url_is_local {
-                                            theme.primary
-                                        } else {
-                                            online_amber
-                                        })
-                                        .child(if comfy_url_is_local {
-                                            "Local/LAN"
-                                        } else {
-                                            "External"
-                                        }),
-                                )
-                                .child(
-                                    Button::new("comfy-test-btn")
-                                        .outline()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::RefreshCw))
-                                        .label("Test")
-                                        .tooltip("Save URL, ping /system_stats & inspect GPU VRAM")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_comfy_settings(false, cx);
-                                            this.test_comfy_connection(window, cx);
-                                        })),
-                                ),
-                        )
-                        .when(comfy_url_is_local, |el2| {
-                            el2.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .pl(px(114.))
-                                    .child(
-                                        Button::new("comfy-host-local-btn")
-                                            .outline()
-                                            .large()
-                                            .h(px(28.))
-                                            .px_2()
-                                            .label("localhost")
-                                            .tooltip("Set host to 127.0.0.1 while keeping port")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.apply_host_to_edited_comfy_url(
-                                                    "127.0.0.1",
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .when_some(comfy_subnet_prefix.clone(), |row, prefix| {
-                                        let lbl = format!("LAN ({prefix}…)");
-                                        row.child(
-                                            Button::new("comfy-host-lan-btn")
-                                                .outline()
-                                                .large()
-                                                .h(px(28.))
-                                                .px_2()
-                                                .label(lbl)
-                                                .tooltip(format!(
-                                                    "Prefill your local LAN subnet ({prefix}) while keeping port"
-                                                ))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.apply_host_to_edited_comfy_url(
-                                                            &prefix,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                )),
-                                        )
-                                    }),
-                            )
-                        })
-                        .child(self.render_provider_discovery_card(DiscoveryTargetKind::ComfyUi, cx))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Auth"),
-                                )
-                                .child(div().flex_1().min_w_0().child(comfy_auth_trigger)),
-                        )
-                        .when(self.config.comfyui.auth_mode != ComfyAuthMode::None, |el2| {
-                            el2.when(
-                                matches!(
-                                    self.config.comfyui.auth_mode,
-                                    ComfyAuthMode::Basic | ComfyAuthMode::Header
-                                ),
-                                |el3| {
-                                    el3.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
-                                                div()
-                                                    .w(px(108.))
-                                                    .flex_shrink_0()
-                                                    .text_base()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(
-                                                        if self.config.comfyui.auth_mode
-                                                            == ComfyAuthMode::Header
-                                                        {
-                                                            "Header Name"
-                                                        } else {
-                                                            "Username"
-                                                        },
-                                                    ),
-                                            )
-                                            .child(
-                                                div().flex_1().min_w_0().child(
-                                                    Input::new(&self.comfy.auth_user_input)
-                                                        .id("comfy-auth-user-input")
-                                                        .aria_label("ComfyUI auth username or header name")
-                                                        .text_base(),
-                                                ),
-                                            ),
-                                    )
-                                },
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .w(px(108.))
-                                            .flex_shrink_0()
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Secret Token"),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Input::new(&self.comfy.auth_token_input)
-                                                .id("comfy-auth-token-input")
-                                                .aria_label("ComfyUI auth secret token")
-                                                .text_base(),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("comfy-auth-reveal")
-                                            .outline()
-                                            .large().h(px(28.)).px_2()
-                                            .label(if self.comfy.auth_revealed {
-                                                "Hide"
-                                            } else {
-                                                "Show"
-                                            })
-                                            .tooltip("Toggle ComfyUI secret token visibility")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.comfy.auth_revealed =
-                                                    !this.comfy.auth_revealed;
-                                                let masked = !this.comfy.auth_revealed;
-                                                this.comfy.auth_token_input.update(
-                                                    cx,
-                                                    |inp, cx| {
-                                                        inp.set_masked(masked, window, cx);
-                                                    },
-                                                );
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Timeout"),
-                                )
-                                .child(div().w(px(164.)).flex_shrink_0().child(comfy_timeout_trigger))
-                                .child(
-                                    Button::new("comfy-timeout-dec")
-                                        .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("−")
-                                        .tooltip("Decrease timeout to previous preset")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let eid = this.comfy.edit_id.clone();
-                                            if let Some(prof) = this.config.providers.find_comfy_by_id_mut(&eid) {
-                                                prof.timeout_secs = step_timeout_preset(
-                                                    prof.timeout_secs,
-                                                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
-                                                    COMFY_TIMEOUT_PRESETS,
-                                                    -1,
-                                                );
-                                            }
-                                            this.persist_config();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comfy-timeout-inc")
-                                        .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("+")
-                                        .tooltip("Increase timeout to next preset (up to Unlimited)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let eid = this.comfy.edit_id.clone();
-                                            if let Some(prof) = this.config.providers.find_comfy_by_id_mut(&eid) {
-                                                prof.timeout_secs = step_timeout_preset(
-                                                    prof.timeout_secs,
-                                                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
-                                                    COMFY_TIMEOUT_PRESETS,
-                                                    1,
-                                                );
-                                            }
-                                            this.persist_config();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .truncate()
-                                        .child("Render & HTTP request"),
-                                ),
-                        )
-                        .when(!self.comfy.conn_status.is_empty(), |el2| {
-                            el2.child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(theme.secondary)
-                                    .text_base()
-                                    .text_color(theme.foreground)
-                                    .child(self.comfy.conn_status.clone()),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Max MP cap"),
-                                )
-                                .child(
-                                    div().w(px(86.)).child(
-                                        Input::new(&self.comfy.max_mp_input)
-                                            .id("comfy-max-mp-input")
-                                            .aria_label("Max MP cap")
-                                            .text_base(),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .ml_2()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Thumb px"),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-thumb-select-wrap")
-                                        .w(px(120.))
-                                        .tooltip(|window, cx| {
-                                            build_tooltip(
-                                                "Max inline preview thumbnail size (px)",
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.thumb_select)
-                                                .small()
-                                                .text_base()
-                                                .menu_width(self.select_menu_width(120.))
-                                                .w_full(),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Workflows"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(theme.secondary.opacity(0.5))
-                                        .border_1()
-                                        .border_color(theme.border.opacity(0.7))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .truncate()
-                                        .child(wf_dir_label.clone()),
-                                )
-                                .child(
-                                    Button::new("comfy-wf-import-btn")
-                                        .outline()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::FilePlus))
-                                        .label("Import…")
-                                        .tooltip("Import one or more ComfyUI API workflow .json files")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.import_comfy_workflow_json(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comfy-wf-samples-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Sparkles))
-                                        .tooltip("Install sample MOSS & Qwen workflow templates\nNever overwrites existing files")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let dir_res = this
-                                                .comfy
-                                                .workflows_dir
-                                                .clone()
-                                                .ok_or_else(|| anyhow::anyhow!("missing dir"))
-                                                .or_else(|_| default_comfy_workflows_dir());
-                                            match dir_res.and_then(|d| {
-                                                let n = install_sample_comfy_workflows(&d)?;
-                                                Ok((d, n))
-                                            }) {
-                                                Ok((dir, n)) => {
-                                                    this.comfy.workflows_dir = Some(dir.clone());
-                                                    this.reload_comfy_workflows(cx);
-                                                    this.status_text = SharedString::from(if n > 0 {
-                                                        format!(
-                                                            "Installed {n} sample ComfyUI workflow template{} in {}",
-                                                            if n == 1 { "" } else { "s" },
-                                                            dir.display()
-                                                        )
-                                                    } else {
-                                                        "All sample MOSS & Qwen ComfyUI workflow templates are already installed".to_string()
-                                                    });
-                                                    cx.notify();
-                                                }
-                                                Err(e) => {
-                                                    this.status_text = SharedString::from(format!(
-                                                        "Failed to install sample workflows: {e}"
-                                                    ));
-                                                    cx.notify();
-                                                }
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comfy-wf-open-folder-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::ExternalLink))
-                                        .tooltip("Open ComfyUI workflows folder in system file manager")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Ok(dir) = default_comfy_workflows_dir() {
-                                                let _ = std::fs::create_dir_all(&dir);
-                                                open_external_target(&dir.to_string_lossy());
-                                                this.status_text = SharedString::from(format!(
-                                                    "Opened {}",
-                                                    dir.display()
-                                                ));
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comfy-wf-reload")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::RefreshCw))
-                                        .tooltip("Reload ComfyUI workflows")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reload_comfy_workflows(cx);
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(theme.secondary)
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_base()
-                                .text_color(theme.muted_foreground)
-                                .child("Live Workflow, Aspect Ratio, MP, Batch, Steps, CFG, Sampler & Scheduler controls are on the Top Bar (Alt+X) and saved per workflow."),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .w(px(108.))
-                                        .flex_shrink_0()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Output Dir"),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.comfy.out_input)
-                                            .id("comfy-out-input")
-                                            .aria_label("ComfyUI Output Folder")
-                                            .text_base(),
-                                    ),
-                                )
-                                .child(
-                                    Button::new("comfy-out-browse")
-                                        .outline()
-                                        .large().h(px(28.)).px_2()
-                                        .icon(Icon::new(IconName::FolderOpen))
-                                        .label("Browse…")
-                                        .tooltip("Choose folder where ComfyUI renders are saved")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.browse_comfy_output_dir(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comfy-out-open-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::ExternalLink))
-                                        .tooltip("Open ComfyUI renders folder in system file manager")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let dir = expand_tilde_path(&this.config.comfyui.output_dir);
-                                            let _ = std::fs::create_dir_all(&dir);
-                                            open_external_target(&dir.to_string_lossy());
-                                            this.status_text = SharedString::from(format!(
-                                                "Opened {}",
-                                                dir.display()
-                                            ));
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
+                        el.child(self.render_providers_comfy_create_tab(&wf_dir_label, cx))
                     })
                     .when(is_comfy_edit_tab, |el| {
-                        let edit_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Edit);
-                        let active_edit = self.active_comfy_edit_workflow_summary();
-                        let active_edit_stem = active_edit.as_ref().map(|w| w.stem.clone());
-                        let summary_txt = active_edit
-                            .as_ref()
-                            .map(|w| w.info.summary_line())
-                            .unwrap_or_else(|| "No Image Edit workflow detected yet".to_string());
-                        let edit_wf_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyEditWorkflow,
-                            "comfy-edit-modal-wf-select",
-                            "Select Edit Workflow…",
-                            true,
-                            cx,
-                        );
-                        let edit_res_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyEditRes,
-                            "comfy-edit-modal-res-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let sampler_trigger = self.render_picker_trigger(
-                            PickerKind::ComfySampler,
-                            "comfy-edit-modal-sampler-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let scheduler_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyScheduler,
-                            "comfy-edit-modal-scheduler-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let (eff_neg, neg_src) = self.effective_negative_prompt_display();
-                        let neg_supported = active_edit.is_none() || self.active_workflow_supports_negative();
-                        let neg_preview = eff_neg
-                            .as_deref()
-                            .map(|s| {
-                                format!(
-                                    "{neg_src}:\n{}",
-                                    wrap_tooltip_text(s, TOOLTIP_MAX_COLS, 2)
-                                )
-                            })
-                            .unwrap_or_else(|| format!("Negative: {neg_src}"));
-
-                        el.child(
-                            div()
-                                .id("providers-comfy-edit-panel")
-                                .test_support()
-                                .flex()
-                                .flex_col()
-                                .gap_2p5()
-                                .child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(theme.secondary.opacity(0.65))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_base()
-                                                .text_color(theme.foreground.opacity(0.9))
-                                                .child("Right-click any image → Edit Image to attach it above Prompt for chained iterations. Cycle Alt+X to adjust live."),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    Button::new("comfy-edit-wf-import-btn")
-                                                        .outline()
-                                                        .large().h(px(28.)).px_2()
-                                                        .icon(Icon::new(IconName::FilePlus))
-                                                        .label("Import…")
-                                                        .tooltip("Import ComfyUI Image Edit workflow .json files")
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.import_comfy_workflow_json(window, cx);
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new("comfy-edit-wf-reload-btn")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .icon(Icon::new(IconName::RefreshCw))
-                                                        .tooltip("Reload ComfyUI workflows")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.reload_comfy_workflows(cx);
-                                                        })),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Edit Workflow"),
-                                        )
-                                        .child(div().flex_1().min_w_0().child(edit_wf_trigger)),
-                                )
-                                .child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme.secondary.opacity(0.45))
-                                        .border_1()
-                                        .border_color(theme.border.opacity(0.7))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Resolution"),
-                                        )
-                                        .child(div().w(px(136.)).child(edit_res_trigger))
-                                        .child(
-                                            Button::new("comfy-edit-modal-res-reset")
-                                                .outline()
-                                                .xsmall()
-                                                .icon(Icon::new(IconName::RotateCcw))
-                                                .tooltip("Reset edit resolution to workflow default (✦)")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.reset_comfy_edit_res(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Batch"),
-                                        )
-                                        .child(
-                                            div().w(px(76.)).child(
-                                                Select::new(&self.comfy.batch_select)
-                                                    .id("comfy-edit-modal-batch-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .menu_width(self.select_menu_width(92.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Steps"),
-                                        )
-                                        .child(
-                                            div().w(px(86.)).child(
-                                                Select::new(&self.comfy.steps_select)
-                                                    .id("comfy-edit-modal-steps-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .menu_width(self.select_menu_width(108.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("CFG"),
-                                        )
-                                        .child(
-                                            div().w(px(90.)).child(
-                                                Select::new(&self.comfy.cfg_select)
-                                                    .id("comfy-edit-modal-cfg-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .menu_width(self.select_menu_width(112.)),
-                                            ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Sampler"),
-                                        )
-                                        .child(div().w(px(164.)).child(sampler_trigger))
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Scheduler"),
-                                        )
-                                        .child(div().w(px(148.)).child(scheduler_trigger))
-                                        .child(
-                                            Button::new("comfy-edit-modal-neg-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .disabled(!neg_supported)
-                                                .icon(Icon::new(IconName::CircleMinus))
-                                                .label("Negative…")
-                                                .tooltip(neg_preview)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.open_negative_prompt_popover(
-                                                        NegativePromptScope::Workflow,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .mt_1()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(theme.foreground)
-                                        .child(format!(
-                                            "Discovered Image Edit Workflows ({})",
-                                            edit_wfs.len()
-                                        )),
-                                )
-                                .when(edit_wfs.is_empty(), |box_el| {
-                                    box_el.child(
-                                        div()
-                                            .p_3()
-                                            .rounded_md()
-                                            .bg(theme.secondary.opacity(0.45))
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!(
-                                                "No Image Edit workflows found in {wf_dir_label}. Export an API workflow JSON containing both a LoadImage node and a prompt encoder (e.g. Qwen-Image-Edit) and click Import…"
-                                            )),
-                                    )
-                                })
-                                .children(edit_wfs.into_iter().enumerate().map(|(i, wf)| {
-                                    let is_active = active_edit_stem.as_deref() == Some(wf.stem.as_str());
-                                    let stem = wf.stem.clone();
-                                    let summary = wf.info.summary_line();
-                                    div()
-                                        .id(("comfy-edit-wf-row", i))
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            theme.primary
-                                        } else {
-                                            theme.border
-                                        })
-                                        .bg(if is_active {
-                                            theme.primary.opacity(0.12)
-                                        } else {
-                                            theme.secondary.opacity(0.35)
-                                        })
-                                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_edit_comfy_workflow(&stem, cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    Icon::new(if is_active {
-                                                        IconName::Check
-                                                    } else {
-                                                        IconName::Pencil
-                                                    })
-                                                    .small()
-                                                    .text_color(if is_active {
-                                                        theme.primary
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_base()
-                                                        .font_semibold()
-                                                        .text_color(theme.foreground)
-                                                        .child(wf.stem),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child(summary),
-                                        )
-                                })),
-                        )
+                        el.child(self.render_providers_comfy_edit_tab(&wf_dir_label, cx))
                     })
                     .when(is_comfy_pose_tab, |el| {
-                        let pose_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Pose);
-                        let active_pose = self.active_comfy_pose_workflow_summary();
-                        let active_pose_stem = active_pose.as_ref().map(|w| w.stem.clone());
-                        let summary_txt = active_pose
-                            .as_ref()
-                            .map(|w| w.info.summary_line())
-                            .unwrap_or_else(|| "No Image Pose workflow detected yet".to_string());
-                        let pose_wf_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyPoseWorkflow,
-                            "comfy-pose-modal-wf-select",
-                            "Select Pose Workflow…",
-                            true,
-                            cx,
-                        );
-                        let ar_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyAspect,
-                            "comfy-pose-modal-ar-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let sampler_trigger = self.render_picker_trigger(
-                            PickerKind::ComfySampler,
-                            "comfy-pose-modal-sampler-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let scheduler_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyScheduler,
-                            "comfy-pose-modal-scheduler-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let (eff_neg, neg_src) = self.effective_negative_prompt_display();
-                        let neg_supported =
-                            active_pose.is_none() || self.active_workflow_supports_negative();
-                        let neg_preview = eff_neg
-                            .as_deref()
-                            .map(|s| {
-                                format!(
-                                    "{neg_src}:\n{}",
-                                    wrap_tooltip_text(s, TOOLTIP_MAX_COLS, 2)
-                                )
-                            })
-                            .unwrap_or_else(|| format!("Negative: {neg_src}"));
-
-                        el.child(
-                            div()
-                                .id("providers-comfy-pose-panel")
-                                .test_support()
-                                .flex()
-                                .flex_col()
-                                .gap_2p5()
-                                .child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(theme.secondary.opacity(0.65))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_base()
-                                                .text_color(theme.foreground.opacity(0.9))
-                                                .child("Pose subject image(s) using `{SUBJECT}` in your prompt (auto-prepended if omitted). Subject stays pinned across renders; cycle Alt+X → Pose to adjust live."),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    Button::new("comfy-pose-wf-import-btn")
-                                                        .outline()
-                                                        .large().h(px(28.)).px_2()
-                                                        .icon(Icon::new(IconName::FilePlus))
-                                                        .label("Import…")
-                                                        .tooltip("Import ComfyUI Image Pose workflow .json files")
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.import_comfy_workflow_json(window, cx);
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new("comfy-pose-wf-reload-btn")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .icon(Icon::new(IconName::RefreshCw))
-                                                        .tooltip("Reload workflows from comfy-workflows folder")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.reload_comfy_workflows(cx);
-                                                        })),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Pose Workflow"),
-                                        )
-                                        .child(div().flex_1().min_w_0().child(pose_wf_trigger)),
-                                )
-                                .child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme.secondary.opacity(0.45))
-                                        .border_1()
-                                        .border_color(theme.border.opacity(0.7))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Canvas"),
-                                        )
-                                        .child(div().w(px(124.)).child(ar_trigger))
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("MP"),
-                                        )
-                                        .child(
-                                            div().w(px(96.)).child(
-                                                Select::new(&self.comfy.mp_select)
-                                                    .id("comfy-pose-modal-mp-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .accessibility_label("Pose Megapixels")
-                                                    .menu_width(self.select_menu_width(116.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Batch"),
-                                        )
-                                        .child(
-                                            div().w(px(76.)).child(
-                                                Select::new(&self.comfy.batch_select)
-                                                    .id("comfy-pose-modal-batch-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .accessibility_label("Pose Batch Count")
-                                                    .menu_width(self.select_menu_width(92.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Steps"),
-                                        )
-                                        .child(
-                                            div().w(px(86.)).child(
-                                                Select::new(&self.comfy.steps_select)
-                                                    .id("comfy-pose-modal-steps-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .accessibility_label("Pose Steps")
-                                                    .menu_width(self.select_menu_width(108.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("CFG"),
-                                        )
-                                        .child(
-                                            div().w(px(90.)).child(
-                                                Select::new(&self.comfy.cfg_select)
-                                                    .id("comfy-pose-modal-cfg-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .accessibility_label("Pose CFG")
-                                                    .menu_width(self.select_menu_width(112.)),
-                                            ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Sampler"),
-                                        )
-                                        .child(div().w(px(164.)).child(sampler_trigger))
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Scheduler"),
-                                        )
-                                        .child(div().w(px(148.)).child(scheduler_trigger))
-                                        .child(
-                                            Button::new("comfy-pose-modal-neg-btn")
-                                                .outline()
-                                                .large().h(px(28.)).px_2()
-                                                .disabled(!neg_supported)
-                                                .icon(Icon::new(IconName::CircleMinus))
-                                                .label("Negative…")
-                                                .tooltip(neg_preview)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.open_negative_prompt_popover(
-                                                        NegativePromptScope::Workflow,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .mt_1()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(theme.foreground)
-                                        .child(format!(
-                                            "Discovered Image Pose Workflows ({})",
-                                            pose_wfs.len()
-                                        )),
-                                )
-                                .when(pose_wfs.is_empty(), |box_el| {
-                                    box_el.child(
-                                        div()
-                                            .p_3()
-                                            .rounded_md()
-                                            .bg(theme.secondary.opacity(0.45))
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!(
-                                                "No Image Pose workflows found in {wf_dir_label}. Export an API workflow JSON with a subject LoadImage/MultiSelectSubjectImages node and `{{SUBJECT}}` prompt substitution, or install sample templates on the Create tab."
-                                            )),
-                                    )
-                                })
-                                .children(pose_wfs.into_iter().map(|wf| {
-                                    let is_active =
-                                        active_pose_stem.as_deref() == Some(wf.stem.as_str());
-                                    let stem = wf.stem.clone();
-                                    let summary = wf.info.summary_line();
-                                    div()
-                                        .id(SharedString::from(format!("pose-wf-row-{}", wf.stem)))
-                                        .cursor_pointer()
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            theme.primary
-                                        } else {
-                                            theme.border
-                                        })
-                                        .bg(if is_active {
-                                            theme.primary.opacity(0.12)
-                                        } else {
-                                            theme.secondary.opacity(0.35)
-                                        })
-                                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_pose_comfy_workflow(&stem, cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    Icon::new(if is_active {
-                                                        IconName::Check
-                                                    } else {
-                                                        IconName::Focus
-                                                    })
-                                                    .small()
-                                                    .text_color(if is_active {
-                                                        theme.primary
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_base()
-                                                        .font_semibold()
-                                                        .text_color(theme.foreground)
-                                                        .child(wf.stem),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child(summary),
-                                        )
-                                })),
-                        )
+                        el.child(self.render_providers_comfy_pose_tab(&wf_dir_label, cx))
                     })
                     .when(is_comfy_upscale_tab, |el| {
-                        let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
-                        let active_up = self.active_comfy_upscale_workflow_summary();
-                        let active_up_stem = active_up.as_ref().map(|w| w.stem.clone());
-                        let summary_txt = active_up
-                            .as_ref()
-                            .map(|w| w.info.summary_line())
-                            .unwrap_or_else(|| "No Image Upscale workflow detected yet".to_string());
-                        let up_wf_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyUpscaleWorkflow,
-                            "comfy-upscale-modal-wf-select",
-                            "Select Upscale Workflow…",
-                            true,
-                            cx,
-                        );
-                        let up_scale_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyUpscaleScale,
-                            "comfy-upscale-modal-scale-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let sampler_trigger = self.render_picker_trigger(
-                            PickerKind::ComfySampler,
-                            "comfy-upscale-modal-sampler-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-                        let scheduler_trigger = self.render_picker_trigger(
-                            PickerKind::ComfyScheduler,
-                            "comfy-upscale-modal-scheduler-select",
-                            AUTO_SYMBOL,
-                            true,
-                            cx,
-                        );
-
-                        el.child(
-                            div()
-                                .id("providers-comfy-upscale-panel")
-                                .test_support()
-                                .flex()
-                                .flex_col()
-                                .gap_2p5()
-                                .child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(theme.secondary.opacity(0.65))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_base()
-                                                .text_color(theme.foreground.opacity(0.9))
-                                                .child("Right-click any image → Upscale (or click ↑ in Lightbox) to queue 1-click super-resolution without leaving your draft."),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    Button::new("comfy-up-wf-import-btn")
-                                                        .outline()
-                                                        .large().h(px(28.)).px_2()
-                                                        .icon(Icon::new(IconName::FilePlus))
-                                                        .label("Import…")
-                                                        .tooltip("Import ComfyUI Image Upscale workflow .json files")
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.import_comfy_workflow_json(window, cx);
-                                                        })),
-                                                )
-                                                .child(
-                                                    Button::new("comfy-up-wf-reload-btn")
-                                                        .outline()
-                                                        .xsmall()
-                                                        .icon(Icon::new(IconName::RefreshCw))
-                                                        .tooltip("Reload ComfyUI workflows")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.reload_comfy_workflows(cx);
-                                                        })),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Upscale Flow"),
-                                        )
-                                        .child(div().flex_1().min_w_0().child(up_wf_trigger)),
-                                )
-                                .child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme.secondary.opacity(0.45))
-                                        .border_1()
-                                        .border_color(theme.border.opacity(0.7))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Scale Factor"),
-                                        )
-                                        .child(div().w(px(136.)).child(up_scale_trigger))
-                                        .child(
-                                            Button::new("comfy-up-modal-scale-reset")
-                                                .outline()
-                                                .xsmall()
-                                                .icon(Icon::new(IconName::RotateCcw))
-                                                .tooltip("Reset upscale factor to workflow default (✦)")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.reset_comfy_upscale_scale(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Steps"),
-                                        )
-                                        .child(
-                                            div().w(px(86.)).child(
-                                                Select::new(&self.comfy.steps_select)
-                                                    .id("comfy-up-modal-steps-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .menu_width(self.select_menu_width(108.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("CFG"),
-                                        )
-                                        .child(
-                                            div().w(px(90.)).child(
-                                                Select::new(&self.comfy.cfg_select)
-                                                    .id("comfy-up-modal-cfg-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .menu_width(self.select_menu_width(112.)),
-                                            ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .w(px(108.))
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Sampler"),
-                                        )
-                                        .child(div().w(px(164.)).child(sampler_trigger))
-                                        .child(
-                                            div()
-                                                .ml_2()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Scheduler"),
-                                        )
-                                        .child(div().w(px(148.)).child(scheduler_trigger)),
-                                )
-                                .child(
-                                    div()
-                                        .mt_1()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(theme.foreground)
-                                        .child(format!(
-                                            "Discovered Image Upscale Workflows ({})",
-                                            up_wfs.len()
-                                        )),
-                                )
-                                .when(up_wfs.is_empty(), |box_el| {
-                                    box_el.child(
-                                        div()
-                                            .p_3()
-                                            .rounded_md()
-                                            .bg(theme.secondary.opacity(0.45))
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_base()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!(
-                                                "No Image Upscale workflows found in {wf_dir_label}. Export an API workflow JSON containing a LoadImage node and no text prompt encoder (e.g. SeedVR2 / Hybrid Upscale) and click Import…"
-                                            )),
-                                    )
-                                })
-                                .children(up_wfs.into_iter().enumerate().map(|(i, wf)| {
-                                    let is_active = active_up_stem.as_deref() == Some(wf.stem.as_str());
-                                    let stem = wf.stem.clone();
-                                    let summary = wf.info.summary_line();
-                                    div()
-                                        .id(("comfy-up-wf-row", i))
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            theme.primary
-                                        } else {
-                                            theme.border
-                                        })
-                                        .bg(if is_active {
-                                            theme.primary.opacity(0.12)
-                                        } else {
-                                            theme.secondary.opacity(0.35)
-                                        })
-                                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_upscale_comfy_workflow(&stem, cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    Icon::new(if is_active {
-                                                        IconName::Check
-                                                    } else {
-                                                        IconName::Scaling
-                                                    })
-                                                    .small()
-                                                    .text_color(if is_active {
-                                                        theme.primary
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_base()
-                                                        .font_semibold()
-                                                        .text_color(theme.foreground)
-                                                        .child(wf.stem),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_base()
-                                                .text_color(theme.muted_foreground)
-                                                .child(summary),
-                                        )
-                                })),
-                        )
+                        el.child(self.render_providers_comfy_upscale_tab(&wf_dir_label, cx))
+                    })
+                    .when(is_comfy_inpaint_tab, |el| {
+                        el.child(self.render_providers_comfy_inpaint_tab(cx))
+                    })
+                    .when(is_comfy_cutout_tab, |el| {
+                        el.child(self.render_providers_comfy_cutout_tab(cx))
                     })
                     .when(is_semantic_tab, |el| {
                         el.child(self.render_semantic_settings_card(cx))
@@ -4779,6 +2362,3026 @@ impl JinraiApp {
                     cx,
                 ),
             )
+    }
+
+    #[inline(never)]
+    fn render_providers_modal_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let is_llm_tab = self.llm.providers_modal_tab == ProvidersModalTab::Llm;
+        let is_comfy_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUi;
+        let is_comfy_edit_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyEdit;
+        let is_comfy_pose_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyPose;
+        let is_comfy_inpaint_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyInpaint;
+        let is_comfy_cutout_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyCutout;
+        let is_comfy_upscale_tab = self.llm.providers_modal_tab == ProvidersModalTab::ComfyUpscale;
+        let is_semantic_tab = self.llm.providers_modal_tab == ProvidersModalTab::Semantic;
+        (
+        div()
+            .id("providers-modal-tab-bar")
+            .test_support()
+            .flex_shrink_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .pb_1p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child({
+                let b = Button::new("providers-tab-llm")
+                    .large().h(px(28.)).px_2()
+                    .icon(Icon::new(IconName::MessageSquareText))
+                    .label("Chat")
+                    .tooltip(sc_hint("Chat & Vision Providers (LLM): Ollama, llama-server, LM Studio, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.llm.providers_modal_tab = ProvidersModalTab::Llm;
+                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                        let eid = this.llm.provider_edit_id.clone();
+                        this.load_provider_into_editor(&eid, window, cx);
+                        this.start_provider_discovery(DiscoveryTargetKind::Llm, false, cx);
+                    }));
+                if is_llm_tab { b.primary() } else { b.outline() }
+            })
+            .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
+            .child(
+                div()
+                    .id("providers-tab-studio-group")
+                    .test_support()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pr_0p5()
+                            .text_base()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
+                            .child("Kōbō (ComfyUI):"),
+                    )
+                    .child({
+                        let b = Button::new("providers-tab-comfy")
+                            .large().h(px(28.)).px_2()
+                            .icon(Icon::new(IconName::Paintbrush))
+                            .label("Create")
+                            .tooltip(sc_hint("Kōbō · ComfyUI Servers & Image Create workflows (Alt+G)\nServers, limits, workflows & output folder"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_current_provider_edit(cx);
+                                if matches!(
+                                    this.llm.providers_modal_tab,
+                                    ProvidersModalTab::ComfyEdit
+                                        | ProvidersModalTab::ComfyPose
+                                        | ProvidersModalTab::ComfyInpaint
+                                        | ProvidersModalTab::ComfyCutout
+                                        | ProvidersModalTab::ComfyUpscale
+                                ) {
+                                    this.persist_active_comfy_workflow_profile();
+                                }
+                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
+                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                this.reload_comfy_workflows(cx);
+                                this.apply_active_comfy_workflow_profile();
+                                this.start_provider_discovery(DiscoveryTargetKind::ComfyUi, false, cx);
+                            }));
+                        if is_comfy_tab { b.primary() } else { b.outline() }
+                    })
+                    .child({
+                        let b = Button::new("providers-tab-comfy-edit")
+                            .large().h(px(28.)).px_2()
+                            .icon(Icon::new(IconName::Pencil))
+                            .label("Edit")
+                            .tooltip("Kōbō · ComfyUI Image Edit workflows (1–4 refs)\ne.g. Qwen-Image-Edit, resolution & defaults")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_current_provider_edit(cx);
+                                if matches!(
+                                    this.llm.providers_modal_tab,
+                                    ProvidersModalTab::ComfyUi
+                                        | ProvidersModalTab::ComfyPose
+                                        | ProvidersModalTab::ComfyInpaint
+                                        | ProvidersModalTab::ComfyCutout
+                                        | ProvidersModalTab::ComfyUpscale
+                                ) {
+                                    this.persist_active_comfy_workflow_profile();
+                                }
+                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyEdit;
+                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                this.reload_comfy_workflows(cx);
+                                this.apply_active_comfy_workflow_profile();
+                            }));
+                        if is_comfy_edit_tab { b.primary() } else { b.outline() }
+                    })
+                    .child({
+                        let b = Button::new("providers-tab-comfy-pose")
+                            .large().h(px(28.)).px_2()
+                            .icon(pose_icon())
+                            .label("Pose")
+                            .tooltip("Kōbō · ComfyUI Image Pose workflows\ne.g. Qwen-Pose ({SUBJECT}), aspect, MP & defaults")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_current_provider_edit(cx);
+                                if matches!(
+                                    this.llm.providers_modal_tab,
+                                    ProvidersModalTab::ComfyUi
+                                        | ProvidersModalTab::ComfyEdit
+                                        | ProvidersModalTab::ComfyInpaint
+                                        | ProvidersModalTab::ComfyCutout
+                                        | ProvidersModalTab::ComfyUpscale
+                                ) {
+                                    this.persist_active_comfy_workflow_profile();
+                                }
+                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyPose;
+                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                this.reload_comfy_workflows(cx);
+                                this.apply_active_comfy_workflow_profile();
+                            }));
+                        if is_comfy_pose_tab { b.primary() } else { b.outline() }
+                    })
+                    .child({
+                        let b = Button::new("providers-tab-comfy-inpaint")
+                            .large().h(px(28.)).px_2()
+                            .icon(Icon::new(IconName::Brush))
+                            .label("Inpaint")
+                            .tooltip("Kōbō · ComfyUI Image Inpaint, Outpaint & Erase workflows\ne.g. SDXL Fooocus Inpaint, LaMa Object Removal & masked fill defaults")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_current_provider_edit(cx);
+                                if matches!(
+                                    this.llm.providers_modal_tab,
+                                    ProvidersModalTab::ComfyUi
+                                        | ProvidersModalTab::ComfyEdit
+                                        | ProvidersModalTab::ComfyPose
+                                        | ProvidersModalTab::ComfyCutout
+                                        | ProvidersModalTab::ComfyUpscale
+                                ) {
+                                    this.persist_active_comfy_workflow_profile();
+                                }
+                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyInpaint;
+                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                this.reload_comfy_workflows(cx);
+                                this.apply_active_comfy_workflow_profile();
+                            }));
+                        if is_comfy_inpaint_tab { b.primary() } else { b.outline() }
+                    })
+                    .child({
+                        let b = Button::new("providers-tab-comfy-cutout")
+                            .large().h(px(28.)).px_2()
+                            .icon(Icon::new(IconName::Scissors))
+                            .label("Cutout")
+                            .tooltip("Kōbō · ComfyUI Background Removal / Transparent PNG Cutout workflows\ne.g. BiRefNet, RMBG-2.0")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_current_provider_edit(cx);
+                                if matches!(
+                                    this.llm.providers_modal_tab,
+                                    ProvidersModalTab::ComfyUi
+                                        | ProvidersModalTab::ComfyEdit
+                                        | ProvidersModalTab::ComfyPose
+                                        | ProvidersModalTab::ComfyInpaint
+                                        | ProvidersModalTab::ComfyUpscale
+                                ) {
+                                    this.persist_active_comfy_workflow_profile();
+                                }
+                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyCutout;
+                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                this.reload_comfy_workflows(cx);
+                                this.apply_active_comfy_workflow_profile();
+                            }));
+                        if is_comfy_cutout_tab { b.primary() } else { b.outline() }
+                    })
+                    .child({
+                        let b = Button::new("providers-tab-comfy-upscale")
+                            .large().h(px(28.)).px_2()
+                            .icon(Icon::new(IconName::Scaling))
+                            .label("Upscale")
+                            .tooltip("Kōbō · ComfyUI Image Upscale workflows\ne.g. SeedVR2, Hybrid Upscale & scale defaults")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_current_provider_edit(cx);
+                                if matches!(
+                                    this.llm.providers_modal_tab,
+                                    ProvidersModalTab::ComfyUi
+                                        | ProvidersModalTab::ComfyEdit
+                                        | ProvidersModalTab::ComfyPose
+                                        | ProvidersModalTab::ComfyInpaint
+                                        | ProvidersModalTab::ComfyCutout
+                                ) {
+                                    this.persist_active_comfy_workflow_profile();
+                                }
+                                this.llm.providers_modal_tab = ProvidersModalTab::ComfyUpscale;
+                                this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                                this.reload_comfy_workflows(cx);
+                                this.apply_active_comfy_workflow_profile();
+                            }));
+                        if is_comfy_upscale_tab { b.primary() } else { b.outline() }
+                    }),
+            )
+            .child(div().w(px(1.)).h(px(18.)).bg(theme.border).mx_0p5())
+            .child({
+                let b = Button::new("providers-tab-semantic")
+                    .large().h(px(28.)).px_2()
+                    .icon(Icon::new(IconName::Search))
+                    .label("Semantic")
+                    .tooltip("100% offline CPU Semantic Search\n0 MB VRAM & local vector caches")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save_current_provider_edit(cx);
+                        this.llm.providers_modal_tab = ProvidersModalTab::Semantic;
+                        this.llm.providers_scroll.set_offset(point(px(0.), px(0.)));
+                        this.refresh_semantic_index_stats(cx);
+                    }));
+                if is_semantic_tab { b.primary() } else { b.outline() }
+            })
+        ).into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_providers_llm_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let prov_profile_trigger = self.render_picker_trigger(
+            PickerKind::ProviderEditProfile,
+            "provider-profile-select",
+            "Select provider…",
+            true,
+            cx,
+        );
+        let prov_add_preset_trigger = self.render_picker_trigger(
+            PickerKind::ProviderAddPreset,
+            "provider-add-preset-select",
+            "+ Add Preset…",
+            false,
+            cx,
+        );
+        let prov_protocol_trigger = self.render_picker_trigger(
+            PickerKind::ProviderProtocol,
+            "provider-protocol-select",
+            "Select protocol…",
+            true,
+            cx,
+        );
+        let prov_timeout_trigger = self.render_picker_trigger(
+            PickerKind::ProviderTimeout,
+            "provider-timeout-select",
+            "Auto",
+            true,
+            cx,
+        );
+        let online_amber: Hsla = rgb(0xf59e0b).into();
+        let edited_prov_live = {
+            let mut p = self
+                .config
+                .providers
+                .find_by_id(&self.llm.provider_edit_id)
+                .cloned()
+                .unwrap_or_default();
+            let u = self.llm.provider_url_input.read(cx).value().trim().to_string();
+            if !u.is_empty() {
+                p.base_url = u;
+            }
+            p
+        };
+        let edited_auth_kind = provider_browser_auth_kind(&edited_prov_live);
+        let edited_console_url = provider_console_key_url(&edited_prov_live);
+        let edited_oauth_connected = self
+            .llm.secrets
+            .oauth_record(&self.llm.provider_edit_id)
+            .map(|r| r.is_connected())
+            .unwrap_or(false);
+        let edited_is_local = is_local_or_lan_url(&edited_prov_live.base_url);
+        let secrets_hint = self
+            .llm.secrets_path
+            .as_ref()
+            .map(|p| display_tilde_path(p))
+            .unwrap_or_else(|| display_config_subpath("secrets.toml"));
+        let edited_prov_obj = self
+            .config
+            .providers
+            .find_by_id(&self.llm.provider_edit_id)
+            .cloned()
+            .unwrap_or_else(|| self.active_llm_provider());
+        let standard_cloud = is_standard_cloud_preset(&edited_prov_obj);
+        let show_advanced = !standard_cloud || self.llm.provider_advanced_open;
+        let setup_guide = provider_setup_guide(&edited_prov_obj);
+        let live_key_val = self.llm.provider_key_input.read(cx).value().to_string();
+        let key_mismatch =
+            detect_api_key_provider_mismatch(&edited_prov_obj, &live_key_val);
+        let llm_idx = self
+            .config
+            .providers
+            .llm
+            .iter()
+            .position(|p| p.id == self.llm.provider_edit_id)
+            .unwrap_or(0);
+        let llm_count = self.config.providers.llm.len();
+        let is_default_llm =
+            self.config.providers.default_llm_id == self.llm.provider_edit_id;
+        let _ = &secrets_hint;
+        div().flex().flex_col().gap_2p5().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Provider"),
+                )
+                .child(div().flex_1().min_w_0().child(prov_profile_trigger))
+                .child(
+                    Button::new("provider-move-up-btn")
+                        .outline()
+                        .xsmall()
+                        .disabled(llm_idx == 0)
+                        .icon(Icon::new(IconName::ChevronUp))
+                        .tooltip("Move provider up in list")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.move_edited_llm_provider(-1, cx);
+                        })),
+                )
+                .child(
+                    Button::new("provider-move-down-btn")
+                        .outline()
+                        .xsmall()
+                        .disabled(llm_idx + 1 >= llm_count)
+                        .icon(Icon::new(IconName::ChevronDown))
+                        .tooltip("Move provider down in list")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.move_edited_llm_provider(1, cx);
+                        })),
+                )
+                .child({
+                    let btn = Button::new("provider-default-btn")
+                        .xsmall()
+                        .icon(Icon::new(if is_default_llm {
+                            IconName::StarFill
+                        } else {
+                            IconName::Star
+                        }))
+                        .tooltip(if is_default_llm {
+                            "Default LLM provider for new sessions"
+                        } else {
+                            "Set as default LLM provider for new sessions"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_edited_llm_as_default(cx);
+                        }));
+                    if is_default_llm { btn.primary() } else { btn.outline() }
+                })
+                .child(div().w(px(144.)).child(prov_add_preset_trigger))
+                .child(
+                    Button::new("provider-delete-btn")
+                        .danger()
+                        .large().h(px(28.)).px_2()
+                        .icon(Icon::new(IconName::Flame))
+                        .label("Delete")
+                        .tooltip("Permanently delete this provider profile")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_delete_edited_provider(cx);
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme.secondary.opacity(0.65))
+                .border_1()
+                .border_color(theme.border.opacity(0.8))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_base()
+                        .text_color(theme.foreground.opacity(0.9))
+                        .child(setup_guide),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .text_base()
+                        .bg(theme.background)
+                        .text_color(if edited_is_local {
+                            theme.primary
+                        } else {
+                            online_amber
+                        })
+                        .child(if edited_is_local {
+                            "Local / LAN"
+                        } else {
+                            "Cloud"
+                        }),
+                ),
+        )
+        .when(
+            matches!(edited_auth_kind, BrowserAuthKind::OpenRouterPkce),
+            |el2| {
+                el2.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Quick Sign-In"),
+                        )
+                        .child(
+                            Button::new("provider-browser-signin-btn")
+                                .primary()
+                                .large().h(px(28.)).px_2()
+                                .icon(Icon::new(if self.llm.provider_oauth_in_flight {
+                                    IconName::X
+                                } else {
+                                    IconName::Globe
+                                }))
+                                .label(if self.llm.provider_oauth_in_flight {
+                                    "Cancel Sign-In"
+                                } else {
+                                    "Sign in with OpenRouter"
+                                })
+                                .tooltip("Connect your OpenRouter account in one click via browser")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_provider_browser_auth(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("or paste an API key below"),
+                        ),
+                )
+            },
+        )
+        .when(edited_prov_obj.protocol != LlmProtocol::Ollama, |el2| {
+            el2.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("API Key"),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.llm.provider_key_input)
+                                .id("provider-key-input")
+                                .aria_label("Provider API Key")
+                                .text_base(),
+                        ),
+                    )
+                    .child(
+                        Button::new("provider-key-paste-btn")
+                            .outline()
+                            .large().h(px(28.)).px_2()
+                            .label("Paste")
+                            .tooltip("Paste API key from clipboard\nTrims extra spaces and quotes")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(clip) = cx.read_from_clipboard()
+                                    && let Some(txt) = clip.text()
+                                {
+                                    let clean = txt
+                                        .trim()
+                                        .trim_matches(['"', '\''])
+                                        .to_string();
+                                    this.llm.provider_key_input.update(cx, |inp, cx| {
+                                        inp.set_value(clean, window, cx);
+                                    });
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("provider-key-reveal")
+                            .outline()
+                            .large().h(px(28.)).px_2()
+                            .label(if self.llm.provider_key_revealed {
+                                "Hide"
+                            } else {
+                                "Show"
+                            })
+                            .tooltip("Toggle API key visibility")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.llm.provider_key_revealed =
+                                    !this.llm.provider_key_revealed;
+                                let masked = !this.llm.provider_key_revealed;
+                                this.llm.provider_key_input.update(cx, |inp, cx| {
+                                    inp.set_masked(masked, window, cx);
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .when(edited_console_url.is_some(), |row| {
+                        row.child(
+                            Button::new("provider-console-key-btn")
+                                .outline()
+                                .large().h(px(28.)).px_2()
+                                .icon(Icon::new(IconName::ExternalLink))
+                                .label("Get Key")
+                                .tooltip("Open this provider's API key page in your browser")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_provider_console_keys(cx);
+                                })),
+                        )
+                    }),
+            )
+        })
+        .when_some(key_mismatch, |el2, (target_id, target_name)| {
+            let move_key = live_key_val.clone();
+            el2.child(
+                div()
+                    .id("provider-key-mismatch-banner")
+                    .test_support()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(online_amber.opacity(0.14))
+                    .border_1()
+                    .border_color(online_amber.opacity(0.6))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(theme.foreground)
+                            .child(format!(
+                                "That key looks like {target_name} rather than {}.",
+                                edited_prov_obj.name
+                            )),
+                    )
+                    .child(
+                        Button::new("provider-key-mismatch-switch")
+                            .primary()
+                            .large().h(px(28.)).px_2()
+                            .label(format!("Move to {target_name}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.switch_provider_to_suggested_preset(
+                                    target_id,
+                                    move_key.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Timeout"),
+                )
+                .child(div().w(px(164.)).flex_shrink_0().child(prov_timeout_trigger))
+                .child(
+                    Button::new("provider-timeout-dec")
+                        .outline()
+                        .large()
+                        .h(px(28.))
+                        .px_2()
+                        .label("−")
+                        .tooltip("Decrease timeout to previous preset")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let eid = this.llm.provider_edit_id.clone();
+                            if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
+                                let auto_def = p.default_timeout_secs();
+                                p.timeout_secs = step_timeout_preset(
+                                    p.timeout_secs,
+                                    auto_def,
+                                    LLM_TIMEOUT_PRESETS,
+                                    -1,
+                                );
+                            }
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("provider-timeout-inc")
+                        .outline()
+                        .large()
+                        .h(px(28.))
+                        .px_2()
+                        .label("+")
+                        .tooltip("Increase timeout to next preset (up to Unlimited)")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let eid = this.llm.provider_edit_id.clone();
+                            if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
+                                let auto_def = p.default_timeout_secs();
+                                p.timeout_secs = step_timeout_preset(
+                                    p.timeout_secs,
+                                    auto_def,
+                                    LLM_TIMEOUT_PRESETS,
+                                    1,
+                                );
+                            }
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child("Per-chunk stream & request"),
+                ),
+        )
+        .when(standard_cloud, |el2| {
+            el2.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("provider-advanced-toggle")
+                            .test_support()
+                            .cursor_pointer()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .hover(|s| s.text_color(theme.foreground))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.llm.provider_advanced_open =
+                                        !this.llm.provider_advanced_open;
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(if show_advanced {
+                                "▾ Advanced settings (Name, Endpoint, OAuth)"
+                            } else {
+                                "▸ Advanced settings (Name, Endpoint, OAuth)"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Keys stay private on this device"),
+                    ),
+            )
+        })
+        .when(show_advanced, |el2| {
+            el2.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Name"),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.llm.provider_name_input)
+                                .id("provider-name-input")
+                                .aria_label("Provider display name")
+                                .text_base(),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Protocol"),
+                    )
+                    .child(div().flex_1().min_w_0().child(prov_protocol_trigger)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Base URL"),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.llm.provider_url_input)
+                                .id("provider-url-input")
+                                .aria_label("Provider Base URL")
+                                .text_base(),
+                        ),
+                    )
+                    .when(edited_is_local, |row| {
+                        let subnet_prefix = self
+                            .llm
+                            .local_subnet
+                            .as_ref()
+                            .map(|s| s.prefix.clone());
+                        row.child(
+                            Button::new("provider-host-local-btn")
+                                .outline()
+                                .large()
+                                .h(px(28.))
+                                .px_2()
+                                .label("localhost")
+                                .tooltip("Set host to 127.0.0.1 while keeping port & path")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.apply_host_to_edited_llm_url(
+                                        "127.0.0.1",
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .when_some(subnet_prefix, |r, prefix| {
+                            let lbl = format!("LAN ({prefix}…)");
+                            r.child(
+                                Button::new("provider-host-lan-btn")
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .label(lbl)
+                                    .tooltip(format!(
+                                        "Prefill local LAN subnet ({prefix})\nKeeps port & path"
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.apply_host_to_edited_llm_url(
+                                                &prefix,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                            )
+                        })
+                    }),
+            )
+            .when(
+                matches!(edited_auth_kind, BrowserAuthKind::GoogleOAuth2Pkce),
+                |el3| {
+                    el3.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(108.))
+                                    .flex_shrink_0()
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child("OAuth ID"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.llm.provider_oauth_client_id_input)
+                                        .id("provider-oauth-cid-input")
+                                        .aria_label("Google Desktop OAuth Client ID")
+                                        .text_base(),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(108.))
+                                    .flex_shrink_0()
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Client Secret"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(
+                                        &self.llm.provider_oauth_client_secret_input,
+                                    )
+                                    .id("provider-oauth-csec-input")
+                                    .aria_label(
+                                        "Google Desktop OAuth Client Secret (optional)",
+                                    )
+                                    .text_base(),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(108.))
+                                    .flex_shrink_0()
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Browser Auth"),
+                            )
+                            .child(
+                                Button::new("provider-browser-signin-btn")
+                                    .outline()
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(if self.llm.provider_oauth_in_flight {
+                                        IconName::X
+                                    } else {
+                                        IconName::Globe
+                                    }))
+                                    .label(if self.llm.provider_oauth_in_flight {
+                                        "Cancel Sign-In"
+                                    } else if edited_oauth_connected {
+                                        "Re-authenticate"
+                                    } else {
+                                        "Sign in with Google"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_provider_browser_auth(cx);
+                                    })),
+                            )
+                            .when(edited_oauth_connected, |row| {
+                                row.child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.primary)
+                                        .child("Connected ✓"),
+                                )
+                                .child(
+                                    Button::new("provider-oauth-signout-btn")
+                                        .ghost()
+                                        .large().h(px(28.)).px_2()
+                                        .label("Sign Out")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.sign_out_provider_oauth(cx);
+                                        })),
+                                )
+                            }),
+                    )
+                },
+            )
+        })
+        .when_some(self.llm.provider_preflight.clone(), |el2, report| {
+            let billing_url = report.billing_url;
+            let console_url = report.console_url;
+            let install_hint = report.local_install_hint;
+            let any_failed = report.steps.iter().any(|s| s.ok == Some(false));
+            let mut card = div()
+                .id("provider-preflight-card")
+                .test_support()
+                .p_2()
+                .rounded_md()
+                .bg(theme.secondary)
+                .border_1()
+                .border_color(if any_failed {
+                    theme.danger.opacity(0.55)
+                } else {
+                    theme.primary.opacity(0.55)
+                })
+                .flex()
+                .flex_col()
+                .gap_1();
+            for step in report.steps {
+                let (glyph, col) = match step.ok {
+                    Some(true) => ("✓", theme.success),
+                    Some(false) => ("✕", theme.danger),
+                    None => ("○", theme.muted_foreground),
+                };
+                card = card.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(14.))
+                                .flex_shrink_0()
+                                .font_semibold()
+                                .text_base()
+                                .text_color(col)
+                                .child(glyph),
+                        )
+                        .child(
+                            div()
+                                .w(px(136.))
+                                .flex_shrink_0()
+                                .font_semibold()
+                                .text_base()
+                                .text_color(theme.foreground)
+                                .child(step.label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .text_color(if step.ok == Some(false) {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(step.detail),
+                        ),
+                );
+            }
+            if report.needs_online_unlock
+                || (any_failed && (console_url.is_some() || billing_url.is_some() || install_hint.is_some()))
+            {
+                let mut actions = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .pt_1();
+                if report.needs_online_unlock {
+                    actions = actions.child(
+                        Button::new("provider-unlock-and-test-btn")
+                            .primary()
+                            .large().h(px(28.)).px_2()
+                            .icon(Icon::new(IconName::Globe))
+                            .label("Unlock Global Online & Test")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.unlock_online_and_test_provider(cx);
+                            })),
+                    );
+                } else {
+                    if let Some(url) = console_url {
+                        actions = actions.child(
+                            Button::new("provider-preflight-keys-btn")
+                                .outline()
+                                .large().h(px(28.)).px_2()
+                                .icon(Icon::new(IconName::ExternalLink))
+                                .label("Open API Keys")
+                                .on_click(cx.listener(move |_, _, _, _| {
+                                    open_external_target(url);
+                                })),
+                        );
+                    }
+                    if let Some(url) = billing_url {
+                        actions = actions.child(
+                            Button::new("provider-preflight-billing-btn")
+                                .outline()
+                                .large().h(px(28.)).px_2()
+                                .icon(Icon::new(IconName::ExternalLink))
+                                .label("Open Billing")
+                                .on_click(cx.listener(move |_, _, _, _| {
+                                    open_external_target(url);
+                                })),
+                        );
+                    }
+                    if let Some(url) = install_hint {
+                        actions = actions.child(
+                            Button::new("provider-preflight-ollama-btn")
+                                .outline()
+                                .large().h(px(28.)).px_2()
+                                .icon(Icon::new(IconName::ExternalLink))
+                                .label("Download Ollama")
+                                .on_click(cx.listener(move |_, _, _, _| {
+                                    open_external_target(url);
+                                })),
+                        );
+                    }
+                }
+                card = card.child(actions);
+            }
+            el2.child(card)
+        })
+        .when(
+            self.llm.provider_preflight.is_none()
+                && !self.llm.provider_test_status.is_empty(),
+            |el2| {
+                el2.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.secondary)
+                        .text_base()
+                        .text_color(theme.foreground)
+                        .child(self.llm.provider_test_status.clone()),
+                )
+            },
+        )
+        .child(self.render_provider_discovery_card(DiscoveryTargetKind::Llm, cx))
+        .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_providers_comfy_create_tab(&self, wf_dir_label: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let comfy_profile_trigger = self.render_picker_trigger(
+            PickerKind::ComfyEditProfile,
+            "comfy-profile-select",
+            "Select ComfyUI server…",
+            true,
+            cx,
+        );
+        let comfy_add_preset_trigger = self.render_picker_trigger(
+            PickerKind::ComfyAddPreset,
+            "comfy-add-preset-select",
+            "+ Add Preset…",
+            false,
+            cx,
+        );
+        let comfy_auth_trigger = self.render_picker_trigger(
+            PickerKind::ComfyAuthMode,
+            "comfy-auth-select",
+            "None",
+            true,
+            cx,
+        );
+        let comfy_timeout_trigger = self.render_picker_trigger(
+            PickerKind::ComfyTimeout,
+            "comfy-timeout-select",
+            "Auto",
+            true,
+            cx,
+        );
+        let online_amber: Hsla = rgb(0xf59e0b).into();
+        let comfy_url_is_local = is_local_or_lan_url(self.comfy.url_input.read(cx).value().trim());
+        let comfy_idx = self
+            .config
+            .providers
+            .comfy
+            .iter()
+            .position(|p| p.id == self.comfy.edit_id)
+            .unwrap_or(0);
+        let comfy_count = self.config.providers.comfy.len();
+        let is_default_comfy =
+            self.config.providers.default_comfy_id == self.comfy.edit_id;
+        let comfy_subnet_prefix = self
+            .llm
+            .local_subnet
+            .as_ref()
+            .map(|s| s.prefix.clone());
+        div().flex().flex_col().gap_2p5().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Server"),
+                )
+                .child(div().flex_1().min_w_0().child(comfy_profile_trigger))
+                .child(
+                    Button::new("comfy-move-up-btn")
+                        .outline()
+                        .xsmall()
+                        .disabled(comfy_idx == 0)
+                        .icon(Icon::new(IconName::ChevronUp))
+                        .tooltip("Move ComfyUI server up in list")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.move_edited_comfy_provider(-1, cx);
+                        })),
+                )
+                .child(
+                    Button::new("comfy-move-down-btn")
+                        .outline()
+                        .xsmall()
+                        .disabled(comfy_idx + 1 >= comfy_count)
+                        .icon(Icon::new(IconName::ChevronDown))
+                        .tooltip("Move ComfyUI server down in list")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.move_edited_comfy_provider(1, cx);
+                        })),
+                )
+                .child({
+                    let btn = Button::new("comfy-default-btn")
+                        .xsmall()
+                        .icon(Icon::new(if is_default_comfy {
+                            IconName::StarFill
+                        } else {
+                            IconName::Star
+                        }))
+                        .tooltip(if is_default_comfy {
+                            "Default ComfyUI server for new sessions"
+                        } else {
+                            "Set as default ComfyUI server for new sessions"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_edited_comfy_as_default(cx);
+                        }));
+                    if is_default_comfy { btn.primary() } else { btn.outline() }
+                })
+                .child(div().w(px(144.)).child(comfy_add_preset_trigger))
+                .child(
+                    Button::new("comfy-delete-btn")
+                        .danger()
+                        .large().h(px(28.)).px_2()
+                        .icon(Icon::new(IconName::Flame))
+                        .label("Delete")
+                        .tooltip("Permanently delete this ComfyUI server preset")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_delete_edited_comfy_profile(cx);
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Name"),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.comfy.name_input)
+                            .id("comfy-name-input")
+                            .aria_label("ComfyUI server display name")
+                            .text_base(),
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Server URL"),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.comfy.url_input)
+                            .id("comfy-url-input")
+                            .aria_label("ComfyUI Server URL")
+                            .text_base(),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .text_base()
+                        .bg(theme.secondary)
+                        .text_color(if comfy_url_is_local {
+                            theme.primary
+                        } else {
+                            online_amber
+                        })
+                        .child(if comfy_url_is_local {
+                            "Local/LAN"
+                        } else {
+                            "External"
+                        }),
+                )
+                .child(
+                    Button::new("comfy-test-btn")
+                        .outline()
+                        .large().h(px(28.)).px_2()
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .label("Test")
+                        .tooltip("Save URL, ping /system_stats & inspect GPU VRAM")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_comfy_settings(false, cx);
+                            this.test_comfy_connection(window, cx);
+                        })),
+                ),
+        )
+        .when(comfy_url_is_local, |el2| {
+            el2.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .pl(px(114.))
+                    .child(
+                        Button::new("comfy-host-local-btn")
+                            .outline()
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .label("localhost")
+                            .tooltip("Set host to 127.0.0.1 while keeping port")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_host_to_edited_comfy_url(
+                                    "127.0.0.1",
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .when_some(comfy_subnet_prefix.clone(), |row, prefix| {
+                        let lbl = format!("LAN ({prefix}…)");
+                        row.child(
+                            Button::new("comfy-host-lan-btn")
+                                .outline()
+                                .large()
+                                .h(px(28.))
+                                .px_2()
+                                .label(lbl)
+                                .tooltip(format!(
+                                    "Prefill your local LAN subnet ({prefix}) while keeping port"
+                                ))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.apply_host_to_edited_comfy_url(
+                                            &prefix,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                        )
+                    }),
+            )
+        })
+        .child(self.render_provider_discovery_card(DiscoveryTargetKind::ComfyUi, cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Auth"),
+                )
+                .child(div().flex_1().min_w_0().child(comfy_auth_trigger)),
+        )
+        .when(self.config.comfyui.auth_mode != ComfyAuthMode::None, |el2| {
+            el2.when(
+                matches!(
+                    self.config.comfyui.auth_mode,
+                    ComfyAuthMode::Basic | ComfyAuthMode::Header
+                ),
+                |el3| {
+                    el3.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(108.))
+                                    .flex_shrink_0()
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        if self.config.comfyui.auth_mode
+                                            == ComfyAuthMode::Header
+                                        {
+                                            "Header Name"
+                                        } else {
+                                            "Username"
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.comfy.auth_user_input)
+                                        .id("comfy-auth-user-input")
+                                        .aria_label("ComfyUI auth username or header name")
+                                        .text_base(),
+                                ),
+                            ),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Secret Token"),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.comfy.auth_token_input)
+                                .id("comfy-auth-token-input")
+                                .aria_label("ComfyUI auth secret token")
+                                .text_base(),
+                        ),
+                    )
+                    .child(
+                        Button::new("comfy-auth-reveal")
+                            .outline()
+                            .large().h(px(28.)).px_2()
+                            .label(if self.comfy.auth_revealed {
+                                "Hide"
+                            } else {
+                                "Show"
+                            })
+                            .tooltip("Toggle ComfyUI secret token visibility")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.comfy.auth_revealed =
+                                    !this.comfy.auth_revealed;
+                                let masked = !this.comfy.auth_revealed;
+                                this.comfy.auth_token_input.update(
+                                    cx,
+                                    |inp, cx| {
+                                        inp.set_masked(masked, window, cx);
+                                    },
+                                );
+                                cx.notify();
+                            })),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Timeout"),
+                )
+                .child(div().w(px(164.)).flex_shrink_0().child(comfy_timeout_trigger))
+                .child(
+                    Button::new("comfy-timeout-dec")
+                        .outline()
+                        .large()
+                        .h(px(28.))
+                        .px_2()
+                        .label("−")
+                        .tooltip("Decrease timeout to previous preset")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let eid = this.comfy.edit_id.clone();
+                            if let Some(prof) = this.config.providers.find_comfy_by_id_mut(&eid) {
+                                prof.timeout_secs = step_timeout_preset(
+                                    prof.timeout_secs,
+                                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+                                    COMFY_TIMEOUT_PRESETS,
+                                    -1,
+                                );
+                            }
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("comfy-timeout-inc")
+                        .outline()
+                        .large()
+                        .h(px(28.))
+                        .px_2()
+                        .label("+")
+                        .tooltip("Increase timeout to next preset (up to Unlimited)")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let eid = this.comfy.edit_id.clone();
+                            if let Some(prof) = this.config.providers.find_comfy_by_id_mut(&eid) {
+                                prof.timeout_secs = step_timeout_preset(
+                                    prof.timeout_secs,
+                                    ComfyProviderConfig::DEFAULT_RENDER_TIMEOUT_SECS,
+                                    COMFY_TIMEOUT_PRESETS,
+                                    1,
+                                );
+                            }
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child("Render & HTTP request"),
+                ),
+        )
+        .when(!self.comfy.conn_status.is_empty(), |el2| {
+            el2.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme.secondary)
+                    .text_base()
+                    .text_color(theme.foreground)
+                    .child(self.comfy.conn_status.clone()),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Max MP cap"),
+                )
+                .child(
+                    div().w(px(86.)).child(
+                        Input::new(&self.comfy.max_mp_input)
+                            .id("comfy-max-mp-input")
+                            .aria_label("Max MP cap")
+                            .text_base(),
+                    ),
+                )
+                .child(
+                    div()
+                        .ml_2()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Thumb px"),
+                )
+                .child(
+                    div()
+                        .id("comfy-thumb-select-wrap")
+                        .w(px(120.))
+                        .tooltip(|window, cx| {
+                            build_tooltip(
+                                "Max inline preview thumbnail size (px)",
+                                window,
+                                cx,
+                            )
+                        })
+                        .child(
+                            Select::new(&self.comfy.thumb_select)
+                                .small()
+                                .text_base()
+                                .menu_width(self.select_menu_width(120.))
+                                .w_full(),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Workflows"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(theme.secondary.opacity(0.5))
+                        .border_1()
+                        .border_color(theme.border.opacity(0.7))
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(wf_dir_label.to_string()),
+                )
+                .child(
+                    Button::new("comfy-wf-import-btn")
+                        .outline()
+                        .large().h(px(28.)).px_2()
+                        .icon(Icon::new(IconName::FilePlus))
+                        .label("Import…")
+                        .tooltip("Import one or more ComfyUI API workflow .json files")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.import_comfy_workflow_json(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("comfy-wf-samples-btn")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Sparkles))
+                        .tooltip("Install sample MOSS & Qwen workflow templates\nNever overwrites existing files")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let dir_res = this
+                                .comfy
+                                .workflows_dir
+                                .clone()
+                                .ok_or_else(|| anyhow::anyhow!("missing dir"))
+                                .or_else(|_| default_comfy_workflows_dir());
+                            match dir_res.and_then(|d| {
+                                let n = install_sample_comfy_workflows(&d)?;
+                                Ok((d, n))
+                            }) {
+                                Ok((dir, n)) => {
+                                    this.comfy.workflows_dir = Some(dir.clone());
+                                    this.reload_comfy_workflows(cx);
+                                    this.status_text = SharedString::from(if n > 0 {
+                                        format!(
+                                            "Installed {n} sample ComfyUI workflow template{} in {}",
+                                            if n == 1 { "" } else { "s" },
+                                            dir.display()
+                                        )
+                                    } else {
+                                        "All sample MOSS & Qwen ComfyUI workflow templates are already installed".to_string()
+                                    });
+                                    cx.notify();
+                                }
+                                Err(e) => {
+                                    this.status_text = SharedString::from(format!(
+                                        "Failed to install sample workflows: {e}"
+                                    ));
+                                    cx.notify();
+                                }
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("comfy-wf-open-folder-btn")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .tooltip("Open ComfyUI workflows folder in system file manager")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Ok(dir) = default_comfy_workflows_dir() {
+                                let _ = std::fs::create_dir_all(&dir);
+                                open_external_target(&dir.to_string_lossy());
+                                this.status_text = SharedString::from(format!(
+                                    "Opened {}",
+                                    dir.display()
+                                ));
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("comfy-wf-reload")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .tooltip("Reload ComfyUI workflows")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reload_comfy_workflows(cx);
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme.secondary)
+                .border_1()
+                .border_color(theme.border)
+                .text_base()
+                .text_color(theme.muted_foreground)
+                .child("Live Workflow, Aspect Ratio, MP, Batch, Steps, CFG, Sampler & Scheduler controls are on the Top Bar (Alt+X) and saved per workflow."),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_shrink_0()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("Output Dir"),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.comfy.out_input)
+                            .id("comfy-out-input")
+                            .aria_label("ComfyUI Output Folder")
+                            .text_base(),
+                    ),
+                )
+                .child(
+                    Button::new("comfy-out-browse")
+                        .outline()
+                        .large().h(px(28.)).px_2()
+                        .icon(Icon::new(IconName::FolderOpen))
+                        .label("Browse…")
+                        .tooltip("Choose folder where ComfyUI renders are saved")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.browse_comfy_output_dir(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("comfy-out-open-btn")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ExternalLink))
+                        .tooltip("Open ComfyUI renders folder in system file manager")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let dir = expand_tilde_path(&this.config.comfyui.output_dir);
+                            let _ = std::fs::create_dir_all(&dir);
+                            open_external_target(&dir.to_string_lossy());
+                            this.status_text = SharedString::from(format!(
+                                "Opened {}",
+                                dir.display()
+                            ));
+                            cx.notify();
+                        })),
+                )
+        ).into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_providers_comfy_edit_tab(&self, wf_dir_label: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let edit_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Edit);
+        let active_edit = self.active_comfy_edit_workflow_summary();
+        let active_edit_stem = active_edit.as_ref().map(|w| w.stem.clone());
+        let summary_txt = active_edit
+            .as_ref()
+            .map(|w| w.info.summary_line())
+            .unwrap_or_else(|| "No Image Edit workflow detected yet".to_string());
+        let edit_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyEditWorkflow,
+            "comfy-edit-modal-wf-select",
+            "Select Edit Workflow…",
+            true,
+            cx,
+        );
+        let edit_res_trigger = self.render_picker_trigger(
+            PickerKind::ComfyEditRes,
+            "comfy-edit-modal-res-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let sampler_trigger = self.render_picker_trigger(
+            PickerKind::ComfySampler,
+            "comfy-edit-modal-sampler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let scheduler_trigger = self.render_picker_trigger(
+            PickerKind::ComfyScheduler,
+            "comfy-edit-modal-scheduler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let (eff_neg, neg_src) = self.effective_negative_prompt_display();
+        let neg_supported = active_edit.is_none() || self.active_workflow_supports_negative();
+        let neg_preview = eff_neg
+            .as_deref()
+            .map(|s| {
+                format!(
+                    "{neg_src}:\n{}",
+                    wrap_tooltip_text(s, TOOLTIP_MAX_COLS, 2)
+                )
+            })
+            .unwrap_or_else(|| format!("Negative: {neg_src}"));
+
+        (
+            div()
+                .id("providers-comfy-edit-panel")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(theme.secondary.opacity(0.65))
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .text_color(theme.foreground.opacity(0.9))
+                                .child("Right-click any image → Edit Image to attach it above Prompt for chained iterations. Cycle Alt+X to adjust live."),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-edit-wf-import-btn")
+                                        .outline()
+                                        .large().h(px(28.)).px_2()
+                                        .icon(Icon::new(IconName::FilePlus))
+                                        .label("Import…")
+                                        .tooltip("Import ComfyUI Image Edit workflow .json files")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.import_comfy_workflow_json(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("comfy-edit-wf-reload-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .tooltip("Reload ComfyUI workflows")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reload_comfy_workflows(cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Edit Workflow"),
+                        )
+                        .child(div().flex_1().min_w_0().child(edit_wf_trigger)),
+                )
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.secondary.opacity(0.45))
+                        .border_1()
+                        .border_color(theme.border.opacity(0.7))
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Resolution"),
+                        )
+                        .child(div().w(px(136.)).child(edit_res_trigger))
+                        .child(
+                            Button::new("comfy-edit-modal-res-reset")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::RotateCcw))
+                                .tooltip("Reset edit resolution to workflow default (✦)")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reset_comfy_edit_res(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Batch"),
+                        )
+                        .child(
+                            div().w(px(76.)).child(
+                                Select::new(&self.comfy.batch_select)
+                                    .id("comfy-edit-modal-batch-select")
+                                    .small()
+                                    .text_base()
+                                    .menu_width(self.select_menu_width(92.)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Steps"),
+                        )
+                        .child(
+                            div().w(px(86.)).child(
+                                Select::new(&self.comfy.steps_select)
+                                    .id("comfy-edit-modal-steps-select")
+                                    .small()
+                                    .text_base()
+                                    .menu_width(self.select_menu_width(108.)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("CFG"),
+                        )
+                        .child(
+                            div().w(px(90.)).child(
+                                Select::new(&self.comfy.cfg_select)
+                                    .id("comfy-edit-modal-cfg-select")
+                                    .small()
+                                    .text_base()
+                                    .menu_width(self.select_menu_width(112.)),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Sampler"),
+                        )
+                        .child(div().w(px(164.)).child(sampler_trigger))
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Scheduler"),
+                        )
+                        .child(div().w(px(148.)).child(scheduler_trigger))
+                        .child(
+                            Button::new("comfy-edit-modal-neg-btn")
+                                .outline()
+                                .large().h(px(28.)).px_2()
+                                .disabled(!neg_supported)
+                                .icon(Icon::new(IconName::CircleMinus))
+                                .label("Negative…")
+                                .tooltip(neg_preview)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_negative_prompt_popover(
+                                        NegativePromptScope::Workflow,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(format!(
+                            "Discovered Image Edit Workflows ({})",
+                            edit_wfs.len()
+                        )),
+                )
+                .when(edit_wfs.is_empty(), |box_el| {
+                    box_el.child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .bg(theme.secondary.opacity(0.45))
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "No Image Edit workflows found in {wf_dir_label}. Export an API workflow JSON containing both a LoadImage node and a prompt encoder (e.g. Qwen-Image-Edit) and click Import…"
+                            )),
+                    )
+                })
+                .children(edit_wfs.into_iter().enumerate().map(|(i, wf)| {
+                    let is_active = active_edit_stem.as_deref() == Some(wf.stem.as_str());
+                    let stem = wf.stem.clone();
+                    let summary = wf.info.summary_line();
+                    div()
+                        .id(("comfy-edit-wf-row", i))
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if is_active {
+                            theme.primary
+                        } else {
+                            theme.border
+                        })
+                        .bg(if is_active {
+                            theme.primary.opacity(0.12)
+                        } else {
+                            theme.secondary.opacity(0.35)
+                        })
+                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_edit_comfy_workflow(&stem, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(if is_active {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Pencil
+                                    })
+                                    .small()
+                                    .text_color(if is_active {
+                                        theme.primary
+                                    } else {
+                                        theme.muted_foreground
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child(wf.stem),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child(summary),
+                        )
+                }))
+        ).into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_providers_comfy_pose_tab(&self, wf_dir_label: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let pose_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Pose);
+        let active_pose = self.active_comfy_pose_workflow_summary();
+        let active_pose_stem = active_pose.as_ref().map(|w| w.stem.clone());
+        let summary_txt = active_pose
+            .as_ref()
+            .map(|w| w.info.summary_line())
+            .unwrap_or_else(|| "No Image Pose workflow detected yet".to_string());
+        let pose_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyPoseWorkflow,
+            "comfy-pose-modal-wf-select",
+            "Select Pose Workflow…",
+            true,
+            cx,
+        );
+        let ar_trigger = self.render_picker_trigger(
+            PickerKind::ComfyAspect,
+            "comfy-pose-modal-ar-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let sampler_trigger = self.render_picker_trigger(
+            PickerKind::ComfySampler,
+            "comfy-pose-modal-sampler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let scheduler_trigger = self.render_picker_trigger(
+            PickerKind::ComfyScheduler,
+            "comfy-pose-modal-scheduler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let (eff_neg, neg_src) = self.effective_negative_prompt_display();
+        let neg_supported =
+            active_pose.is_none() || self.active_workflow_supports_negative();
+        let neg_preview = eff_neg
+            .as_deref()
+            .map(|s| {
+                format!(
+                    "{neg_src}:\n{}",
+                    wrap_tooltip_text(s, TOOLTIP_MAX_COLS, 2)
+                )
+            })
+            .unwrap_or_else(|| format!("Negative: {neg_src}"));
+
+        (
+            div()
+                .id("providers-comfy-pose-panel")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(theme.secondary.opacity(0.65))
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .text_color(theme.foreground.opacity(0.9))
+                                .child("Pose subject image(s) using `{SUBJECT}` in your prompt (auto-prepended if omitted). Subject stays pinned across renders; cycle Alt+X → Pose to adjust live."),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-pose-wf-import-btn")
+                                        .outline()
+                                        .large().h(px(28.)).px_2()
+                                        .icon(Icon::new(IconName::FilePlus))
+                                        .label("Import…")
+                                        .tooltip("Import ComfyUI Image Pose workflow .json files")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.import_comfy_workflow_json(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("comfy-pose-wf-reload-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .tooltip("Reload workflows from comfy-workflows folder")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reload_comfy_workflows(cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Pose Workflow"),
+                        )
+                        .child(div().flex_1().min_w_0().child(pose_wf_trigger)),
+                )
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.secondary.opacity(0.45))
+                        .border_1()
+                        .border_color(theme.border.opacity(0.7))
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Canvas"),
+                        )
+                        .child(div().w(px(124.)).child(ar_trigger))
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("MP"),
+                        )
+                        .child(
+                            div().w(px(96.)).child(
+                                Select::new(&self.comfy.mp_select)
+                                    .id("comfy-pose-modal-mp-select")
+                                    .small()
+                                    .text_base()
+                                    .accessibility_label("Pose Megapixels")
+                                    .menu_width(self.select_menu_width(116.)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Batch"),
+                        )
+                        .child(
+                            div().w(px(76.)).child(
+                                Select::new(&self.comfy.batch_select)
+                                    .id("comfy-pose-modal-batch-select")
+                                    .small()
+                                    .text_base()
+                                    .accessibility_label("Pose Batch Count")
+                                    .menu_width(self.select_menu_width(92.)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Steps"),
+                        )
+                        .child(
+                            div().w(px(86.)).child(
+                                Select::new(&self.comfy.steps_select)
+                                    .id("comfy-pose-modal-steps-select")
+                                    .small()
+                                    .text_base()
+                                    .accessibility_label("Pose Steps")
+                                    .menu_width(self.select_menu_width(108.)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("CFG"),
+                        )
+                        .child(
+                            div().w(px(90.)).child(
+                                Select::new(&self.comfy.cfg_select)
+                                    .id("comfy-pose-modal-cfg-select")
+                                    .small()
+                                    .text_base()
+                                    .accessibility_label("Pose CFG")
+                                    .menu_width(self.select_menu_width(112.)),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Sampler"),
+                        )
+                        .child(div().w(px(164.)).child(sampler_trigger))
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Scheduler"),
+                        )
+                        .child(div().w(px(148.)).child(scheduler_trigger))
+                        .child(
+                            Button::new("comfy-pose-modal-neg-btn")
+                                .outline()
+                                .large().h(px(28.)).px_2()
+                                .disabled(!neg_supported)
+                                .icon(Icon::new(IconName::CircleMinus))
+                                .label("Negative…")
+                                .tooltip(neg_preview)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_negative_prompt_popover(
+                                        NegativePromptScope::Workflow,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(format!(
+                            "Discovered Image Pose Workflows ({})",
+                            pose_wfs.len()
+                        )),
+                )
+                .when(pose_wfs.is_empty(), |box_el| {
+                    box_el.child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .bg(theme.secondary.opacity(0.45))
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "No Image Pose workflows found in {wf_dir_label}. Export an API workflow JSON with a subject LoadImage/MultiSelectSubjectImages node and `{{SUBJECT}}` prompt substitution, or install sample templates on the Create tab."
+                            )),
+                    )
+                })
+                .children(pose_wfs.into_iter().map(|wf| {
+                    let is_active =
+                        active_pose_stem.as_deref() == Some(wf.stem.as_str());
+                    let stem = wf.stem.clone();
+                    let summary = wf.info.summary_line();
+                    div()
+                        .id(SharedString::from(format!("pose-wf-row-{}", wf.stem)))
+                        .cursor_pointer()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if is_active {
+                            theme.primary
+                        } else {
+                            theme.border
+                        })
+                        .bg(if is_active {
+                            theme.primary.opacity(0.12)
+                        } else {
+                            theme.secondary.opacity(0.35)
+                        })
+                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_pose_comfy_workflow(&stem, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    (if is_active {
+                                        Icon::new(IconName::Check)
+                                    } else {
+                                        pose_icon()
+                                    })
+                                    .small()
+                                    .text_color(if is_active {
+                                        theme.primary
+                                    } else {
+                                        theme.muted_foreground
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child(wf.stem),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child(summary),
+                        )
+                }))
+        ).into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_providers_comfy_upscale_tab(&self, wf_dir_label: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let up_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale);
+        let active_up = self.active_comfy_upscale_workflow_summary();
+        let active_up_stem = active_up.as_ref().map(|w| w.stem.clone());
+        let summary_txt = active_up
+            .as_ref()
+            .map(|w| w.info.summary_line())
+            .unwrap_or_else(|| "No Image Upscale workflow detected yet".to_string());
+        let up_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyUpscaleWorkflow,
+            "comfy-upscale-modal-wf-select",
+            "Select Upscale Workflow…",
+            true,
+            cx,
+        );
+        let up_scale_trigger = self.render_picker_trigger(
+            PickerKind::ComfyUpscaleScale,
+            "comfy-upscale-modal-scale-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let sampler_trigger = self.render_picker_trigger(
+            PickerKind::ComfySampler,
+            "comfy-upscale-modal-sampler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let scheduler_trigger = self.render_picker_trigger(
+            PickerKind::ComfyScheduler,
+            "comfy-upscale-modal-scheduler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+
+        (
+            div()
+                .id("providers-comfy-upscale-panel")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(theme.secondary.opacity(0.65))
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .text_color(theme.foreground.opacity(0.9))
+                                .child("Right-click any image → Upscale (or click ↑ in Lightbox) to queue 1-click super-resolution without leaving your draft."),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-up-wf-import-btn")
+                                        .outline()
+                                        .large().h(px(28.)).px_2()
+                                        .icon(Icon::new(IconName::FilePlus))
+                                        .label("Import…")
+                                        .tooltip("Import ComfyUI Image Upscale workflow .json files")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.import_comfy_workflow_json(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("comfy-up-wf-reload-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .tooltip("Reload ComfyUI workflows")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reload_comfy_workflows(cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Upscale Flow"),
+                        )
+                        .child(div().flex_1().min_w_0().child(up_wf_trigger)),
+                )
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.secondary.opacity(0.45))
+                        .border_1()
+                        .border_color(theme.border.opacity(0.7))
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Detected defaults: {summary_txt}  •  Folder: {wf_dir_label}")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Scale Factor"),
+                        )
+                        .child(div().w(px(136.)).child(up_scale_trigger))
+                        .child(
+                            Button::new("comfy-up-modal-scale-reset")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::RotateCcw))
+                                .tooltip("Reset upscale factor to workflow default (✦)")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reset_comfy_upscale_scale(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Steps"),
+                        )
+                        .child(
+                            div().w(px(86.)).child(
+                                Select::new(&self.comfy.steps_select)
+                                    .id("comfy-up-modal-steps-select")
+                                    .small()
+                                    .text_base()
+                                    .menu_width(self.select_menu_width(108.)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("CFG"),
+                        )
+                        .child(
+                            div().w(px(90.)).child(
+                                Select::new(&self.comfy.cfg_select)
+                                    .id("comfy-up-modal-cfg-select")
+                                    .small()
+                                    .text_base()
+                                    .menu_width(self.select_menu_width(112.)),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Sampler"),
+                        )
+                        .child(div().w(px(164.)).child(sampler_trigger))
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Scheduler"),
+                        )
+                        .child(div().w(px(148.)).child(scheduler_trigger)),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(format!(
+                            "Discovered Image Upscale Workflows ({})",
+                            up_wfs.len()
+                        )),
+                )
+                .when(up_wfs.is_empty(), |box_el| {
+                    box_el.child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .bg(theme.secondary.opacity(0.45))
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "No Image Upscale workflows found in {wf_dir_label}. Export an API workflow JSON containing a LoadImage node and no text prompt encoder (e.g. SeedVR2 / Hybrid Upscale) and click Import…"
+                            )),
+                    )
+                })
+                .children(up_wfs.into_iter().enumerate().map(|(i, wf)| {
+                    let is_active = active_up_stem.as_deref() == Some(wf.stem.as_str());
+                    let stem = wf.stem.clone();
+                    let summary = wf.info.summary_line();
+                    div()
+                        .id(("comfy-up-wf-row", i))
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if is_active {
+                            theme.primary
+                        } else {
+                            theme.border
+                        })
+                        .bg(if is_active {
+                            theme.primary.opacity(0.12)
+                        } else {
+                            theme.secondary.opacity(0.35)
+                        })
+                        .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_upscale_comfy_workflow(&stem, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(if is_active {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Scaling
+                                    })
+                                    .small()
+                                    .text_color(if is_active {
+                                        theme.primary
+                                    } else {
+                                        theme.muted_foreground
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child(wf.stem),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child(summary),
+                        )
+                }))
+        ).into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_providers_comfy_inpaint_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
+        let active_inp = self.active_comfy_inpaint_workflow_summary();
+        let active_inp_stem = active_inp.as_ref().map(|w| w.stem.clone());
+        let summary_txt = active_inp
+            .as_ref()
+            .map(|w| w.info.summary_line())
+            .unwrap_or_else(|| "No Image Inpaint workflow detected yet".to_string());
+        let inp_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyInpaintWorkflow,
+            "comfy-inpaint-modal-wf-select",
+            "Select Inpaint Workflow…",
+            true,
+            cx,
+        );
+        div()
+            .id("providers-comfy-inpaint-panel")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(theme.secondary.opacity(0.65))
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_base()
+                            .text_color(theme.foreground)
+                            .child(summary_txt),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("comfy-inpaint-install-samples-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Sparkles))
+                                    .tooltip("Install bundled sample templates (sdxl-fooocus-inpaint, lama-remove, birefnet-cutout…)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.install_sample_comfy_workflows_action(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("comfy-inpaint-reload-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .tooltip("Reload ComfyUI workflows")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reload_comfy_workflows(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Default Workflow"),
+                    )
+                    .child(div().flex_1().child(inp_wf_trigger)),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(theme.foreground)
+                    .child(format!(
+                        "Discovered Inpaint & Outpaint Workflows ({})",
+                        inp_wfs.len()
+                    )),
+            )
+            .children(inp_wfs.into_iter().enumerate().map(|(i, wf)| {
+                let is_active = active_inp_stem.as_deref() == Some(wf.stem.as_str());
+                let stem = wf.stem.clone();
+                let summary = wf.info.summary_line();
+                div()
+                    .id(("comfy-inpaint-wf-row", i))
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if is_active { theme.primary } else { theme.border })
+                    .bg(if is_active {
+                        theme.primary.opacity(0.12)
+                    } else {
+                        theme.secondary.opacity(0.35)
+                    })
+                    .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_inpaint_comfy_workflow(&stem, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(if is_active {
+                                    IconName::Check
+                                } else {
+                                    IconName::Brush
+                                })
+                                .small()
+                                .text_color(if is_active {
+                                    theme.primary
+                                } else {
+                                    theme.muted_foreground
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(wf.stem),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(summary),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn render_providers_comfy_cutout_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let cut_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Cutout);
+        let active_cut = self.active_comfy_cutout_workflow_summary();
+        let active_cut_stem = active_cut.as_ref().map(|w| w.stem.clone());
+        let summary_txt = active_cut
+            .as_ref()
+            .map(|w| w.info.summary_line())
+            .unwrap_or_else(|| "No Image Cutout workflow detected yet".to_string());
+        let cut_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyCutoutWorkflow,
+            "comfy-cutout-modal-wf-select",
+            "Select Cutout Workflow…",
+            true,
+            cx,
+        );
+        div()
+            .id("providers-comfy-cutout-panel")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(theme.secondary.opacity(0.65))
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_base()
+                            .text_color(theme.foreground)
+                            .child(summary_txt),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("comfy-cutout-install-samples-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Sparkles))
+                                    .tooltip("Install bundled sample templates (birefnet-cutout…)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.install_sample_comfy_workflows_action(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("comfy-cutout-reload-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .tooltip("Reload ComfyUI workflows")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reload_comfy_workflows(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("Default Workflow"),
+                    )
+                    .child(div().flex_1().child(cut_wf_trigger)),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(theme.foreground)
+                    .child(format!("Discovered Cutout Workflows ({})", cut_wfs.len())),
+            )
+            .children(cut_wfs.into_iter().enumerate().map(|(i, wf)| {
+                let is_active = active_cut_stem.as_deref() == Some(wf.stem.as_str());
+                let stem = wf.stem.clone();
+                let summary = wf.info.summary_line();
+                div()
+                    .id(("comfy-cutout-wf-row", i))
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if is_active { theme.primary } else { theme.border })
+                    .bg(if is_active {
+                        theme.primary.opacity(0.12)
+                    } else {
+                        theme.secondary.opacity(0.35)
+                    })
+                    .hover(|s| s.bg(theme.accent.opacity(0.5)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_cutout_comfy_workflow(&stem, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(if is_active {
+                                    IconName::Check
+                                } else {
+                                    IconName::Scissors
+                                })
+                                .small()
+                                .text_color(if is_active {
+                                    theme.primary
+                                } else {
+                                    theme.muted_foreground
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(wf.stem),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child(summary),
+                    )
+            }))
+            .into_any_element()
     }
 
     fn render_provider_discovery_card(
@@ -6523,7 +7126,7 @@ impl JinraiApp {
             let primary_fg = cx.theme().primary_foreground;
             let categories: &[Option<&'static str>] = &[
                 None,
-                Some("Studio"),
+                Some("Kōbō"),
                 Some("Vision"),
                 Some("Web"),
                 Some("Workspace"),
@@ -6558,7 +7161,11 @@ impl JinraiApp {
                     div()
                         .id(SharedString::from(format!(
                             "help-cmd-cat-{}",
-                            cat_lbl.to_lowercase()
+                            if cat_lbl == "Kōbō" {
+                                "kobo".to_string()
+                            } else {
+                                cat_lbl.to_lowercase()
+                            }
                         )))
                         .test_support()
                         .cursor_pointer()
@@ -8707,6 +9314,8 @@ impl JinraiApp {
             ProvidersModalTab::ComfyUi
             | ProvidersModalTab::ComfyEdit
             | ProvidersModalTab::ComfyPose
+            | ProvidersModalTab::ComfyInpaint
+            | ProvidersModalTab::ComfyCutout
             | ProvidersModalTab::ComfyUpscale
             | ProvidersModalTab::Semantic => (
                 format!("Delete ComfyUI Server \"{name}\"?"),
@@ -9618,32 +10227,46 @@ impl JinraiApp {
 
     /// Large centered Image Lightbox popover opened by double-clicking images in Results,
     /// Deck Gallery, Deck Inspect, Compare, or Document views. Starts fitted to the stage and
-    /// supports cursor-anchored mouse-wheel zoom, click-drag pan, double-click zoom toggle,
-    /// `Ctrl+=`/`-`/`0`, and dismiss via `Esc`, backdrop click, or window unfocus.
+    /// Unified full-window `Preview` ↔ `Kōbō` (工房) Media Stage.
+    /// Opens instantaneously (`< 1 ms`) in distraction-free `Preview` mode with `←`/`→` gallery
+    /// hopping and a `4 / 19` counter, and switches in-place (preserving exact zoom & pan) into
+    /// `Kōbō` tools (`Mask` Inpaint Brush, `Outpaint` Expand Canvas, `Crop` Local Frame) with an
+    /// inline Kōbō Prompt Bar, live Before/After peek, and auto-checkerboard transparency backdrop.
+    /// Lightweight, transient Preview Lightbox overlay (`Esc` or backdrop click closes cleanly).
+    /// Full editing tools live in persistent first-class **Kōbō Mode** (`open_kobo_studio` / `Ctrl+Alt+K`).
+    #[inline(never)]
     pub(crate) fn render_image_lightbox(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(lb) = self.overlays.image_lightbox.as_ref() else {
-            return div().id("jinrai-image-lightbox-empty").into_any_element();
+            return div().into_any_element();
         };
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let bg = theme.background;
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let secondary = theme.secondary;
 
+        let show_checker = lb.show_checkerboard();
+        let display_path = lb.path.clone();
         let filename = lb.filename.clone();
         let dims_label = lb
             .natural_size
             .map(|(w, h)| format!("{w}×{h}"))
             .unwrap_or_default();
+        let gallery_pos = self.lightbox_gallery_position();
         let zoom_label = if lb.zoom <= 1.001 {
             "Fit".to_string()
         } else {
             format!("{}%", (lb.zoom * 100.0).round() as u32)
         };
-        let path_for_img = lb.path.clone();
+        let path_for_kobo = lb.path.clone();
         let path_for_ext = lb.path.clone();
         let path_for_ctx = lb.path.clone();
+        let path_for_vis = lb.path.clone();
+        let path_for_edit = lb.path.clone();
+        let path_for_pose = lb.path.clone();
+        let path_for_cut = lb.path.clone();
+        let path_for_up = lb.path.clone();
         let zoom = lb.zoom;
         let fullscreen = lb.fullscreen;
         let dragging = lb.drag.is_some();
@@ -9651,31 +10274,77 @@ impl JinraiApp {
         let bounds = lb.stage_bounds.get();
         let stage_w: f32 = bounds.size.width.into();
         let stage_h: f32 = bounds.size.height.into();
-        let natural_size = lb.natural_size;
-        let raw_pan = lb.pan;
+        let has_measured_stage = stage_w > 20.0 && stage_h > 20.0;
+        let (img_left, img_top, disp_w, disp_h) = if has_measured_stage {
+            let fit = Self::lightbox_fit_size(stage_w, stage_h, lb.natural_size);
+            let dw = fit.0 * zoom;
+            let dh = fit.1 * zoom;
+            let pan = Self::lightbox_clamp_pan(lb.pan, fit, (stage_w, stage_h), zoom);
+            ((stage_w - dw) * 0.5 + pan.0, (stage_h - dh) * 0.5 + pan.1, dw, dh)
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
 
-        let is_zoomed = zoom > 1.001 && stage_w > 20.0 && stage_h > 20.0;
-        let stage_content = if is_zoomed {
-            let fit = Self::lightbox_fit_size(stage_w, stage_h, natural_size);
-            let disp_w = fit.0 * zoom;
-            let disp_h = fit.1 * zoom;
-            let pan = Self::lightbox_clamp_pan(raw_pan, fit, (stage_w, stage_h), zoom);
-            let left = (stage_w - disp_w) * 0.5 + pan.0;
-            let top = (stage_h - disp_h) * 0.5 + pan.1;
-            img(path_for_img)
+        let stage_img = if has_measured_stage {
+            img(display_path)
                 .absolute()
-                .left(px(left))
-                .top(px(top))
+                .left(px(img_left))
+                .top(px(img_top))
                 .w(px(disp_w))
                 .h(px(disp_h))
                 .object_fit(gpui_kit::gpui::ObjectFit::Contain)
                 .into_any_element()
         } else {
-            img(path_for_img)
+            img(display_path)
                 .size_full()
                 .object_fit(gpui_kit::gpui::ObjectFit::Contain)
                 .into_any_element()
         };
+
+        let checkerboard_layer = show_checker.then(|| {
+            let light_sq = gpui_kit::hsla(0.0, 0.0, 0.80, 0.22);
+            let dark_sq = gpui_kit::hsla(0.0, 0.0, 0.35, 0.22);
+            let use_img_rect = has_measured_stage;
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |b, _, window, _| {
+                    let ox: f32 = b.origin.x.into();
+                    let oy: f32 = b.origin.y.into();
+                    let bw: f32 = b.size.width.into();
+                    let bh: f32 = b.size.height.into();
+                    let (rx, ry, rw, rh) = if use_img_rect {
+                        (ox + img_left, oy + img_top, disp_w, disp_h)
+                    } else {
+                        (ox, oy, bw, bh)
+                    };
+                    let tile = 14.0_f32;
+                    let cols = ((rw / tile).ceil() as usize).min(240);
+                    let rows = ((rh / tile).ceil() as usize).min(240);
+                    for r in 0..rows {
+                        let y = ry + r as f32 * tile;
+                        let h = tile.min((ry + rh) - y);
+                        if h <= 0.0 {
+                            break;
+                        }
+                        for c in 0..cols {
+                            let x = rx + c as f32 * tile;
+                            let w = tile.min((rx + rw) - x);
+                            if w <= 0.0 {
+                                break;
+                            }
+                            let col = if (r + c) % 2 == 0 { light_sq } else { dark_sq };
+                            window.paint_quad(gpui_kit::fill(
+                                Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+                                col,
+                            ));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element()
+        });
 
         div()
             .id("jinrai-image-lightbox-backdrop")
@@ -9683,11 +10352,11 @@ impl JinraiApp {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(gpui_kit::black().opacity(0.72))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .bg(gpui_kit::black().opacity(0.76))
             .flex()
             .items_center()
             .justify_center()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -9695,15 +10364,8 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }),
             )
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this
-                    .overlays
-                    .image_lightbox
-                    .as_ref()
-                    .is_some_and(|lb| lb.drag.is_some())
-                {
+                if this.overlays.image_lightbox.as_ref().is_some_and(|l| l.drag.is_some()) {
                     this.lightbox_drag_move(ev, cx);
                     cx.stop_propagation();
                 }
@@ -9724,54 +10386,33 @@ impl JinraiApp {
                 div()
                     .id("jinrai-image-lightbox")
                     .test_support()
-                    .occlude()
-                    .map(|d| {
+                    .map(|el| {
                         if fullscreen {
-                            d.size_full()
+                            el.w_full().h_full()
                         } else {
-                            d.w(relative(0.88))
-                                .h(relative(0.86))
-                                .max_w(px(1440.))
-                                .max_h(px(980.))
+                            el.w(px(1120.))
+                                .h(px(760.))
+                                .max_w(relative(0.92))
+                                .max_h(relative(0.90))
                                 .rounded_lg()
                                 .border_1()
                                 .border_color(border)
-                                .shadow_2xl()
+                                .shadow_lg()
                         }
                     })
-                    .bg(bg)
                     .overflow_hidden()
+                    .bg(bg)
                     .flex()
                     .flex_col()
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                        if this
-                            .overlays
-                            .image_lightbox
-                            .as_ref()
-                            .is_some_and(|lb| lb.drag.is_some())
-                        {
-                            this.lightbox_drag_move(ev, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.lightbox_end_drag(cx);
-                        }),
-                    )
                     .child(
                         div()
                             .flex_shrink_0()
                             .px_3()
-                            .py_2()
+                            .py_1p5()
+                            .bg(secondary.opacity(0.55))
                             .border_b_1()
                             .border_color(border)
-                            .bg(secondary.opacity(0.45))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -9784,11 +10425,6 @@ impl JinraiApp {
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        Icon::new(IconName::Image)
-                                            .small()
-                                            .text_color(theme.primary),
-                                    )
-                                    .child(
                                         div()
                                             .text_base()
                                             .font_semibold()
@@ -9796,13 +10432,52 @@ impl JinraiApp {
                                             .truncate()
                                             .child(filename),
                                     )
-                                    .when(!dims_label.is_empty(), |row| {
-                                        row.child(
+                                    .when(!dims_label.is_empty(), |r| {
+                                        r.child(
                                             div()
                                                 .flex_shrink_0()
                                                 .text_base()
                                                 .text_color(muted_fg)
                                                 .child(dims_label),
+                                        )
+                                    })
+                                    .when_some(gallery_pos, |r, (idx, total)| {
+                                        r.child(
+                                            div()
+                                                .id("lightbox-gallery-counter")
+                                                .test_support()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new("lightbox-prev-btn")
+                                                        .outline()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::ChevronLeft))
+                                                        .tooltip("Previous render (←)")
+                                                        .disabled(total <= 1)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.step_lightbox_image(-1, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .text_color(muted_fg)
+                                                        .child(format!("{idx} / {total}")),
+                                                )
+                                                .child(
+                                                    Button::new("lightbox-next-btn")
+                                                        .outline()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::ChevronRight))
+                                                        .tooltip("Next render (→)")
+                                                        .disabled(total <= 1)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.step_lightbox_image(1, cx);
+                                                        })),
+                                                ),
                                         )
                                     }),
                             )
@@ -9812,81 +10487,125 @@ impl JinraiApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .child(
+                                        Button::new("lightbox-open-kobo-btn")
+                                            .primary()
+                                            .large()
+                                            .h(px(26.))
+                                            .px_2()
+                                            .icon(Icon::new(IconName::PencilSparkles))
+                                            .label("Open in Kōbō")
+                                            .tooltip("Open in persistent Kōbō (工房) Mode — Mask, Outpaint, Crop, Cutout, Edit (K)")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_kobo_studio(
+                                                    path_for_kobo.clone(),
+                                                    KoboTool::Mask,
+                                                    None,
+                                                    None,
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
                                     .child({
-                                        let path_for_vision = path_for_ext.clone();
+                                        let chk = Button::new("lightbox-checkerboard-btn")
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Grid2x2Plus))
+                                            .tooltip(if show_checker {
+                                                "Hide transparency checkerboard"
+                                            } else {
+                                                "Show transparency checkerboard"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(lb) = this.overlays.image_lightbox.as_mut() {
+                                                    lb.checkerboard_override = Some(!show_checker);
+                                                    cx.notify();
+                                                }
+                                            }));
+                                        if show_checker { chk.primary() } else { chk.outline() }
+                                    })
+                                    .child(
                                         Button::new("lightbox-vision-btn")
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Eye))
-                                            .tooltip("Ask Vision (Attach to Prompt)")
+                                            .tooltip("Attach to Prompt for Vision")
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.overlays.image_lightbox = None;
+                                                this.close_image_lightbox(window, cx);
                                                 this.attach_vision_images(
-                                                    &[path_for_vision.clone()],
+                                                    std::slice::from_ref(&path_for_vis),
                                                     Some(window),
                                                     cx,
                                                 );
-                                            }))
-                                    })
-                                    .child({
-                                        let path_for_edit = path_for_ext.clone();
-                                        let edit_tip = self
-                                            .active_comfy_edit_workflow_stem()
-                                            .map(|w| format!("Edit Image with ComfyUI ({w})"))
-                                            .unwrap_or_else(|| "Edit Image with ComfyUI".to_string());
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("lightbox-edit-btn")
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Pencil))
-                                            .tooltip(edit_tip)
+                                            .tooltip("Edit Image in Kōbō")
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.start_edit_image_from_path(
+                                                this.open_kobo_studio(
                                                     path_for_edit.clone(),
+                                                    KoboTool::Edit,
+                                                    None,
+                                                    None,
+                                                    None,
                                                     window,
                                                     cx,
                                                 );
-                                            }))
-                                    })
-                                    .child({
-                                        let path_for_pose = path_for_ext.clone();
-                                        let pose_tip = self
-                                            .active_comfy_pose_workflow_stem()
-                                            .map(|w| format!("Pose Subject with ComfyUI ({w})"))
-                                            .unwrap_or_else(|| "Pose Subject with ComfyUI ({SUBJECT})".to_string());
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("lightbox-pose-btn")
                                             .outline()
                                             .xsmall()
-                                            .icon(Icon::new(IconName::Focus))
-                                            .tooltip(pose_tip)
+                                            .icon(pose_icon())
+                                            .tooltip("Pose Subject in Kōbō")
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.start_pose_images_from_paths(
-                                                    std::slice::from_ref(&path_for_pose),
+                                                this.open_kobo_studio(
+                                                    path_for_pose.clone(),
+                                                    KoboTool::Pose,
+                                                    None,
+                                                    None,
+                                                    None,
                                                     window,
                                                     cx,
                                                 );
-                                            }))
-                                    })
-                                    .child({
-                                        let path_for_up = path_for_ext.clone();
-                                        let up_tip = self
-                                            .active_comfy_upscale_workflow_stem()
-                                            .map(|w| format!("Upscale Image ({w})"))
-                                            .unwrap_or_else(|| "Upscale Image with ComfyUI".to_string());
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("lightbox-cutout-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Scissors))
+                                            .tooltip("Cutout (Transparent PNG)")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_kobo_studio(
+                                                    path_for_cut.clone(),
+                                                    KoboTool::Cutout,
+                                                    None,
+                                                    None,
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                );
+                                                this.cutout_image_in_comfy(path_for_cut.clone(), None, cx);
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("lightbox-upscale-btn")
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Scaling))
-                                            .tooltip(up_tip)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.overlays.image_lightbox = None;
-                                                this.upscale_image_in_comfy(
-                                                    path_for_up.clone(),
-                                                    None,
-                                                    None,
-                                                    cx,
-                                                );
-                                            }))
-                                    })
+                                            .tooltip("Upscale Image")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.close_image_lightbox(window, cx);
+                                                this.upscale_image_in_comfy(path_for_up.clone(), None, None, cx);
+                                            })),
+                                    )
                                     .child({
                                         let btn = Button::new("lightbox-fullscreen-btn")
                                             .outline()
@@ -9897,9 +10616,9 @@ impl JinraiApp {
                                                 IconName::Scan
                                             }))
                                             .tooltip(if fullscreen {
-                                                "Exit Fullscreen"
+                                                "Windowed Overlay"
                                             } else {
-                                                "Fullscreen"
+                                                "Full Window"
                                             })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_lightbox_fullscreen(cx);
@@ -9927,7 +10646,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
-                                            .tooltip("Close Image Viewer (Esc)")
+                                            .tooltip("Close Preview (Esc)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.close_image_lightbox(window, cx);
                                             })),
@@ -9942,9 +10661,6 @@ impl JinraiApp {
                             .min_h_0()
                             .w_full()
                             .relative()
-                            .when(!is_zoomed, |d| {
-                                d.p_3().flex().items_center().justify_center()
-                            })
                             .overflow_hidden()
                             .bg(secondary.opacity(0.32))
                             .map(|d| {
@@ -9959,12 +10675,10 @@ impl JinraiApp {
                             .on_prepaint(move |b, window, _cx| {
                                 let prev = stage_bounds_cell.get();
                                 stage_bounds_cell.set(b);
-                                if zoom > 1.001 {
-                                    let dw: f32 = (b.size.width - prev.size.width).abs().into();
-                                    let dh: f32 = (b.size.height - prev.size.height).abs().into();
-                                    if dw > 1.0 || dh > 1.0 {
-                                        window.refresh();
-                                    }
+                                let dw: f32 = (b.size.width - prev.size.width).abs().into();
+                                let dh: f32 = (b.size.height - prev.size.height).abs().into();
+                                if dw > 1.0 || dh > 1.0 {
+                                    window.refresh();
                                 }
                             })
                             .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
@@ -9978,7 +10692,8 @@ impl JinraiApp {
                             }))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    this.root_focus_handle.focus(window, cx);
                                     if ev.click_count >= 2 {
                                         this.lightbox_toggle_double_click_zoom(ev.position, cx);
                                     } else {
@@ -10000,7 +10715,8 @@ impl JinraiApp {
                                     cx.stop_propagation();
                                 }),
                             )
-                            .child(stage_content),
+                            .when_some(checkerboard_layer, |d, ch| d.child(ch))
+                            .child(stage_img),
                     )
                     .child(
                         div()
@@ -10008,7 +10724,7 @@ impl JinraiApp {
                             .test_support()
                             .flex_shrink_0()
                             .px_3()
-                            .py_1p5()
+                            .py_1()
                             .border_t_1()
                             .border_color(border)
                             .bg(secondary.opacity(0.45))
@@ -10023,7 +10739,7 @@ impl JinraiApp {
                                     .text_base()
                                     .text_color(muted_fg)
                                     .truncate()
-                                    .child("←/→ Prev/Next • Scroll zoom • Drag pan • f Fav • c Copy • y Yank • Right-click menu • Esc close"),
+                                    .child("←/→ Prev/Next • K Open in Kōbō • Scroll zoom • Double-click 2×/Fit • f Fav • Esc close"),
                             )
                             .child(
                                 div()
@@ -10082,10 +10798,6 @@ impl JinraiApp {
             .into_any_element()
     }
 
-    /// Unified cursor-anchored context menu for any image in Results, Deck Gallery, Deck Inspect,
-    /// Deck Compare, or the Lightbox popover. Offers the full set of Deck actions (Inspect,
-    /// Lightbox, Favorite, Yank Prompt, Re-render, Compare A/B, Moodboard, Open Externally,
-    /// Copy Prompt/Path, Trash/Restore) at the cursor position.
     pub(crate) fn render_image_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(menu) = self.overlays.image_context_menu.as_ref() else {
             return div().id("jinrai-image-ctx-empty").into_any_element();
@@ -10410,7 +11122,7 @@ impl JinraiApp {
         let can_rerender_item = has_prompt
             || self.resolve_comfy_rerender_role(None, item_wf_opt, "") == WorkflowRole::Upscale;
         if !in_trash {
-            card = card.child(make_section_sep("img-ctx-sec-studio", "Studio"));
+            card = card.child(make_section_sep("img-ctx-sec-studio", "Kōbō"));
 
             if can_rerender_item {
                 let rerender_role = self.resolve_comfy_rerender_role(
@@ -10421,6 +11133,8 @@ impl JinraiApp {
                 let rerender_wf = match rerender_role {
                     WorkflowRole::Edit => self.active_comfy_edit_workflow_stem(),
                     WorkflowRole::Pose => self.active_comfy_pose_workflow_stem(),
+                    WorkflowRole::Inpaint => self.active_comfy_inpaint_workflow_stem(),
+                    WorkflowRole::Cutout => self.active_comfy_cutout_workflow_stem(),
                     WorkflowRole::Upscale => self.active_comfy_upscale_workflow_stem(),
                     WorkflowRole::Create => self.active_comfy_workflow_stem(),
                 };
@@ -10449,6 +11163,9 @@ impl JinraiApp {
             }
 
             let path_edit_img = menu.path.clone();
+            let staged_edit_imgs = self.all_staged_edit_images();
+            let edit_count = staged_edit_imgs.len();
+            let edit_existing_idx = staged_edit_imgs.iter().position(|p| p == &menu.path);
             let active_edit_wf = self.active_comfy_edit_workflow_stem();
             card = card.child(
                 make_row_with_hint(
@@ -10470,6 +11187,41 @@ impl JinraiApp {
                     }),
                 ),
             );
+            if let Some(existing_idx) = edit_existing_idx {
+                card = card.child(
+                    make_row(
+                        "img-ctx-edit-remove",
+                        Icon::new(IconName::X).small().text_color(theme.primary),
+                        "Remove from Edit ✓".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.remove_edit_source_image(existing_idx, Some(window), cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            } else if edit_count > 0 && edit_count < 4 {
+                let path_edit_add = menu.path.clone();
+                card = card.child(
+                    make_row(
+                        "img-ctx-edit-add",
+                        Icon::new(IconName::Plus).small().text_color(theme.primary),
+                        format!("Add to Edit ({edit_count}/4)"),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.add_edit_source_image(path_edit_add.clone(), window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
 
             let path_pose_img = menu.path.clone();
             let pose_count = self.comfy.posing_source_images.len();
@@ -10482,7 +11234,7 @@ impl JinraiApp {
             card = card.child(
                 make_row_with_hint(
                     "img-ctx-pose-image",
-                    Icon::new(IconName::Focus).small().text_color(theme.primary),
+                    pose_icon().small().text_color(theme.primary),
                     if active_pose_wf.is_some() {
                         "Pose Subject".to_string()
                     } else {
@@ -10538,6 +11290,111 @@ impl JinraiApp {
                     ),
                 );
             }
+
+            let active_inp_wf = self.active_comfy_inpaint_workflow_stem();
+            let path_inpaint = menu.path.clone();
+            card = card.child(
+                make_row_with_hint(
+                    "img-ctx-inpaint",
+                    Icon::new(IconName::Brush).small().text_color(theme.primary),
+                    "Inpaint (Mask)".to_string(),
+                    active_inp_wf.clone(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.open_kobo_studio(
+                            path_inpaint.clone(),
+                            KoboTool::Mask,
+                            None,
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+            let path_outpaint = menu.path.clone();
+            card = card.child(
+                make_row_with_hint(
+                    "img-ctx-outpaint",
+                    Icon::new(IconName::Expand).small().text_color(theme.primary),
+                    "Outpaint (Expand)".to_string(),
+                    active_inp_wf,
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.open_kobo_studio(
+                            path_outpaint.clone(),
+                            KoboTool::Outpaint,
+                            None,
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+            let active_cut_wf = self.active_comfy_cutout_workflow_stem();
+            let path_cutout = menu.path.clone();
+            card = card.child(
+                make_row_with_hint(
+                    "img-ctx-cutout",
+                    Icon::new(IconName::Scissors).small().text_color(theme.primary),
+                    if self.comfy.busy {
+                        "Queue Cutout".to_string()
+                    } else {
+                        "Cutout (PNG)".to_string()
+                    },
+                    active_cut_wf,
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.cutout_image_in_comfy(path_cutout.clone(), None, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+            let path_crop = menu.path.clone();
+            card = card.child(
+                make_row(
+                    "img-ctx-crop",
+                    Icon::new(IconName::Frame).small().text_color(theme.primary),
+                    "Crop (Local)".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.open_kobo_studio(
+                            path_crop.clone(),
+                            KoboTool::Crop,
+                            None,
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
 
             let active_up_wf = self.active_comfy_upscale_workflow_stem();
             let path_up_default = menu.path.clone();
@@ -11872,6 +12729,427 @@ impl JinraiApp {
         .into_any_element()
     }
 
+    /// Cursor-anchored right-click context menu for any tile on Kōbō's Milestone Swimlanes:
+    /// Delete Tip (promoting previous milestone to new tip), Edit Milestone, Fork from Here,
+    /// Replay → Tip, Re-roll Seed, Suppress, Delete Milestone, and Copy Image.
+    pub(crate) fn render_kobo_milestone_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.overlays.kobo_milestone_context_menu.as_ref() else {
+            return div().id("jinrai-kobo-ms-ctx-empty").into_any_element();
+        };
+        let Some(tl) = self.kobo.timeline.as_ref() else {
+            return div().id("jinrai-kobo-ms-ctx-empty").into_any_element();
+        };
+        let Some(node) = tl.node(&menu.node_id) else {
+            return div().id("jinrai-kobo-ms-ctx-empty").into_any_element();
+        };
+
+        let theme = cx.theme();
+        let pop_bg = theme.popover;
+        let pop_hover = theme.accent;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let danger = theme.danger;
+
+        let pos = menu.position;
+        let node_id = node.id.clone();
+        let is_origin = node.parent_id.is_none();
+        let is_historic = tl.is_historic(&node_id);
+        let is_tip = !is_historic;
+        let is_active_tip = node_id == tl.active_tip_id();
+        let suppressed = node.suppressed;
+        let has_prompt = node.op.prompt_text().is_some();
+        let has_seed = !is_origin && (node.op.seed().is_some() || has_prompt);
+        let out_path = PathBuf::from(&node.output_path);
+        let has_file = out_path.is_file();
+        let op_label = node.op.short_label();
+        let role_tag = if is_origin {
+            "Origin"
+        } else if is_tip {
+            "Tip"
+        } else {
+            "Historic"
+        };
+        let step_icon = if node.op.is_erase_op() {
+            Icon::new(IconName::Eraser)
+        } else {
+            match node.op {
+                MilestoneOp::Origin => Icon::new(IconName::Image),
+                MilestoneOp::Crop { .. } => Icon::new(IconName::Frame),
+                MilestoneOp::Inpaint { .. } => Icon::new(IconName::Brush),
+                MilestoneOp::Outpaint { .. } => Icon::new(IconName::Expand),
+                MilestoneOp::Cutout { .. } => Icon::new(IconName::Scissors),
+                MilestoneOp::Edit { .. } => Icon::new(IconName::Pencil),
+                MilestoneOp::Pose { .. } => pose_icon(),
+                MilestoneOp::Upscale { .. } => Icon::new(IconName::Scaling),
+            }
+        };
+
+        let make_row = |id: &'static str, icon: Icon, label: String, text_col: Hsla| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .py_1p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_base()
+                .whitespace_nowrap()
+                .text_color(text_col)
+                .hover(move |s| s.bg(pop_hover))
+                .child(icon)
+                .child(label)
+        };
+
+        let mut card = div()
+            .id("jinrai-kobo-ms-context-menu")
+            .test_support()
+            .occlude()
+            .min_w(self.select_menu_width(232.))
+            .max_w(self.select_menu_width(360.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .rounded_md()
+            .bg(pop_bg)
+            .border_1()
+            .border_color(border)
+            .shadow_xl()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(step_icon.xsmall().text_color(primary))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(op_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(role_tag),
+                    ),
+            );
+
+        // 1. Edit Milestone (available on ANY non-origin step — both Historic AND Tip!)
+        if !is_origin {
+            let nid = node_id.clone();
+            card = card.child(
+                make_row(
+                    "kobo-ms-ctx-edit",
+                    Icon::new(IconName::Pencil).small().text_color(primary),
+                    if is_tip {
+                        "Edit Step & Replay".to_string()
+                    } else {
+                        "Edit Milestone".to_string()
+                    },
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.overlays.kobo_milestone_context_menu = None;
+                        this.kobo_timeline_open_milestone_editor(&nid, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        // 2. Restore Step & Fork (loads this step's exact tool, mask, crop/outpaint & prompt
+        //    onto its input image so you can tweak & re-run as a fork!) + Fork from Here
+        if !is_origin {
+            let nid = node_id.clone();
+            let row_id = if is_tip {
+                "kobo-ms-ctx-fork-parent"
+            } else {
+                "kobo-ms-ctx-restore-fork"
+            };
+            card = card.child(
+                make_row(
+                    row_id,
+                    Icon::new(IconName::RotateCcw).small().text_color(primary),
+                    "Restore Tool/Mask & Fork".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.overlays.kobo_milestone_context_menu = None;
+                        this.kobo_timeline_restore_and_fork(&nid, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+        if is_historic || is_origin {
+            let nid = node_id.clone();
+            let lbl = if is_origin {
+                "Fork from Origin".to_string()
+            } else {
+                "Fork after Here".to_string()
+            };
+            card = card.child(
+                make_row(
+                    "kobo-ms-ctx-fork",
+                    Icon::new(IconName::GitBranch).small().text_color(primary),
+                    lbl,
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.overlays.kobo_milestone_context_menu = None;
+                        this.kobo_timeline_fork_from(&nid, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        // 3. Replay -> Tip (for any non-origin node) + Re-roll Seed & Replay
+        if !is_origin {
+            let nid = node_id.clone();
+            card = card.child(
+                make_row(
+                    "kobo-ms-ctx-replay",
+                    Icon::new(IconName::Play).small().text_color(primary),
+                    if is_historic {
+                        "Replay → Tip".to_string()
+                    } else {
+                        "Replay Step".to_string()
+                    },
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.overlays.kobo_milestone_context_menu = None;
+                        this.kobo_timeline_replay_node(&nid, false, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+            if has_seed {
+                let nid = node_id.clone();
+                card = card.child(
+                    make_row(
+                        "kobo-ms-ctx-reroll",
+                        Icon::new(IconName::Sparkles).small().text_color(primary),
+                        "Re-roll Seed & Replay".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.arm_pointer_release_shield(cx);
+                            this.overlays.kobo_milestone_context_menu = None;
+                            this.kobo_timeline_replay_node(&nid, true, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+
+            // 4. Suppress / Unsuppress (historic steps)
+            if is_historic {
+                let nid = node_id.clone();
+                card = card.child(
+                    make_row(
+                        "kobo-ms-ctx-suppress",
+                        Icon::new(IconName::EyeOff).small().text_color(muted_fg),
+                        if suppressed {
+                            "Unsuppress Milestone".to_string()
+                        } else {
+                            "Suppress Milestone".to_string()
+                        },
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.arm_pointer_release_shield(cx);
+                            this.overlays.kobo_milestone_context_menu = None;
+                            this.kobo_timeline_toggle_suppress(&nid, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+        }
+
+        if !is_active_tip {
+            card = card.child(
+                make_row(
+                    "kobo-ms-ctx-return-tip",
+                    Icon::new(IconName::ArrowRight).small().text_color(muted_fg),
+                    "Jump to Latest Tip".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.overlays.kobo_milestone_context_menu = None;
+                        this.kobo_timeline_return_to_tip(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        if has_file {
+            let p_copy = out_path.clone();
+            card = card.child(div().w_full().h(px(1.)).bg(border).my_0p5()).child(
+                make_row(
+                    "kobo-ms-ctx-copy-img",
+                    Icon::new(IconName::Copy).small().text_color(muted_fg),
+                    "Copy Image".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.overlays.kobo_milestone_context_menu = None;
+                        this.copy_image_file_to_clipboard(&p_copy, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        // 5. Delete Tip (promotes previous milestone to new tip!) or Delete Milestone
+        if !is_origin {
+            let nid = node_id.clone();
+            card = card.child(div().w_full().h(px(1.)).bg(border).my_0p5()).child(
+                make_row(
+                    "kobo-ms-ctx-delete",
+                    Icon::new(IconName::Trash).small().text_color(danger),
+                    if is_tip {
+                        "Delete Tip".to_string()
+                    } else {
+                        "Delete Milestone".to_string()
+                    },
+                    danger,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.overlays.kobo_milestone_context_menu = None;
+                        this.kobo_timeline_delete(&nid, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        deferred(
+            div()
+                .id("jinrai-kobo-ms-ctx-backdrop")
+                .test_support()
+                .occlude()
+                .absolute()
+                .inset_0()
+                .size_full()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_kobo_milestone_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_kobo_milestone_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, window, cx| {
+                        this.arm_pointer_release_shield(cx);
+                        this.close_kobo_milestone_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.disarm_pointer_release_shield(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(pos)
+                        .anchor(Anchor::BottomLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                ),
+        )
+        .with_priority(95)
+        .into_any_element()
+    }
+
     /// Cursor-anchored right-click context menu for Workspace files (from Workspace modal rows or
     /// the active Document header bar), matching the Style #1 categorized image context menu.
     pub(crate) fn render_workspace_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -12137,7 +13415,7 @@ impl JinraiApp {
                     make_row_with_hint(
                         "ws-ctx-zen",
                         Icon::new(IconName::Feather).small().text_color(theme.primary),
-                        "Zen Writing Mode".to_string(),
+                        "Shosai (書斎) Writing Mode".to_string(),
                         Some("Ctrl+Shift+Z"),
                         fg,
                     )

@@ -506,6 +506,8 @@ pub(crate) enum ProvidersModalTab {
     ComfyUi,
     ComfyEdit,
     ComfyPose,
+    ComfyInpaint,
+    ComfyCutout,
     ComfyUpscale,
     Semantic,
 }
@@ -531,6 +533,8 @@ pub(crate) enum PickerKind {
     ComfyWorkflow,
     ComfyEditWorkflow,
     ComfyPoseWorkflow,
+    ComfyInpaintWorkflow,
+    ComfyCutoutWorkflow,
     ComfyUpscaleWorkflow,
     ComfyEditRes,
     ComfyUpscaleScale,
@@ -569,6 +573,14 @@ pub(crate) enum PickerKind {
     TableChartX,
     TableChartY,
     DocHistorySnapshot,
+    KoboBrushSize,
+    KoboOutpaintAspect,
+    KoboCropAspect,
+    KoboCropApply,
+    KoboGalleryScope,
+    EditGalleryRef,
+    PoseGalleryRef,
+    VisionGalleryRef,
 }
 
 
@@ -626,6 +638,8 @@ impl PickerKind {
             Self::ComfyWorkflow => "Filter Create workflows…",
             Self::ComfyEditWorkflow => "Filter Image Edit workflows…",
             Self::ComfyPoseWorkflow => "Filter Image Pose workflows…",
+            Self::ComfyInpaintWorkflow => "Filter Image Inpaint / Outpaint workflows…",
+            Self::ComfyCutoutWorkflow => "Filter Image Cutout workflows…",
             Self::ComfyUpscaleWorkflow => "Filter Image Upscale workflows…",
             Self::ComfyEditRes => "Filter edit resolutions…",
             Self::ComfyUpscaleScale => "Filter upscale factors…",
@@ -668,6 +682,14 @@ impl PickerKind {
             Self::TableChartX => "Pick X-axis / category column…",
             Self::TableChartY => "Pick Y-axis numeric column…",
             Self::DocHistorySnapshot => "Filter .jinrai-backups/ snapshots…",
+            Self::KoboBrushSize => "Pick brush diameter (px)…",
+            Self::KoboOutpaintAspect => "Expand canvas to aspect ratio…",
+            Self::KoboCropAspect => "Lock crop aspect ratio…",
+            Self::KoboCropApply => "Apply crop action…",
+            Self::KoboGalleryScope => "Switch Gallery scope (Session, Favorites, All, Trash)…",
+            Self::EditGalleryRef => "Search Gallery to add Edit reference (<image1>–<image4>)…",
+            Self::PoseGalleryRef => "Search Gallery to add Pose reference (up to 4)…",
+            Self::VisionGalleryRef => "Search Gallery to attach image for Vision chat…",
         }
     }
 
@@ -691,6 +713,8 @@ impl PickerKind {
             Self::ComfyWorkflow => "Image Create Workflow",
             Self::ComfyEditWorkflow => "Image Edit Workflow",
             Self::ComfyPoseWorkflow => "Image Pose Workflow",
+            Self::ComfyInpaintWorkflow => "Image Inpaint / Outpaint Workflow",
+            Self::ComfyCutoutWorkflow => "Image Cutout Workflow",
             Self::ComfyUpscaleWorkflow => "Image Upscale Workflow",
             Self::ComfyEditRes => "Edit Resolution",
             Self::ComfyUpscaleScale => "Upscale Scale",
@@ -733,6 +757,14 @@ impl PickerKind {
             Self::TableChartX => "X Column",
             Self::TableChartY => "Y Column",
             Self::DocHistorySnapshot => "Backup Snapshots",
+            Self::KoboBrushSize => "Brush Size",
+            Self::KoboOutpaintAspect => "Outpaint Aspect",
+            Self::KoboCropAspect => "Crop Aspect",
+            Self::KoboCropApply => "Apply Crop",
+            Self::KoboGalleryScope => "Gallery Scope",
+            Self::EditGalleryRef => "Add from Gallery (Edit)",
+            Self::PoseGalleryRef => "Add from Gallery (Pose)",
+            Self::VisionGalleryRef => "Add from Gallery (Vision)",
         }
     }
 
@@ -756,6 +788,8 @@ impl PickerKind {
             Self::ComfyWorkflow
             | Self::ComfyEditWorkflow
             | Self::ComfyPoseWorkflow
+            | Self::ComfyInpaintWorkflow
+            | Self::ComfyCutoutWorkflow
             | Self::ComfyUpscaleWorkflow
             | Self::ComfyAspect
             | Self::PromptEditWorkflow
@@ -785,6 +819,12 @@ impl PickerKind {
             Self::TableChartType => 170.0,
             Self::TableChartX | Self::TableChartY => 220.0,
             Self::DocHistorySnapshot => 360.0,
+            Self::KoboBrushSize => 140.0,
+            Self::KoboOutpaintAspect => 160.0,
+            Self::KoboCropAspect => 160.0,
+            Self::KoboCropApply => 220.0,
+            Self::KoboGalleryScope => 190.0,
+            Self::EditGalleryRef | Self::PoseGalleryRef | Self::VisionGalleryRef => 360.0,
         }
     }
 
@@ -808,6 +848,8 @@ impl PickerKind {
             Self::ComfyWorkflow => "Select ComfyUI Image Create workflow",
             Self::ComfyEditWorkflow => "Select ComfyUI Image Edit workflow",
             Self::ComfyPoseWorkflow => "Select ComfyUI Image Pose workflow",
+            Self::ComfyInpaintWorkflow => "Select ComfyUI Image Inpaint / Outpaint workflow",
+            Self::ComfyCutoutWorkflow => "Select ComfyUI Image Cutout workflow",
             Self::ComfyUpscaleWorkflow => "Select ComfyUI Image Upscale workflow",
             Self::ComfyEditRes => "Select Image Edit resolution override (✦ uses workflow default)",
             Self::ComfyUpscaleScale => "Select Image Upscale multiplier override (✦ uses workflow default)",
@@ -846,6 +888,14 @@ impl PickerKind {
             Self::TableChartX => "Select X-axis / category column for chart",
             Self::TableChartY => "Select Y-axis value column for chart",
             Self::DocHistorySnapshot => "Choose a .jinrai-backups/ snapshot to diff & restore (/history)",
+            Self::KoboBrushSize => "Mask brush / eraser diameter in source image pixels",
+            Self::KoboOutpaintAspect => "Expand canvas automatically to target aspect ratio (or drag any edge)",
+            Self::KoboCropAspect => "Lock crop frame aspect ratio (Free, 16:9, 4:3, 1:1, 3:2, 9:16)",
+            Self::KoboCropApply => "Save non-destructive cropped PNG, Crop & Edit, Crop & Upscale, or Copy PNG",
+            Self::KoboGalleryScope => "Switch Kōbō Gallery view: Session, Favorites, All Galleries, or Trash",
+            Self::EditGalleryRef => "Pick an image from the Session Gallery to add as an Edit reference (<image1>–<image4>)",
+            Self::PoseGalleryRef => "Pick an image from the Session Gallery to add as a Pose reference (up to 4)",
+            Self::VisionGalleryRef => "Pick an image from the Session Gallery to attach to Vision chat",
         }
     }
 }
@@ -889,6 +939,10 @@ pub(crate) enum ModelBarMode {
     ComfyEdit,
     /// ComfyUI Image Pose (Subject-preserving `{SUBJECT}` workflows).
     ComfyPose,
+    /// ComfyUI Image Inpaint & Outpaint (Masked fill / expand workflows).
+    ComfyInpaint,
+    /// ComfyUI Image Cutout (Transparent RGBA PNG background removal workflows).
+    ComfyCutout,
     /// ComfyUI Image Upscaler (Upscale workflows).
     ComfyUpscale,
 }
@@ -904,6 +958,8 @@ impl ModelBarMode {
             Self::Comfy => "Create",
             Self::ComfyEdit => "Edit",
             Self::ComfyPose => "Pose",
+            Self::ComfyInpaint => "Inpaint",
+            Self::ComfyCutout => "Cutout",
             Self::ComfyUpscale => "Upscale",
         }
     }
@@ -913,7 +969,9 @@ impl ModelBarMode {
             Self::Llm => Self::Comfy,
             Self::Comfy => Self::ComfyEdit,
             Self::ComfyEdit => Self::ComfyPose,
-            Self::ComfyPose => Self::ComfyUpscale,
+            Self::ComfyPose => Self::ComfyInpaint,
+            Self::ComfyInpaint => Self::ComfyCutout,
+            Self::ComfyCutout => Self::ComfyUpscale,
             Self::ComfyUpscale => Self::Llm,
         }
     }
@@ -985,6 +1043,7 @@ pub(crate) struct LayoutState {
     pub(crate) workspace_body_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) zen_body_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) zen_mode: bool,
+    pub(crate) kobo_mode: bool,
     pub(crate) zen_preview_open: bool,
     pub(crate) zen_auto_opened_doc: bool,
     pub(crate) zen_companion_width: f32,
@@ -1503,6 +1562,7 @@ pub(crate) enum QueuedComfyJob {
         session_id: String,
         session_name: String,
         source_path: PathBuf,
+        extra_source_paths: Vec<PathBuf>,
         prompt_text: String,
         workflow: Option<String>,
         edit_resolution: Option<u32>,
@@ -1517,6 +1577,28 @@ pub(crate) enum QueuedComfyJob {
         overrides: RenderOverrides,
         session_negative: Option<String>,
     },
+    InpaintImage {
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        mask_path: PathBuf,
+        prompt_text: String,
+        workflow: Option<String>,
+        is_outpaint: bool,
+        orig_source_path: PathBuf,
+        stitch_plan: Option<InpaintStitchPlan>,
+        cleanup_temp_files: Vec<PathBuf>,
+        session_negative: Option<String>,
+    },
+    CutoutImage {
+        session_id: String,
+        session_name: String,
+        source_path: PathBuf,
+        orig_source_path: PathBuf,
+        workflow: Option<String>,
+        placement: Option<CutoutPlacementPlan>,
+        cleanup_temp_files: Vec<PathBuf>,
+    },
     UpscaleImage {
         session_id: String,
         session_name: String,
@@ -1527,10 +1609,22 @@ pub(crate) enum QueuedComfyJob {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct KoboQueueChainMeta {
+    /// Timeline ID (`KoboTimeline.id`) that this queued Kōbō task belongs to.
+    pub(crate) timeline_id: String,
+    /// When `true`, this queued task continues sequentially on the same lane after the
+    /// preceding task in this timeline finishes (rebasing its input onto that task's output!).
+    pub(crate) chain_after_prev: bool,
+    /// Exact `MilestoneOp` snapshot for this queued task (never overwrites the running job's op).
+    pub(crate) milestone_op: Option<MilestoneOp>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct QueuedComfyEntry {
     pub(crate) id: u64,
     pub(crate) created_at: String,
     pub(crate) job: QueuedComfyJob,
+    pub(crate) kobo_chain: Option<KoboQueueChainMeta>,
 }
 
 impl QueuedComfyEntry {
@@ -1562,6 +1656,14 @@ impl QueuedComfyEntry {
                     "Pose".to_string()
                 }
             }
+            QueuedComfyJob::InpaintImage { is_outpaint, .. } => {
+                if *is_outpaint {
+                    "Outpaint".to_string()
+                } else {
+                    "Inpaint".to_string()
+                }
+            }
+            QueuedComfyJob::CutoutImage { .. } => "Cutout".to_string(),
             QueuedComfyJob::UpscaleImage { .. } => "Upscale".to_string(),
         }
     }
@@ -1595,6 +1697,8 @@ impl QueuedComfyEntry {
                 active_workflow, ..
             } => active_workflow.as_deref().unwrap_or(fallback).to_string(),
             QueuedComfyJob::EditImage { workflow, .. }
+            | QueuedComfyJob::InpaintImage { workflow, .. }
+            | QueuedComfyJob::CutoutImage { workflow, .. }
             | QueuedComfyJob::UpscaleImage { workflow, .. } => {
                 workflow.as_deref().unwrap_or(fallback).to_string()
             }
@@ -1609,7 +1713,13 @@ impl QueuedComfyEntry {
             QueuedComfyJob::Single { prompt_text, .. }
             | QueuedComfyJob::Matrix { prompt_text, .. }
             | QueuedComfyJob::EditImage { prompt_text, .. }
-            | QueuedComfyJob::PoseImage { prompt_text, .. } => prompt_text.clone(),
+            | QueuedComfyJob::PoseImage { prompt_text, .. }
+            | QueuedComfyJob::InpaintImage { prompt_text, .. } => prompt_text.clone(),
+            QueuedComfyJob::CutoutImage { source_path, .. } => source_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| format!("Cutout {n}"))
+                .unwrap_or_else(|| "Cutout image".to_string()),
             QueuedComfyJob::UpscaleImage { source_path, .. } => source_path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1667,9 +1777,13 @@ pub(crate) struct ComfyState {
     pub(crate) active_workflow: Option<String>,
     pub(crate) active_edit_workflow: Option<String>,
     pub(crate) active_pose_workflow: Option<String>,
+    pub(crate) active_inpaint_workflow: Option<String>,
+    pub(crate) active_cutout_workflow: Option<String>,
     pub(crate) active_upscale_workflow: Option<String>,
     /// Active source image attached for chained `✎ Edit Image` iterations (Option 1).
     pub(crate) editing_source_image: Option<PathBuf>,
+    /// Optional 2nd & 3rd reference images staged alongside `editing_source_image` (`Add to Edit (N/3)`).
+    pub(crate) editing_extra_images: Vec<PathBuf>,
     /// Temporary per-staged-session workflow override on the Edit prompt strip (`None` = inherit top bar).
     pub(crate) edit_override_workflow: Option<String>,
     /// Temporary per-staged-session resolution override on the Edit prompt strip (`None` = inherit top bar).
@@ -1884,10 +1998,30 @@ impl DeckViewMode {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct GalleryDisplayEntry {
+    pub(crate) item: DeckItem,
+    /// Number of live steps in this branch's lineage (`> 1` indicates a collapsed/expanded Stack).
+    pub(crate) stack_count: usize,
+    /// True when this lineage has multiple live branch tips (forked).
+    pub(crate) has_forks: bool,
+    /// True when this stack tip card is currently expanded inline in the Gallery.
+    pub(crate) is_expanded: bool,
+    /// True when this card is an inline-expanded ancestor step inside a stack.
+    pub(crate) is_stack_child: bool,
+}
+
 pub(crate) struct DeckState {
     pub(crate) view: DeckViewMode,
     pub(crate) scope: DeckScope,
     pub(crate) items: Vec<DeckItem>,
+    /// Stacked Gallery mode (default `true`): shows every live branch tip as a single stack card
+    /// while hiding intermediate ancestor steps until expanded or toggled to Flat view.
+    pub(crate) gallery_stacked: bool,
+    /// Branch tip paths currently expanded inline in the Gallery.
+    pub(crate) expanded_stack_tips: std::collections::HashSet<PathBuf>,
+    /// Cached SQLite Kōbō timelines for 0ms Gallery Stack resolution.
+    pub(crate) kobo_timelines_cache: Vec<KoboTimeline>,
     pub(crate) trash_count: usize,
     pub(crate) stars: std::collections::HashSet<String>,
     pub(crate) meta_cache: HashMap<(PathBuf, u64, u64), PngComfyMeta>,
@@ -1912,6 +2046,10 @@ pub(crate) struct DeckState {
     pub(crate) inspect_drag: Option<(Point<Pixels>, f32, f32)>,
     pub(crate) inspect_stage_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) inspect_natural_size: Option<(u32, u32)>,
+    /// `None` = auto-enable checkerboard when image has alpha; `Some(b)` = manual toggle override.
+    pub(crate) inspect_checkerboard: Option<bool>,
+    /// Cached RGBA alpha checks keyed by image path (eliminates disk IO inside `render()`).
+    pub(crate) alpha_cache: HashMap<PathBuf, bool>,
     pub(crate) matrix_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) view_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) scope_select: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1988,7 +2126,7 @@ impl ModalKind {
     pub(crate) fn default_rect(self) -> ModalRect {
         match self {
             Self::Workspace => ModalRect { dx: 0.0, dy: 0.0, width: 560.0, height: None },
-            Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 900.0, height: None },
+            Self::Providers => ModalRect { dx: 0.0, dy: 0.0, width: 1040.0, height: None },
             Self::Skills => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
             Self::Fonts => ModalRect { dx: 0.0, dy: 0.0, width: 620.0, height: None },
             Self::Help => ModalRect { dx: 0.0, dy: 0.0, width: 1240.0, height: Some(840.0) },
@@ -2056,6 +2194,83 @@ pub(crate) struct ModalDragState {
     pub(crate) start_rect: ModalRect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KoboTool {
+    /// Hand / Pan & Inspect canvas.
+    Pan,
+    /// Generative Inpaint (fill / replace / add inside painted mask via SDXL Fooocus Inpaint).
+    Mask,
+    /// Promptless Object Removal / Healing Erase inside painted mask (via LaMa ~1s).
+    Erase,
+    /// Interactive Outpaint / Expand Canvas (direct 4-edge drag + Aspect dropdown).
+    Outpaint,
+    /// Local 0-VRAM interactive Crop frame (8 handles + Aspect dropdown + Apply dropdown).
+    Crop,
+    /// Multi-Image Reference Edit (1–3 refs) right inside Kōbō Mode.
+    Edit,
+    /// Subject-Agnostic Pose (1–4 refs) right inside Kōbō Mode.
+    Pose,
+    /// 1-Click Background Removal / Transparent RGBA Cutout inside Kōbō Mode.
+    Cutout,
+    /// 1-Click Super-Resolution Upscale inside Kōbō Mode.
+    Upscale,
+    /// Multimodal Vision (Ask / Describe / Critique / Reverse-Prompt) right inside Kōbō Mode.
+    Vision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CropDragHandle {
+    Move,
+    NW,
+    NE,
+    SW,
+    SE,
+    N,
+    S,
+    E,
+    W,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KoboResizeKind {
+    ToolRail,
+    Inspector,
+    Prompt,
+    MilestonePrompt,
+    Gallery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutpaintDragHandle {
+    N,
+    S,
+    E,
+    W,
+    NW,
+    NE,
+    SW,
+    SE,
+}
+
+/// Snapshot captured at the start of an Outpaint anchor drag so dragging stays 1:1 glued to the
+/// pointer with zero scale-drift feedback loop and smooth auto-zoom-out near viewport margins.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OutpaintDragState {
+    pub(crate) handle: OutpaintDragHandle,
+    /// Pointer offset from the grabbed handle edge at pointer-down (prevents click jump and
+    /// guarantees 1:1 welded tracking between the dragged edge and the cursor).
+    pub(crate) grab_offset: (f32, f32),
+    pub(crate) orig_pad: OutpaintPadding,
+    /// Stage pixels per image pixel frozen during the drag (smoothly zooms out if needed while
+    /// keeping the dragged edge mathematically welded to the cursor).
+    pub(crate) view_scale: f32,
+    /// Source image top-left inside stage coordinates.
+    pub(crate) anchor_img_left: f32,
+    pub(crate) anchor_img_top: f32,
+}
+
+/// Lightweight, transient Preview Lightbox overlay (`Esc` or backdrop click closes cleanly).
+/// Editing lives in persistent first-class `KoboState` (`layout.kobo_mode`).
 pub(crate) struct ImageLightboxState {
     pub(crate) path: PathBuf,
     pub(crate) filename: String,
@@ -2065,6 +2280,142 @@ pub(crate) struct ImageLightboxState {
     pub(crate) fullscreen: bool,
     pub(crate) drag: Option<(Point<Pixels>, f32, f32)>,
     pub(crate) stage_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Cached alpha detection for auto-checkerboard transparency backdrop.
+    pub(crate) has_alpha: bool,
+    /// `None` = auto from `has_alpha`; `Some(b)` = manual toggle override.
+    pub(crate) checkerboard_override: Option<bool>,
+}
+
+impl ImageLightboxState {
+    pub(crate) fn show_checkerboard(&self) -> bool {
+        self.checkerboard_override.unwrap_or(self.has_alpha)
+    }
+}
+
+/// First-class persistent **Kōbō (工房) Mode** workspace state (peer to Zen Mode).
+/// Switching away from Kōbō Mode and returning preserves active image, tool, zoom/pan,
+/// mask strokes, outpaint padding, crop frame, and Before/After history cleanly.
+pub(crate) struct KoboState {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) filename: String,
+    pub(crate) natural_size: Option<(u32, u32)>,
+    pub(crate) zoom: f32,
+    pub(crate) pan: (f32, f32),
+    pub(crate) drag: Option<(Point<Pixels>, f32, f32)>,
+    pub(crate) stage_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) tool: KoboTool,
+    pub(crate) has_alpha: bool,
+    pub(crate) checkerboard_override: Option<bool>,
+    pub(crate) before_path: Option<PathBuf>,
+    pub(crate) showing_before: bool,
+    /// Shared Mask Layer state for Inpaint & Erase Object (apply/remove toggle + cached preview rects).
+    pub(crate) mask_brush_mode: MaskBrushMode,
+    pub(crate) brush_radius_px: f32,
+    pub(crate) mask_strokes: Vec<MaskStroke>,
+    pub(crate) mask_redo: Vec<MaskStroke>,
+    pub(crate) mask_invert: bool,
+    pub(crate) mask_painting: bool,
+    pub(crate) mask_preview_cache: (u32, u32, Vec<(u16, u16, u16, u16)>),
+    pub(crate) brush_cursor_img_pos: Option<(f32, f32)>,
+    /// Outpaint padding + 8-anchor inverted-crop canvas drag state + hover feedback.
+    pub(crate) outpaint_pad: OutpaintPadding,
+    pub(crate) outpaint_aspect_preset: Option<&'static str>,
+    pub(crate) outpaint_drag: Option<OutpaintDragState>,
+    pub(crate) outpaint_hover_handle: Option<OutpaintDragHandle>,
+    /// Region / Subject Box BiRefNet Cutout: output placement mode + live canvas marquee drag.
+    pub(crate) cutout_output_mode: CutoutOutputMode,
+    pub(crate) cutout_drag: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// Normalized `[0.0..=1.0]` crop rectangle `(x0, y0, x1, y1)` + aspect lock.
+    pub(crate) crop_rect: (f32, f32, f32, f32),
+    pub(crate) crop_aspect: Option<(f32, f32)>,
+    pub(crate) crop_drag: Option<(CropDragHandle, Point<Pixels>, (f32, f32, f32, f32))>,
+    /// Fusion 360–style persistent Milestone Timeline (loaded from SQLite, auto-branching).
+    pub(crate) timeline: Option<KoboTimeline>,
+    pub(crate) timeline_scroll: ScrollHandle,
+    /// Milestone currently selected for parameter inspection/edit in the Right Inspector.
+    pub(crate) inspected_milestone_id: Option<String>,
+    /// True when a historic milestone is focused in the upper Right Dock (replacing Action Panel).
+    /// Newest branch tips keep this `false` (Action Panel only); clicking a Left Tool Rail icon
+    /// while viewing a historic step clears this back to `false` to branch a new edit.
+    pub(crate) milestone_panel_active: bool,
+    /// Editable prompt input for the inspected milestone (for Edit & Replay Downstream).
+    pub(crate) milestone_prompt_input: Entity<TextareaState>,
+    /// Ordered milestone IDs queued for explicit Replay Downstream (never auto-burns GPU).
+    pub(crate) replay_queue: std::collections::VecDeque<String>,
+    /// Milestone ID currently being replayed in-place (updates cached PNG & clears stale flag).
+    pub(crate) active_replay_node_id: Option<String>,
+    /// Exact `MilestoneOp` snapshot for the currently running Kōbō ComfyUI job.
+    pub(crate) pending_milestone_op: Option<MilestoneOp>,
+    /// Temporary `MilestoneOp` staged right before dispatching/queueing a new Kōbō job so
+    /// queueing a follow-up task never overwrites the in-flight job's `pending_milestone_op`.
+    pub(crate) staged_milestone_op: Option<MilestoneOp>,
+    /// `(timeline_id, anchor_node_id)` for the active Kōbō lane so queued tasks stay chained
+    /// in the same lane instead of spawning a separate fork per queued task.
+    pub(crate) active_chain_anchor: Option<(String, String)>,
+    /// `(timeline_id, latest_completed_output_path)` for sequential queue chaining in Kōbō.
+    pub(crate) last_chain_output: Option<(String, PathBuf)>,
+    /// Optional pinned seed to pass into the next ComfyUI dispatch during Replay Downstream.
+    pub(crate) next_dispatch_seed: Option<u64>,
+    /// Optional explicit workflow override passed via `/inpaint-image` or `/outpaint-image`.
+    pub(crate) workflow_override: Option<String>,
+    /// When true in Erase Object mode, uses fast ~1s `lama-remove` spot-heal (tiny marks/wires)
+    /// instead of the default generative `sdxl-fooocus-remove` workflow.
+    pub(crate) erase_fast_spot_heal: bool,
+    /// Top bar mode saved before entering Kōbō Mode so toggling off restores cleanly.
+    pub(crate) pre_kobo_bar_mode: Option<ModelBarMode>,
+    /// Resizable Left Tool Rail (`52px` 1-col ↔ `82..104px` 2-col), Right Inspector (`240..680px`),
+    /// Inspector Prompt height (`56..520px`), Milestone Prompt height (`48..480px`), and Gallery height.
+    pub(crate) rail_width: f32,
+    pub(crate) inspector_open: bool,
+    pub(crate) inspector_width: f32,
+    pub(crate) prompt_height: f32,
+    pub(crate) milestone_prompt_height: f32,
+    pub(crate) gallery_height: Option<f32>,
+    pub(crate) inspector_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) upper_content_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) gallery_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) inspector_upper_scroll: ScrollHandle,
+    pub(crate) active_resize: Option<(KoboResizeKind, Point<Pixels>, f32)>,
+    pub(crate) gallery_scroll: ScrollHandle,
+    /// Multi-line prompt input inside the right Kōbō Inspector dock.
+    pub(crate) prompt_input: Entity<TextareaState>,
+    /// Live Vision LLM prompt rewrite state for Kōbō Inspector's `Wand` button + 1-click undo.
+    pub(crate) enhancing_prompt: bool,
+    pub(crate) pre_enhance_prompt: Option<String>,
+    /// Whether the read-only "Last Prompt" provenance strip above Kōbō's prompt box is expanded.
+    pub(crate) last_prompt_expanded: bool,
+    /// Session-scoped history of every prompt submitted in Kōbō (`(op_label, prompt_text)`),
+    /// ensuring stopped/failed/deleted tips never lose the user's prompt and powering `Ctrl+↑`/`↓`.
+    pub(crate) prompt_history: Vec<(String, String)>,
+    /// Active cursor index while stepping `Ctrl+↑` / `Ctrl+↓` inside Kōbō's prompt box.
+    pub(crate) prompt_history_idx: Option<usize>,
+    /// Unsent draft saved while stepping through `prompt_history` with `Ctrl+↑` / `Ctrl+↓`.
+    pub(crate) prompt_history_draft: String,
+    /// `(parent_image_path, deleted_op)` captured on `Delete Tip` so the user can still read,
+    /// yank, or 1-click restore the deleted Tip's exact tool, mask, refs, and prompt!
+    pub(crate) last_deleted_tip_op: Option<(PathBuf, MilestoneOp)>,
+    pub(crate) focus_handle: FocusHandle,
+}
+
+impl KoboState {
+    pub(crate) fn show_checkerboard(&self) -> bool {
+        self.checkerboard_override.unwrap_or(self.has_alpha)
+    }
+
+    pub(crate) fn is_mask_tool(&self) -> bool {
+        matches!(self.tool, KoboTool::Mask | KoboTool::Erase)
+    }
+
+    pub(crate) fn tool_uses_prompt(&self) -> bool {
+        matches!(
+            self.tool,
+            KoboTool::Mask
+                | KoboTool::Outpaint
+                | KoboTool::Edit
+                | KoboTool::Pose
+                | KoboTool::Vision
+        )
+    }
 }
 
 pub(crate) struct ImageContextMenuState {
@@ -2082,6 +2433,12 @@ pub(crate) struct ShortcutConflictState {
     pub(crate) previous_effective_key: String,
     pub(crate) conflicting_ids: Vec<&'static str>,
     pub(crate) message: SharedString,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct KoboMilestoneContextMenuState {
+    pub(crate) node_id: String,
+    pub(crate) position: Point<Pixels>,
 }
 
 pub(crate) struct OverlaysState {
@@ -2108,6 +2465,7 @@ pub(crate) struct OverlaysState {
     pub(crate) word_web_context_menu: Option<WordWebContextMenuState>,
     pub(crate) spark_context_menu: Option<SparkContextMenuState>,
     pub(crate) timeline_context_menu: Option<TimelineContextMenuState>,
+    pub(crate) kobo_milestone_context_menu: Option<KoboMilestoneContextMenuState>,
     pub(crate) workspace_context_menu: Option<WorkspaceContextMenuState>,
     pub(crate) swallow_pointer_until_up: bool,
     pub(crate) last_image_click: Option<(PathBuf, std::time::Instant, Point<Pixels>)>,
@@ -2196,6 +2554,7 @@ pub struct JinraiApp {
     pub(crate) workspace: WorkspaceState,
     pub(crate) doc: DocViewState,
     pub(crate) deck: DeckState,
+    pub(crate) kobo: KoboState,
     pub(crate) semantic: SemanticState,
     pub(crate) overlays: OverlaysState,
 }

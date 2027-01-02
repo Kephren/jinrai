@@ -120,12 +120,12 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
     },
     ControlMeta {
         id: "ws-doc-zen-btn",
-        display_name: "Focus / Zen Mode",
+        display_name: "Shosai (書斎) Mode",
         ui_location: "Top Header (between Theme & About)",
         shortcut: "Ctrl+Alt+Z / F11",
-        command: "/zen",
-        tooltip: "Focus / Zen Writing Mode (Ctrl+Alt+Z / F11)",
-        aliases: "zen distraction free writing manuscript fullscreen focus",
+        command: "/shosai",
+        tooltip: "Shosai (書斎) Writing Mode (Ctrl+Alt+Z / F11)",
+        aliases: "shosai zen distraction free writing study manuscript fullscreen focus",
         open_action: "zen",
     },
     ControlMeta {
@@ -281,7 +281,7 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
     ControlMeta {
         id: "rail-grammar-btn",
         display_name: "Quiet Local Grammar Check",
-        ui_location: "Prompt Rail (below SpellCheck) & Zen Mode",
+        ui_location: "Prompt Rail (below SpellCheck) & Shosai Mode",
         shortcut: "Alt+Shift+G / Alt+Shift+M",
         command: "/grammar",
         tooltip: "Toggle quiet offline Grammar, Consistency, Confusables & Echo check (Alt+Shift+G • Alt+Shift+M cycles mode • /grammar • /proofread)",
@@ -291,7 +291,7 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
     ControlMeta {
         id: "rail-autocorrect-btn",
         display_name: "Safe Auto-Correct",
-        ui_location: "Prompt Rail (below Grammar) & Zen Writing Ladder",
+        ui_location: "Prompt Rail (below Grammar) & Shosai Writing Ladder",
         shortcut: "",
         command: "/grammar",
         tooltip: "Toggle opt-in Safe Auto-Correct for unambiguous typos & 3x learned personal pairs (immediate Backspace reverts verbatim; /grammar autocorrect on|off)",
@@ -527,8 +527,8 @@ impl GuideJourney {
         match self {
             Self::All => "Progressive guides organized by workflow — Beginner -> Intermediate -> Advanced.",
             Self::Planning => "Planning a project: instant workspaces, FTS5 search, pin tray, surgical 2D editing, and time-travel backups.",
-            Self::Writing => "Writing & manuscripts: offline lexicon, quiet grammar, creative divergence, Zen Mode, and editorial redlines.",
-            Self::Visual => "Visual Studio (ComfyUI): Active Directive, negative prompts, Collage/Deck sweeps, and the Timeline render queue.",
+            Self::Writing => "Writing & manuscripts: offline lexicon, quiet grammar, creative divergence, Shosai Mode, and editorial redlines.",
+            Self::Visual => "Kōbō (ComfyUI): Active Directive, negative prompts, Inpaint/Outpaint/Cutout/Crop, Collage/Deck sweeps, and the Timeline render queue.",
             Self::Data => "Data & reporting: spreadsheet sorting/filtering, GPU charts, live formulas, Mermaid diagrams, and Word/PDF/HTML export.",
             Self::Core => "Core setup & speed: local-first privacy, cloud providers & preflight, model profiles, branching, and Vim keyboard flow.",
         }
@@ -839,7 +839,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
             "Toggle quiet live Grammar (`Alt+Shift+G`, cycle `Light`/`Standard`/`Strict` with `Alt+Shift+M`), Spellcheck (`Alt+Shift+S`), and Safe Auto-Correct on the Prompt rail; hover over any red spelling or amber/blue grammar underline for a persistent interactive card with vertically stacked high-contrast suggestion rows, `+ Project Dict`, `+ Global Dict`, `Ignore`, `Lexicon`, and `Mute Rule`. Project names from `characters.md`/`glossary.md`/headings are auto-harvested and code/YAML/JSON/XML/formulas are skipped automatically.",
             "Press `F8` to open focused **Triage Mode** (`1-3` fix, `d` Project Dict `.jinrai/dictionary.txt`, `D` Global Dict, `i` Session Ignore, `r` Mute rule, `l` Lexicon, `a` Smart Rewrite, `n`/`p` step, `e`/`Esc` back to typing)—Project Dict & Session Ignore are also in right-click menus and `Ctrl+Space`.",
             "Run `/preflight` (or click the ShieldCheck button) for an instant 0-tk **Pre-Flight Proofread Checklist** (`typos • grammar • acronyms • clarity • echoes • style-guide • structure`) with clickable line jumps.",
-            "Press `Alt+I` to run `/proofread`, `/grammar`, `/radar`, or a rewrite against your Selection, Prompt, or Active Document—reviewed with per-change cherry-picking (`✓`/`×`, `All`/`None`, `Apply (N/M)`, live preview) in Normal Mode's Document panel or inline Editorial Redlines in Zen Mode (`Alt+Y`/`Alt+N`).",
+            "Press `Alt+I` to run `/proofread`, `/grammar`, `/radar`, or a rewrite against your Selection, Prompt, or Active Document—reviewed with per-change cherry-picking (`✓`/`×`, `All`/`None`, `Apply (N/M)`, live preview) in Normal Mode's Document panel or inline Editorial Redlines in Shosai Mode (`Alt+Y`/`Alt+N`).",
         ],
         next_step: "Stuck on a scene or angle? Break out with /diverge, Spark, and Moodboard.",
         commands: &["/grammar", "/proofread", "/preflight", "/radar"],
@@ -864,7 +864,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
             "Open Deck -> Spark (`/deck spark`) for the 2x2 offline Constraint/Visual/Story/Palette board (press `1`-`4` to pin favorites and `r` to reroll), or Deck -> Word-Web (`/deck web <word>`).",
             "Run `/storyboard <concept>` for a 3-frame storyboard and collect winners into `moodboard.md` via `[+ Board]` or `/moodboard open`.",
         ],
-        next_step: "Ready to draft chapters? Move into Focus / Zen Mode with a Manuscript scaffold.",
+        next_step: "Ready to draft chapters? Move into Shosai Mode with a Manuscript scaffold.",
         commands: &["/diverge", "/spark", "/storyboard", "/moodboard", "/deck"],
         shortcuts: &["Alt+Shift+D", "Alt+Shift+[ / ]"],
         aliases: "brainstorm ideation creative inspire spark constraint word-web constellation moodboard storyboard",
@@ -876,22 +876,22 @@ pub const PLAYBOOKS: &[Playbook] = &[
     },
     Playbook {
         id: "playbook-manuscript-zen",
-        title: "Write Long-Form Books in Zen Mode with Smart Companion & Redline",
+        title: "Write Long-Form Books in Shosai (書斎) Mode with Smart Companion & Redline",
         journey: GuideJourney::Writing,
         stage: GuideStage::Advanced,
         category: "Writing · Manuscript",
         goal: "Scaffold a structured book or story with KV-cache Context Pack and write distraction-free alongside a Reference Pane and in-place editorial redlines.",
         steps: &[
             "Run `/scaffold novel` or `/scaffold story` (auto-creates a session workspace if needed) to set up `bible/`, `outline/`, and `chapters/` with automatic KV-cache Context Pack.",
-            "Press `Ctrl+Alt+Z` (`F11` / Zen leaf icon) to enter Zen Mode; toggle a live Preview or side-by-side Reference doc with `Alt+D` / `Alt+Shift+P` and save in place with `Ctrl+S`.",
-            "Press `Alt+I` to open the docked Smart Companion (with live `Selection / Draft / File` target awareness) for zero-token `/radar` prose checks, `/continuity <name>`, `/summarize`, or `/proofread` & rewrite passes reviewed as cherry-pickable word-level redlines (`Alt+Y` / `Alt+Shift+Y`) across both workspace files and Zen scratchpads.",
+            "Press `Ctrl+Alt+Z` (`F11` / Shosai leaf icon) to enter Shosai Mode; toggle a live Preview or side-by-side Reference doc with `Alt+D` / `Alt+Shift+P` and save in place with `Ctrl+S`.",
+            "Press `Alt+I` to open the docked Smart Companion (with live `Selection / Draft / File` target awareness) for zero-token `/radar` prose checks, `/continuity <name>`, `/summarize`, or `/proofread` & rewrite passes reviewed as cherry-pickable word-level redlines (`Alt+Y` / `Alt+Shift+Y`) across both workspace files and Shosai scratchpads.",
         ],
         next_step: "Compile your finished manuscript to submission PDF or Word via `/export pdf manuscript`.",
-        commands: &["/scaffold", "/zen", "/radar", "/continuity", "/summarize"],
+        commands: &["/scaffold", "/shosai", "/radar", "/continuity", "/summarize"],
         shortcuts: &["Ctrl+Alt+Z", "Alt+I", "Alt+D", "Alt+Shift+P", "Ctrl+S", "Alt+Y"],
-        aliases: "power novel book story manuscript writing zen focus companion reference redline prose radar continuity summarize chapter",
+        aliases: "power novel book story manuscript writing shosai zen focus study companion reference redline prose radar continuity summarize chapter",
         actions: &[
-            PlaybookAction { label: "Toggle Zen Mode", target: "open:zen" },
+            PlaybookAction { label: "Toggle Shosai Mode", target: "open:zen" },
             PlaybookAction { label: "Open Smart Popup", target: "open:ai_drawer" },
             PlaybookAction { label: "Yank /radar", target: "yank:/radar" },
         ],
@@ -907,11 +907,18 @@ pub const PLAYBOOKS: &[Playbook] = &[
         goal: "Iterate smoothly between Chat prompt drafting and direct manual edits without the model undoing your tweaks or flooding context.",
         steps: &[
             "Enable Diffusion (`Ctrl+Shift+G`) and press `Alt+X` (or click the far-left top bar button) to cycle **Chat → Create → Edit → Pose → Upscale** controls (Server, Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler, Negative).",
-            "Use `/draft-prompt` to iterate on wording without rendering, or `/draw-image` to craft & render once. Your current prompt stays synced in the **Active Directive** row above Prompt (older prompt cards auto-fold after 3 turns).",
+            "Use `/draft-image-prompt` to iterate on Create wording without rendering, `/render-image-prompt` to craft & render once, `/draft-image-edit` to let your Vision LLM rewrite a targeted Edit prompt for review, or `/render-image-edit` to rewrite & run Edit in one step. Your current Create prompt stays synced in the **Active Directive** row above Prompt (older prompt cards auto-fold after 3 turns).",
             "Yank the Active Directive to hand-edit, hold `Alt` to preview direct routing and press `Alt+Enter` to render (or click the Prompt bar `Compass` button to set your Prompt as Active Directive without rendering), and press `Alt+Shift+N` to set workflow/session Negative Prompts.",
         ],
         next_step: "Switch to Collage layout (`Alt+Shift+D`) to run Matrix sweeps and A/B Compare.",
-        commands: &["/draft-prompt", "/draw-image", "/render", "/create-image"],
+        commands: &[
+            "/draft-image-prompt",
+            "/render-image-prompt",
+            "/draft-image-edit",
+            "/render-image-edit",
+            "/render",
+            "/create-image",
+        ],
         shortcuts: &["Ctrl+Shift+G", "Alt+X", "Alt+Enter", "Alt+Shift+N"],
         aliases: "start comfyui image diffusion active prompt folding negative prompt bar swap alt enter render caption",
         actions: &[
@@ -951,9 +958,9 @@ pub const PLAYBOOKS: &[Playbook] = &[
         category: "Visual · Edit, Pose & Upscale",
         goal: "Run chained ComfyUI Image Edits, `{SUBJECT}`-interpolated Image Poses, and Upscales from Active Image or Gallery, import image batches, and lint prompts before rendering.",
         steps: &[
-            "Press `Alt+X` (or click the far-left top bar mode button) to cycle **Chat → Create → Edit → Pose → Upscale** controls, and configure per-role workflows under Providers (`Alt+G` → **Studio (ComfyUI)**: Create / Edit / Pose / Upscale).",
-            "Import external images via Deck's **Import** button or drag & drop files/folders onto Deck or Prompt (dropping images onto Prompt while top bar is on **Edit** or **Pose** arms that workflow directly). Right-click any image for categorized **Studio** (`Re-render`, `Edit Image`, `Pose Subject`, `Upscale`) and **Vision** actions.",
-            "Use `/edit-image`, `/pose-image` (write `SUBJECT` in ALL CAPS where the reference belongs — auto-prepended if omitted; Pose & Edit are cleanly **one-shot** and never stick across later chat turns), and `/upscale-image` via `/` or `Ctrl+K` command mode while the offline ComfyUI Linter checks Qwen, MOSS, and Pose craft. Clicking `[◈ Re-render]` primes command mode using your current top-row workflow & settings.",
+            "Press `Alt+X` (or click the far-left top bar mode button) to cycle **Chat → Create → Edit → Pose → Inpaint → Cutout → Upscale** controls, and configure per-role workflows under Providers (`Alt+G` → **Kōbō (ComfyUI)**: Create / Edit / Pose / Inpaint / Cutout / Upscale).",
+            "Import external images via Deck's **Import** button or drag & drop files/folders onto Deck or Prompt (dropping images onto Prompt while top bar is on **Edit** or **Pose** arms that workflow directly). Right-click any image for categorized **Kōbō** (`Re-render`, `Edit Image`, `Pose Subject`, `Inpaint`, `Outpaint`, `Cutout`, `Crop`, `Upscale`) and **Vision** actions.",
+            "Use `/edit-image` (1–4 reference images), `/pose-image`, `/inpaint-image`, `/outpaint-image`, `/cutout-image`, `/crop-image`, `/upscale-image`, `/draft-image-edit`, and `/render-image-edit` via `/` or `Ctrl+K` command mode—or open any image in full-window **Kōbō (工房)** mode (`Ctrl+Alt+K`) with Mask Paint/Erase, Generative Object Removal, 8-Anchor Outpaint, BiRefNet Region Cutout, Local Crop, and branching Milestone Timeline.",
         ],
         next_step: "Pair Pose and Image Edit with `/critique` or `/compare` Vision reviews to iterate rapidly.",
         commands: &["/edit-image", "/pose-image", "/upscale-image", "/create-image", "/render"],
@@ -1488,7 +1495,7 @@ pub fn format_instant_guide_markdown(
 
     let _ = writeln!(out, "### Guide: `{}`\n", query.trim());
     if hits.is_empty() {
-        out.push_str("No exact match found in Jinrai's capability index. Try broader words (e.g. `chart`, `backup`, `yank`, `pin`, `matrix`, `zen`) or open [▶ All Guides (F1)](jinrai://guide-open/help:guides).\n");
+        out.push_str("No exact match found in Jinrai's capability index. Try broader words (e.g. `chart`, `backup`, `yank`, `pin`, `matrix`, `shosai`, `kobo`) or open [▶ All Guides (F1)](jinrai://guide-open/help:guides).\n");
         return out;
     }
 

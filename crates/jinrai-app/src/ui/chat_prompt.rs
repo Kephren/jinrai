@@ -2223,17 +2223,114 @@ impl JinraiApp {
                 let primary = cx.theme().primary;
                 let title_bar = cx.theme().title_bar;
                 let fg = cx.theme().foreground;
-                let src_path = self.comfy.editing_source_image.clone().unwrap_or_default();
-                let fname = src_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("image")
-                    .to_string();
-                let src_tip = sc_hint(&format!(
-                    "Editing source image: {fname}\n{}\nChained: finished render becomes next source (Esc dismiss)",
-                    display_tilde_path(&src_path)
-                ));
-                let src_thumb = src_path.clone();
+                let edit_imgs = self.all_staged_edit_images();
+                let count = edit_imgs.len();
+                let chips: Vec<_> = edit_imgs
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, img_path)| {
+                        let fname = img_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("image")
+                            .to_string();
+                        let open_tip = format!(
+                            "Edit <image{}>: {fname}\n{}\nClick to inspect in Kōbō • One-shot for next edit",
+                            idx + 1,
+                            display_tilde_path(img_path)
+                        );
+                        let p_thumb = img_path.clone();
+                        let p_open = img_path.clone();
+                        div()
+                            .id(SharedString::from(format!("edit-source-chip-{idx}")))
+                            .test_support()
+                            .flex_shrink_0()
+                            .pl_1()
+                            .pr_0p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(secondary.opacity(0.8))
+                            .border_1()
+                            .border_color(primary.opacity(0.45))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("edit-source-open-{idx}")))
+                                    .cursor_pointer()
+                                    .max_w(if count == 1 { px(240.) } else { px(146.) })
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .tooltip(move |window, cx| {
+                                        build_tooltip(&open_tip, window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.open_image_lightbox(p_open.clone(), window, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .when(count > 1, |row| {
+                                        row.child(
+                                            div()
+                                                .px_1()
+                                                .rounded_sm()
+                                                .bg(primary.opacity(0.18))
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(primary)
+                                                .child(format!("{}", idx + 1)),
+                                        )
+                                    })
+                                    .child(
+                                        img(p_thumb)
+                                            .id(if idx == 0 {
+                                                SharedString::from("edit-image-thumb")
+                                            } else {
+                                                SharedString::from(format!("edit-image-thumb-{idx}"))
+                                            })
+                                            .size(px(20.))
+                                            .flex_shrink_0()
+                                            .rounded_sm()
+                                            .object_fit(gpui_kit::gpui::ObjectFit::Cover)
+                                            .test_support(),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(if idx == 0 {
+                                                SharedString::from("edit-image-filename")
+                                            } else {
+                                                SharedString::from(format!("edit-image-filename-{idx}"))
+                                            })
+                                            .test_support()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_base()
+                                            .text_color(fg)
+                                            .child(fname),
+                                    ),
+                            )
+                            .when(count > 1, |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!(
+                                        "edit-source-remove-{idx}"
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip(format!("Remove <image{}> from Edit", idx + 1))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.remove_edit_source_image(idx, Some(window), cx);
+                                    })),
+                                )
+                            })
+                    })
+                    .collect();
                 el.child(
                     div()
                         .id("jinrai-edit-image-bar")
@@ -2260,17 +2357,23 @@ impl JinraiApp {
                                 .min_w(px(120.))
                                 .overflow_hidden()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_1p5()
-                                .tooltip(move |window, cx| {
-                                    build_tooltip(&src_tip, window, cx)
-                                })
                                 .child(
                                     div()
+                                        .id("edit-image-heading-wrap")
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
+                                        .tooltip(|window, cx| {
+                                            build_tooltip(
+                                                "Image Edit (1–4 refs): reference extra images as <image1>–<image4> • One-shot",
+                                                window,
+                                                cx,
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id("edit-image-heading-icon")
@@ -2289,31 +2392,34 @@ impl JinraiApp {
                                                 .text_base()
                                                 .font_semibold()
                                                 .text_color(primary)
-                                                .child("Editing:"),
+                                                .child(if count > 1 {
+                                                    format!("Editing ({count}/4):")
+                                                } else {
+                                                    "Editing:".to_string()
+                                                }),
                                         ),
                                 )
-                                .child(
-                                    img(src_thumb)
-                                        .id("edit-image-thumb")
-                                        .size(px(20.))
-                                        .flex_shrink_0()
-                                        .rounded_sm()
-                                        .object_fit(gpui_kit::gpui::ObjectFit::Cover)
-                                        .test_support(),
-                                )
-                                .child(
-                                    div()
-                                        .id("edit-image-filename")
-                                        .test_support()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_base()
-                                        .text_color(fg)
-                                        .child(fname),
-                                ),
+                                .children(chips)
+                                .when(count < 4, |row| {
+                                    let gal_trigger = self.render_picker_trigger(
+                                        PickerKind::EditGalleryRef,
+                                        "chat-edit-gallery-ref-select",
+                                        "Gallery…",
+                                        false,
+                                        cx,
+                                    );
+                                    row.child(div().w(px(96.)).flex_shrink_0().child(gal_trigger))
+                                        .child(
+                                            Button::new("edit-source-add-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::FolderOpen))
+                                                .tooltip("Add external Edit reference image from disk (up to 4: <image1>–<image4>)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.prompt_add_edit_reference_images(window, cx);
+                                                })),
+                                        )
+                                }),
                         )
                         .child(
                             div()
@@ -2520,7 +2626,7 @@ impl JinraiApp {
                                                 .flex()
                                                 .items_center()
                                                 .child(
-                                                    Icon::new(IconName::Focus)
+                                                    pose_icon()
                                                         .small()
                                                         .text_color(primary),
                                                 ),
@@ -2535,16 +2641,24 @@ impl JinraiApp {
                                 )
                                 .children(chips)
                                 .when(count < 4, |row| {
-                                    row.child(
-                                        Button::new("pose-source-add-btn")
-                                            .outline()
-                                            .xsmall()
-                                            .icon(Icon::new(IconName::Plus))
-                                            .tooltip("Add another Pose reference image (up to 4)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.prompt_add_pose_reference_images(window, cx);
-                                            })),
-                                    )
+                                    let gal_trigger = self.render_picker_trigger(
+                                        PickerKind::PoseGalleryRef,
+                                        "chat-pose-gallery-ref-select",
+                                        "Gallery…",
+                                        false,
+                                        cx,
+                                    );
+                                    row.child(div().w(px(96.)).flex_shrink_0().child(gal_trigger))
+                                        .child(
+                                            Button::new("pose-source-add-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::FolderOpen))
+                                                .tooltip("Add external Pose reference image from disk (up to 4)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.prompt_add_pose_reference_images(window, cx);
+                                                })),
+                                        )
                                 }),
                         )
                         .child(
@@ -2809,7 +2923,27 @@ impl JinraiApp {
                                                 }),
                                         ),
                                 )
-                                .children(chips),
+                                .children(chips)
+                                .when(count < VISION_MAX_ATTACHMENTS_PER_TURN, |row| {
+                                    let gal_trigger = self.render_picker_trigger(
+                                        PickerKind::VisionGalleryRef,
+                                        "chat-vision-gallery-ref-select",
+                                        "Gallery…",
+                                        false,
+                                        cx,
+                                    );
+                                    row.child(div().w(px(96.)).flex_shrink_0().child(gal_trigger))
+                                        .child(
+                                            Button::new("chat-vision-add-ext-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::FolderOpen))
+                                                .tooltip("Attach external image from disk for Vision chat")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.prompt_attach_vision_images(window, cx);
+                                                })),
+                                        )
+                                }),
                         )
                         .child(
                             div()
@@ -2892,10 +3026,57 @@ impl JinraiApp {
                                         Button::new("vision-flip-to-pose-btn")
                                             .outline()
                                             .xsmall()
-                                            .icon(Icon::new(IconName::Focus))
-                                            .tooltip("Switch to ComfyUI Image Pose ({SUBJECT})")
+                                            .icon(pose_icon())
+                                            .tooltip("Switch to Kōbō Image Pose ({SUBJECT})")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.flip_vision_images_to_comfy_pose(window, cx);
+                                            })),
+                                    )
+                                })
+                                .when(can_flip_edit, |row| {
+                                    let vision_first = self.prompt.vision_images.first().cloned();
+                                    let up_tip = self
+                                        .active_comfy_upscale_workflow_stem()
+                                        .map(|w| format!("Upscale attached image ({w})"))
+                                        .unwrap_or_else(|| "Upscale attached image".to_string());
+                                    let v_inpaint = vision_first.clone();
+                                    let v_up = vision_first;
+                                    row.child(
+                                        Button::new("vision-flip-to-inpaint-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Brush))
+                                            .tooltip("Inpaint attached image in Kōbō Mask Brush")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let Some(ref p) = v_inpaint {
+                                                    this.clear_vision_images(cx);
+                                                    this.open_kobo_studio(
+                                                        p.clone(),
+                                                        KoboTool::Mask,
+                                                        None,
+                                                        None,
+                                                        None,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("vision-action-upscale-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Scaling))
+                                            .tooltip(up_tip)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(ref p) = v_up {
+                                                    this.upscale_image_in_comfy(
+                                                        p.clone(),
+                                                        None,
+                                                        None,
+                                                        cx,
+                                                    );
+                                                }
                                             })),
                                     )
                                 })
@@ -2939,7 +3120,13 @@ impl JinraiApp {
                 let path_vision = active_img_path.clone();
                 let path_edit = active_img_path.clone();
                 let path_pose = active_img_path.clone();
+                let path_inpaint = active_img_path.clone();
+                let path_cutout = active_img_path.clone();
                 let path_up = active_img_path.clone();
+                let cut_tip = self
+                    .active_comfy_cutout_workflow_stem()
+                    .map(|w| format!("Cutout Active Image to transparent PNG ({w})"))
+                    .unwrap_or_else(|| "Cutout Active Image (transparent PNG)".to_string());
                 let up_tip = self
                     .active_comfy_upscale_workflow_stem()
                     .map(|w| format!("Upscale Active Image ({w})"))
@@ -3064,12 +3251,44 @@ impl JinraiApp {
                                     Button::new("active-image-pose-btn")
                                         .outline()
                                         .xsmall()
-                                        .icon(Icon::new(IconName::Focus))
+                                        .icon(pose_icon())
                                         .tooltip("Pose Active Image in ComfyUI ({SUBJECT})")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.start_pose_images_from_paths(
                                                 std::slice::from_ref(&path_pose),
                                                 window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("active-image-inpaint-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Brush))
+                                        .tooltip("Inpaint Active Image in Kōbō Mask Brush")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_kobo_studio(
+                                                path_inpaint.clone(),
+                                                KoboTool::Mask,
+                                                None,
+                                                None,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("active-image-cutout-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Scissors))
+                                        .tooltip(cut_tip)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.cutout_image_in_comfy(
+                                                path_cutout.clone(),
+                                                None,
                                                 cx,
                                             );
                                         })),
@@ -4450,38 +4669,38 @@ impl JinraiApp {
                                     .primary()
                                     .large().h(px(28.)).px_2()
                                     .disabled(busy && !is_editing_img && !is_posing_img)
-                                    .icon(Icon::new(if is_table_edit {
-                                        IconName::Save
+                                    .icon(if is_table_edit {
+                                        Icon::new(IconName::Save)
                                     } else if is_editing_img {
-                                        IconName::Pencil
+                                        Icon::new(IconName::Pencil)
                                     } else if is_posing_img {
-                                        IconName::Focus
+                                        pose_icon()
                                     } else if alt_comfy || is_zero_llm_rerender {
-                                        IconName::Paintbrush
+                                        Icon::new(IconName::Paintbrush)
                                     } else if self.workspace.editing_file.is_some() {
-                                        IconName::Save
+                                        Icon::new(IconName::Save)
                                     } else if self.prompt.editing_turn.is_some() {
-                                        IconName::Check
+                                        Icon::new(IconName::Check)
                                     } else if is_rollback {
-                                        IconName::RotateCcw
+                                        Icon::new(IconName::RotateCcw)
                                     } else if matches!(live_route.mode, TurnMode::PinImageDirect { .. }) {
-                                        IconName::Pin
+                                        Icon::new(IconName::Pin)
                                     } else if matches!(live_route.mode, TurnMode::ComfyPoseLlm { .. }) {
-                                        IconName::Focus
+                                        pose_icon()
                                     } else if matches!(live_route.mode, TurnMode::ComfyEditDirect { .. }) {
-                                        IconName::Pencil
+                                        Icon::new(IconName::Pencil)
                                     } else if matches!(live_route.mode, TurnMode::ComfyUpscaleDirect { .. }) {
-                                        IconName::Maximize2
+                                        Icon::new(IconName::Maximize2)
                                     } else if live_route.attach_active_image
                                         || !live_route.ambiguous_image_candidates.is_empty()
                                         || !self.prompt.vision_images.is_empty()
                                     {
-                                        IconName::Eye
+                                        Icon::new(IconName::Eye)
                                     } else if live_route.run_web_search {
-                                        IconName::Globe
+                                        Icon::new(IconName::Globe)
                                     } else {
-                                        IconName::Send
-                                    }))
+                                        Icon::new(IconName::Send)
+                                    })
                                     .label(if is_table_edit {
                                         "Commit Table"
                                     } else if is_editing_img {
@@ -5105,7 +5324,7 @@ impl JinraiApp {
             .workspace.editing_file
             .clone()
             .or_else(|| self.workspace.active_doc.clone())
-            .unwrap_or_else(|| "Zen Scratchpad".to_string());
+            .unwrap_or_else(|| "Shosai Scratchpad".to_string());
         let editor_text = self.prompt.input.read(cx).value().to_string();
         let is_dirty = self.workspace.editing_file.is_some() && editor_text != self.doc.content.as_ref();
 
@@ -5174,7 +5393,7 @@ impl JinraiApp {
             let grammar_mode_lbl = self.prompt.grammar_mode.label();
             let has_ws_for_menu = self.workspace.dir.is_some();
             let mut ed = Editor::new(&self.prompt.input)
-                .aria_label("Zen writing canvas")
+                .aria_label("Shosai writing canvas")
                 .text_size(px(doc_px))
                 .gutter_style(
                     GutterStyle::default()
@@ -5709,6 +5928,16 @@ impl JinraiApp {
                             .min_w_0()
                             .flex()
                             .items_center()
+                            .gap_2()
+                            .child(div().w(px(164.)).flex_shrink_0().child(
+                                self.render_picker_trigger(
+                                    PickerKind::Session,
+                                    "zen-session-select",
+                                    "Session (Alt+S)…",
+                                    false,
+                                    cx,
+                                ),
+                            ))
                             .child(
                                 div()
                                     .id("jinrai-zen-stats")
@@ -5796,7 +6025,7 @@ impl JinraiApp {
                                     .primary()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Minimize2))
-                                    .tooltip(sc_hint("Return from Zen Mode (Ctrl+Alt+Z / F11)"))
+                                    .tooltip(sc_hint("Return from Shosai (書斎) Mode (Ctrl+Alt+Z / F11)"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_zen_mode(window, cx);
                                     })),
@@ -5946,9 +6175,9 @@ impl JinraiApp {
                                 IconName::Maximize2
                             }))
                             .tooltip(if ref_max {
-                                "Restore Zen split layout"
+                                "Restore Shosai split layout"
                             } else {
-                                "Expand Reference & Preview to full Zen workspace"
+                                "Expand Reference & Preview to full Shosai workspace"
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_maximize_pane(MaximizedPane::ZenReference, window, cx);
@@ -6324,9 +6553,9 @@ impl JinraiApp {
                                 IconName::Maximize2
                             }))
                             .tooltip(if comp_max {
-                                "Restore Zen split layout"
+                                "Restore Shosai split layout"
                             } else {
-                                "Expand Writing Companion to full Zen workspace"
+                                "Expand Writing Companion to full Shosai workspace"
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_maximize_pane(MaximizedPane::ZenCompanion, window, cx);
@@ -6734,8 +6963,7 @@ impl JinraiApp {
                     )
                     .child(if self.ai_drawer.busy {
                         Button::new("zen-comp-stop-btn")
-                            .outline()
-                            .primary()
+                            .danger()
                             .xsmall()
                             .icon(Icon::new(IconName::Square))
                             .tooltip("Stop Assistant generation (Esc)")
@@ -8667,6 +8895,18 @@ impl JinraiApp {
             );
 
             param_row = param_row.child(trigger);
+            if param.kind == ParamKind::ComfyImage {
+                param_row = param_row.child(
+                    Button::new(("jinrai-action-ext-img-btn", slot_idx))
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(IconName::FolderOpen))
+                        .tooltip("Choose external image from disk")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.prompt_pick_external_image_for_armed_slot(slot_idx, window, cx);
+                        })),
+                );
+            }
         }
 
         if !in_bar && hidden_default_count > 0 {

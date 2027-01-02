@@ -1390,6 +1390,16 @@ impl JinraiApp {
                 .into_iter()
                 .map(|w| w.stem)
                 .collect();
+        let comfy_inpaint_workflows: Vec<String> =
+            workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint)
+                .into_iter()
+                .map(|w| w.stem)
+                .collect();
+        let comfy_cutout_workflows: Vec<String> =
+            workflows_for_role(&self.comfy.workflows, WorkflowRole::Cutout)
+                .into_iter()
+                .map(|w| w.stem)
+                .collect();
         let comfy_upscale_workflows: Vec<String> =
             workflows_for_role(&self.comfy.workflows, WorkflowRole::Upscale)
                 .into_iter()
@@ -1403,6 +1413,8 @@ impl JinraiApp {
             comfy_workflows: &comfy_workflows,
             comfy_edit_workflows: &comfy_edit_workflows,
             comfy_pose_workflows: &comfy_pose_workflows,
+            comfy_inpaint_workflows: &comfy_inpaint_workflows,
+            comfy_cutout_workflows: &comfy_cutout_workflows,
             comfy_upscale_workflows: &comfy_upscale_workflows,
         };
         f(&ctx)
@@ -2771,7 +2783,13 @@ impl JinraiApp {
         let armed_is_comfy = self.prompt.armed_action.as_ref().is_some_and(|a| {
             matches!(
                 a.cmd,
-                "/create-image" | "/pose-image" | "/edit-image" | "/draw-image" | "/draft-prompt"
+                "/create-image"
+                    | "/pose-image"
+                    | "/edit-image"
+                    | "/render-image-prompt"
+                    | "/draft-image-prompt"
+                    | "/render-image-edit"
+                    | "/draft-image-edit"
             )
         });
         !extract_comfy_lint_segments(text, self.comfy.diffusion_enabled || armed_is_comfy)
@@ -2783,7 +2801,13 @@ impl JinraiApp {
         let armed_is_comfy = self.prompt.armed_action.as_ref().is_some_and(|a| {
             matches!(
                 a.cmd,
-                "/create-image" | "/pose-image" | "/edit-image" | "/draw-image" | "/draft-prompt"
+                "/create-image"
+                    | "/pose-image"
+                    | "/edit-image"
+                    | "/render-image-prompt"
+                    | "/draft-image-prompt"
+                    | "/render-image-edit"
+                    | "/draft-image-edit"
             )
         });
         let armed_is_pose = self
@@ -4956,6 +4980,18 @@ impl JinraiApp {
                     .clone()
                     .unwrap_or_default(),
             ),
+            PickerKind::ComfyInpaintWorkflow => SharedString::from(
+                self.comfy
+                    .active_inpaint_workflow
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            PickerKind::ComfyCutoutWorkflow => SharedString::from(
+                self.comfy
+                    .active_cutout_workflow
+                    .clone()
+                    .unwrap_or_default(),
+            ),
             PickerKind::ComfyUpscaleWorkflow => SharedString::from(
                 self.comfy
                     .active_upscale_workflow
@@ -5408,6 +5444,35 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Snapshots…".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::KoboBrushSize => {
+                SharedString::from(format!("{}px", self.kobo.brush_radius_px.round() as u32))
+            }
+            PickerKind::KoboOutpaintAspect => {
+                SharedString::from(self.kobo.outpaint_aspect_preset.unwrap_or("Free"))
+            }
+            PickerKind::KoboCropAspect => {
+                let lbl = match self.kobo.crop_aspect {
+                    None => "Free".to_string(),
+                    Some((a, b)) => format!("{}:{}", a.round() as u32, b.round() as u32),
+                };
+                SharedString::from(lbl)
+            }
+            PickerKind::KoboCropApply => SharedString::from("Apply…"),
+            PickerKind::KoboGalleryScope => {
+                let count = match self.deck.scope {
+                    DeckScope::Trash => self.deck.trash_count,
+                    _ => self.deck.items.iter().filter(|it| !it.in_trash).count(),
+                };
+                SharedString::from(match self.deck.scope {
+                    DeckScope::Session => format!("Session ({count})"),
+                    DeckScope::Starred => format!("Favorites ({count})"),
+                    DeckScope::All => format!("All Galleries ({count})"),
+                    DeckScope::Trash => format!("Trash ({count})"),
+                })
+            }
+            PickerKind::EditGalleryRef
+            | PickerKind::PoseGalleryRef
+            | PickerKind::VisionGalleryRef => SharedString::default(),
         }
     }
 
@@ -5688,6 +5753,26 @@ impl JinraiApp {
                     .map(|w| SharedString::from(w.stem.clone()))
                     .collect();
                 let cur = self.comfy.active_pose_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyInpaintWorkflow => {
+                let inp_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Inpaint);
+                let items: Vec<SharedString> = inp_wfs
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy.active_inpaint_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyCutoutWorkflow => {
+                let cut_wfs = workflows_for_role(&self.comfy.workflows, WorkflowRole::Cutout);
+                let items: Vec<SharedString> = cut_wfs
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy.active_cutout_workflow.as_deref().unwrap_or("");
                 let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
                 (items, idx)
             }
@@ -6710,6 +6795,99 @@ impl JinraiApp {
                 let cur = self.doc.history_selected.min(max_idx);
                 (items, cur)
             }
+            PickerKind::KoboBrushSize => {
+                let items: Vec<SharedString> = crate::kobo::KOBO_BRUSH_PRESETS
+                    .iter()
+                    .map(|px| SharedString::from(format!("{px}px")))
+                    .collect();
+                let cur_px = self.kobo.brush_radius_px.round() as u32;
+                let cur = crate::kobo::KOBO_BRUSH_PRESETS
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, p)| p.abs_diff(cur_px))
+                    .map(|(i, _)| i)
+                    .unwrap_or(3);
+                (items, cur)
+            }
+            PickerKind::KoboOutpaintAspect => {
+                let items: Vec<SharedString> = crate::kobo::KOBO_ASPECT_PRESETS
+                    .iter()
+                    .map(|&s| SharedString::from(s))
+                    .collect();
+                let cur = self
+                    .kobo
+                    .outpaint_aspect_preset
+                    .and_then(|p| crate::kobo::KOBO_ASPECT_PRESETS.iter().position(|&s| s == p))
+                    .unwrap_or(0);
+                (items, cur)
+            }
+            PickerKind::KoboCropAspect => {
+                let items: Vec<SharedString> = crate::kobo::KOBO_ASPECT_PRESETS
+                    .iter()
+                    .map(|&s| SharedString::from(s))
+                    .collect();
+                let cur = self
+                    .kobo
+                    .crop_aspect
+                    .and_then(|(a, b)| {
+                        let lbl = format!("{}:{}", a.round() as u32, b.round() as u32);
+                        crate::kobo::KOBO_ASPECT_PRESETS.iter().position(|&s| s == lbl)
+                    })
+                    .unwrap_or(0);
+                (items, cur)
+            }
+            PickerKind::KoboCropApply => {
+                let items: Vec<SharedString> = crate::kobo::KOBO_CROP_APPLY_OPTIONS
+                    .iter()
+                    .map(|&s| SharedString::from(s))
+                    .collect();
+                (items, 0)
+            }
+            PickerKind::KoboGalleryScope => {
+                let trash_lbl = if self.deck.trash_count > 0 {
+                    format!("Trash ({})", self.deck.trash_count)
+                } else {
+                    "Trash".to_string()
+                };
+                let items = vec![
+                    SharedString::from("Session Gallery"),
+                    SharedString::from("Favorites"),
+                    SharedString::from("All Galleries"),
+                    SharedString::from(trash_lbl),
+                ];
+                let cur = match self.deck.scope {
+                    DeckScope::Session => 0,
+                    DeckScope::Starred => 1,
+                    DeckScope::All => 2,
+                    DeckScope::Trash => 3,
+                };
+                (items, cur)
+            }
+            PickerKind::EditGalleryRef
+            | PickerKind::PoseGalleryRef
+            | PickerKind::VisionGalleryRef => {
+                let items: Vec<SharedString> = self
+                    .deck
+                    .items
+                    .iter()
+                    .filter(|it| !it.in_trash && it.path.is_file())
+                    .map(|it| {
+                        let slug = self
+                            .prompt
+                            .session_images
+                            .iter()
+                            .find(|d| d.filename == it.filename)
+                            .map(|d| d.slug.clone())
+                            .unwrap_or_else(|| it.filename.clone());
+                        if slug == it.filename {
+                            SharedString::from(it.filename.clone())
+                        } else {
+                            SharedString::from(format!("{slug} · {}", it.filename))
+                        }
+                    })
+                    .collect();
+                (items, 0)
+            }
         }
     }
 
@@ -6738,6 +6916,16 @@ impl JinraiApp {
         }
         if kind.is_font_modal() && self.overlays.installed_fonts.is_empty() {
             self.overlays.installed_fonts = cx.text_system().all_font_names();
+        }
+        if matches!(
+            kind,
+            PickerKind::EditGalleryRef | PickerKind::PoseGalleryRef | PickerKind::VisionGalleryRef
+        ) {
+            if self.deck.items.is_empty() {
+                self.refresh_deck_items();
+            }
+            let sess_name = self.active_session_name();
+            self.refresh_session_image_descriptors(&sess_name);
         }
         let (items, cur_idx) = self.picker_items_and_current(kind);
         self.overlays.active_picker = Some(kind);
@@ -7128,6 +7316,12 @@ impl JinraiApp {
             }
             PickerKind::ComfyPoseWorkflow => {
                 self.set_pose_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyInpaintWorkflow => {
+                self.set_inpaint_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyCutoutWorkflow => {
+                self.set_cutout_comfy_workflow(chosen.as_ref(), cx);
             }
             PickerKind::ComfyUpscaleWorkflow => {
                 self.set_upscale_comfy_workflow(chosen.as_ref(), cx);
@@ -7767,6 +7961,82 @@ impl JinraiApp {
                     self.select_doc_history_snapshot(idx, Some(window), cx);
                 }
             }
+            PickerKind::KoboBrushSize => {
+                if let Ok(px_val) = chosen.as_ref().trim_end_matches("px").trim().parse::<f32>() {
+                    self.kobo_mask_set_radius(px_val, cx);
+                }
+            }
+            PickerKind::KoboOutpaintAspect => {
+                self.kobo_outpaint_set_aspect_label(chosen.as_ref(), cx);
+            }
+            PickerKind::KoboCropAspect => {
+                self.kobo_crop_set_aspect_label(chosen.as_ref(), cx);
+            }
+            PickerKind::KoboCropApply => {
+                let follow = match chosen.as_ref() {
+                    s if s.contains("Cutout") => Some("cutout"),
+                    s if s.contains("Edit") => Some("edit"),
+                    s if s.contains("Upscale") => Some("upscale"),
+                    s if s.contains("Copy") => Some("copy"),
+                    _ => None,
+                };
+                self.kobo_commit_crop(follow, window, cx);
+            }
+            PickerKind::KoboGalleryScope => {
+                let s = chosen.as_ref();
+                let next_scope = if s.starts_with("Trash") {
+                    DeckScope::Trash
+                } else if s.starts_with("Favorites") {
+                    DeckScope::Starred
+                } else if s.starts_with("All") {
+                    DeckScope::All
+                } else {
+                    DeckScope::Session
+                };
+                self.deck.scope = next_scope;
+                self.deck.confirm_empty_trash = false;
+                self.deck.confirm_delete_trash_path = None;
+                self.deck.selects_dirty = true;
+                self.refresh_deck_items();
+                self.hydrate_visible_deck_items(cx);
+            }
+            PickerKind::EditGalleryRef
+            | PickerKind::PoseGalleryRef
+            | PickerKind::VisionGalleryRef => {
+                let raw = chosen.as_ref().trim_start_matches("✓ ").trim();
+                let fname = raw.rsplit(" · ").next().unwrap_or(raw).trim();
+                let picked_path = self
+                    .deck
+                    .items
+                    .iter()
+                    .find(|it| !it.in_trash && it.filename == fname && it.path.is_file())
+                    .map(|it| it.path.clone())
+                    .or_else(|| {
+                        find_session_image_by_hint(raw, &self.prompt.session_images)
+                            .map(|d| PathBuf::from(&d.path))
+                            .filter(|p| p.is_file())
+                    });
+                if let Some(p) = picked_path {
+                    match kind {
+                        PickerKind::EditGalleryRef => {
+                            if self.all_staged_edit_images().len() < 4 {
+                                self.add_edit_source_image(p, window, cx);
+                            }
+                        }
+                        PickerKind::PoseGalleryRef => {
+                            let mut combined = self.comfy.posing_source_images.clone();
+                            if combined.len() < 4 && !combined.contains(&p) {
+                                combined.push(p);
+                                self.start_pose_images_from_paths(&combined, window, cx);
+                            }
+                        }
+                        PickerKind::VisionGalleryRef => {
+                            self.attach_vision_images(&[p], Some(window), cx);
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
 
         if let Some(ret) = self.overlays.kbd_focus_return.take() {
@@ -7774,6 +8044,8 @@ impl JinraiApp {
             self.kbd_focus_apply_gpui_focus(window, cx);
         } else if kind.is_modal_picker() || self.comfy.modal_open || self.overlays.font_modal_open {
             self.root_focus_handle.focus(window, cx);
+        } else if self.layout.kobo_mode {
+            self.kobo.focus_handle.focus(window, cx);
         } else {
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         }
@@ -9818,7 +10090,7 @@ impl JinraiApp {
         }
         const MAX_PER_DOC_CHARS: usize = 16_000;
         const MAX_TOTAL_CHARS: usize = 32_000;
-        let working_label = active_working_rel.unwrap_or("Zen Scratchpad");
+        let working_label = active_working_rel.unwrap_or("Shosai Scratchpad");
         let mut sections = Vec::new();
         let mut used_chars = 0usize;
 
@@ -11917,39 +12189,70 @@ impl JinraiApp {
             return;
         }
 
+        // Auto-switch the top bar to the matching Kōbō mode when priming any Kōbō command!
+        match schema.cmd {
+            "/create-image" | "/render-image-prompt" | "/draft-image-prompt" => {
+                self.set_config_bar_mode(ModelBarMode::Comfy, Some(window), cx);
+            }
+            "/edit-image" | "/render-image-edit" | "/draft-image-edit" => {
+                self.set_config_bar_mode(ModelBarMode::ComfyEdit, Some(window), cx);
+            }
+            "/pose-image" => {
+                self.set_config_bar_mode(ModelBarMode::ComfyPose, Some(window), cx);
+            }
+            "/inpaint-image" | "/outpaint-image" | "/erase-image" => {
+                self.set_config_bar_mode(ModelBarMode::ComfyInpaint, Some(window), cx);
+            }
+            "/cutout-image" => {
+                self.set_config_bar_mode(ModelBarMode::ComfyCutout, Some(window), cx);
+            }
+            "/upscale-image" => {
+                self.set_config_bar_mode(ModelBarMode::ComfyUpscale, Some(window), cx);
+            }
+            _ => {}
+        }
+
         let mut params: Vec<ArmedActionParam> = Vec::new();
         // For Edit / Pose / Upscale, expose the target image as a REAL, readable first parameter
         // slot (`image: henry-cavill-2`) pre-filled from Active Image and pickable from any session image!
-        if matches!(schema.cmd, "/edit-image" | "/pose-image" | "/upscale-image") {
-            let active_slug = self.resolve_target_active_image().map(|p| {
-                let p_str = p.to_string_lossy().to_string();
-                self.prompt
-                    .session_images
-                    .iter()
-                    .find(|d| d.path == p_str)
-                    .map(|d| d.slug.clone())
-                    .unwrap_or_else(|| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("active")
-                            .to_string()
-                    })
-            });
+        let active_slug = self.resolve_target_active_image().map(|p| {
+            let p_str = p.to_string_lossy().to_string();
+            self.prompt
+                .session_images
+                .iter()
+                .find(|d| d.path == p_str)
+                .map(|d| d.slug.clone())
+                .unwrap_or_else(|| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("active")
+                        .to_string()
+                })
+        });
+        if matches!(
+            schema.cmd,
+            "/edit-image" | "/draft-image-edit" | "/render-image-edit" | "/pose-image" | "/upscale-image"
+        ) {
             params.push(ArmedActionParam {
                 name: "image",
                 kind: ParamKind::ComfyImage,
                 required: true,
                 hint: "Target session image (pick from dropdown or use Active Image)",
-                value: active_slug,
+                value: active_slug.clone(),
             });
         }
         for p in param_slice {
+            let init_val = if matches!(p.kind, ParamKind::ComfyImage) {
+                active_slug.clone()
+            } else {
+                None
+            };
             params.push(ArmedActionParam {
                 name: p.name,
                 kind: p.kind,
                 required: p.required,
                 hint: p.hint,
-                value: None,
+                value: init_val,
             });
         }
 
@@ -12045,12 +12348,20 @@ impl JinraiApp {
                     "Describe the scene — write SUBJECT in ALL CAPS where the reference belongs… (Ctrl+Enter to run · Esc cancels)"
                         .to_string()
                 }
-                "/draw-image" => {
-                    "Describe what you want crafted and rendered… (Ctrl+Enter to run · Shift+Tab params · Esc cancels)"
+                "/render-image-prompt" => {
+                    "Describe what you want the LLM to craft and render… (Ctrl+Enter to run · Shift+Tab params · Esc cancels)"
                         .to_string()
                 }
-                "/draft-prompt" => {
-                    "Describe or refine an image prompt (drafts without rendering)… (Ctrl+Enter to run · Esc cancels)"
+                "/draft-image-prompt" => {
+                    "Describe or refine a Create prompt (drafts without rendering)… (Ctrl+Enter to run · Esc cancels)"
+                        .to_string()
+                }
+                "/render-image-edit" => {
+                    "Describe your edit — Vision LLM rewrites a precise prompt and runs ComfyUI Edit… (Ctrl+Enter to run · Esc cancels)"
+                        .to_string()
+                }
+                "/draft-image-edit" => {
+                    "Describe your edit — Vision LLM inspects the image and drafts an Edit prompt card… (Ctrl+Enter to run · Esc cancels)"
                         .to_string()
                 }
                 "/search-web" => {
@@ -12297,7 +12608,13 @@ impl JinraiApp {
 
         if matches!(
             schema.cmd,
-            "/create-image" | "/edit-image" | "/pose-image" | "/draw-image" | "/draft-prompt"
+            "/create-image"
+                | "/edit-image"
+                | "/pose-image"
+                | "/render-image-prompt"
+                | "/draft-image-prompt"
+                | "/render-image-edit"
+                | "/draft-image-edit"
         ) {
             let normalized = trimmed
                 .replace("\r\n", "\n")
@@ -12797,8 +13114,24 @@ impl JinraiApp {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
                     if p.kind == ParamKind::ComfyImage {
-                        if matches!(act.cmd, "/edit-image" | "/pose-image") {
+                        if matches!(
+                            act.cmd,
+                            "/edit-image"
+                                | "/pose-image"
+                                | "/draft-image-edit"
+                                | "/render-image-edit"
+                        ) {
                             head.push_str(&format!(" ({trimmed})"));
+                        } else if matches!(
+                            act.cmd,
+                            "/inpaint-image"
+                                | "/outpaint-image"
+                                | "/erase-image"
+                                | "/cutout-image"
+                                | "/crop-image"
+                        ) {
+                            head.push(' ');
+                            head.push_str(trimmed);
                         }
                     } else {
                         head.push(' ');

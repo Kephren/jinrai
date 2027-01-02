@@ -3,8 +3,8 @@
     "inputs": {
       "filename_prefix": "moss-quality",
       "images": [
-        "18:8",
-        0
+        "29",
+        1
       ]
     },
     "class_type": "SaveImage",

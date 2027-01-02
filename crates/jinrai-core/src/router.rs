@@ -241,6 +241,11 @@ pub fn detect_active_image_inspection_intent(prompt: &str, active_image: Option<
     if !fname.is_empty() && low.contains(&fname.to_ascii_lowercase()) {
         return true;
     }
+    // Never hijack prompt drafting/rewriting turns ("rewrite the prompt from the description")
+    // by silently attaching whatever render most recently overwrote `active_image`!
+    if crate::image_ref::is_prompt_drafting_or_rewrite_request(&low) {
+        return false;
+    }
 
     // 2. Explicit reference to the active/current/shown image ("active image", "this image",
     //    "the image", "this photo", "this picture", "this render", "the current image")
@@ -256,7 +261,7 @@ pub fn detect_active_image_inspection_intent(prompt: &str, active_image: Option<
 
     // Guard: if the user wrote "active image" directly, ALWAYS treat it as referring to the pinned
     // Active Image (zero ambiguity!). For softer demonstratives ("this image" / "in the image"),
-    // require an inspection/question/analysis signal so generation directives don't misfire.
+    // require a genuine inspection/question/analysis signal so generation/rewrite directives never misfire.
     if low.contains("active image")
         || low.contains("active photo")
         || low.contains("active picture")
@@ -266,7 +271,7 @@ pub fn detect_active_image_inspection_intent(prompt: &str, active_image: Option<
     }
     let inspect_re = INSPECT_CONTEXT_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:\?|\b(?:describe|critique|analyze|analyse|inspect|examine|review|explain|identify|read|transcribe|ocr|extract|caption|summarize|summarise|reverse[- ]prompt|what(?:'s|\s+is|\s+are)|who(?:'s|\s+is)|where(?:'s|\s+is)|how\s+many|tell\s+me|look\s+at|check|see|count|list|find|spot|notice|wrong\s+with|lighting|composition|colors?|colours?|details?|text\s+in|wearing|holding)\b)",
+            r"(?i)(?:\?|\b(?:describe|critique|analyze|analyse|inspect|examine|review|explain|identify|read|transcribe|ocr|extract|caption|summarize|summarise|reverse[- ]prompt|what(?:'s|\s+is|\s+are)|who(?:'s|\s+is)|where(?:'s|\s+is)|how\s+many|tell\s+me|look\s+at|check|see|count|list|find|spot|notice|wrong\s+with|text\s+in)\b)",
         )
         .unwrap()
     });
@@ -726,7 +731,12 @@ fn route_turn_inner(req: &RouteInput<'_>) -> TurnRoute {
             false,
             matches!(
                 spec.cmd,
-                "/draw-image" | "/draft-prompt" | "/storyboard" | "/reverse-prompt"
+                "/render-image-prompt"
+                    | "/draft-image-prompt"
+                    | "/render-image-edit"
+                    | "/draft-image-edit"
+                    | "/storyboard"
+                    | "/reverse-prompt"
             ),
             matches!(
                 spec.cmd,
@@ -1287,8 +1297,11 @@ mod tests {
             ("/edit-image\nMake it brighter", "/edit-image"),
             ("/pose-image\n{SUBJECT} walking", "/pose-image"),
             ("/upscale-image 2x", "/upscale-image"),
-            ("/draw-image\nA red fox", "/draw-image"),
-            ("/draft-prompt\nA moody forest", "/draft-prompt"),
+            ("/erase-image", "/erase-image"),
+            ("/render-image-prompt\nA red fox", "/render-image-prompt"),
+            ("/draft-image-prompt\nA moody forest", "/draft-image-prompt"),
+            ("/render-image-edit\nMake her pants olive green", "/render-image-edit"),
+            ("/draft-image-edit\nAdd more personality to the scene", "/draft-image-edit"),
             ("/search-web rust 1.85 release notes", "/search-web"),
             ("/search-picture snow leopard", "/search-picture"),
             ("/write add a conclusion", "/write"),

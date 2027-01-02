@@ -111,6 +111,15 @@ impl JinraiApp {
         });
         let picker_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Type to filter…"));
+        let kobo_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Describe your edit, inpaint, outpaint, pose, or vision question (leave blank for pure fill; Ctrl+Enter to run)…")
+        });
+        let kobo_milestone_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Edit milestone prompt (marks downstream stale for Replay)…")
+        });
+        let kobo_focus_handle = cx.focus_handle();
         let vim_cmd_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("w, q, wq, s/old/new/g, set spell, help…")
@@ -160,6 +169,8 @@ impl JinraiApp {
             PickerKind::ComfyWorkflow,
             PickerKind::ComfyEditWorkflow,
             PickerKind::ComfyPoseWorkflow,
+            PickerKind::ComfyInpaintWorkflow,
+            PickerKind::ComfyCutoutWorkflow,
             PickerKind::ComfyUpscaleWorkflow,
             PickerKind::ComfyEditRes,
             PickerKind::ComfyUpscaleScale,
@@ -194,6 +205,14 @@ impl JinraiApp {
             PickerKind::TableChartX,
             PickerKind::TableChartY,
             PickerKind::DocHistorySnapshot,
+            PickerKind::KoboBrushSize,
+            PickerKind::KoboOutpaintAspect,
+            PickerKind::KoboCropAspect,
+            PickerKind::KoboCropApply,
+            PickerKind::KoboGalleryScope,
+            PickerKind::EditGalleryRef,
+            PickerKind::PoseGalleryRef,
+            PickerKind::VisionGalleryRef,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -1463,12 +1482,21 @@ impl JinraiApp {
             .clamp(96.0, 2200.0);
         let lexicon_width = config.ui.lexicon_width.clamp(480.0, 1120.0);
         let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
+        let kobo_rail_width = config.ui.kobo_rail_width.clamp(52.0, 104.0);
+        let kobo_inspector_width = config.ui.kobo_inspector_width.clamp(240.0, 680.0);
+        let kobo_prompt_height = config.ui.kobo_prompt_height.clamp(56.0, 520.0);
+        let kobo_milestone_prompt_height = config.ui.kobo_milestone_prompt_height.clamp(48.0, 480.0);
+        let kobo_gallery_height = config.ui.kobo_gallery_height.map(|h| h.clamp(96.0, 680.0));
 
         let comfy_default_edit_wf = config.comfyui.default_edit_workflow.clone();
         let comfy_default_pose_wf = config.comfyui.default_pose_workflow.clone();
+        let comfy_default_inpaint_wf = config.comfyui.default_inpaint_workflow.clone();
+        let comfy_default_cutout_wf = config.comfyui.default_cutout_workflow.clone();
         let comfy_default_upscale_wf = config.comfyui.default_upscale_workflow.clone();
         let local_models_dir = default_local_models_dir()
             .unwrap_or_else(|_| std::env::temp_dir().join("jinrai-models"));
+        let initial_layout_mode = active.workspace_layout_mode;
+        let kobo_timelines_cache = store.load_all_kobo_timelines().unwrap_or_default();
         let mut app = Self {
             rt,
             config,
@@ -1506,6 +1534,7 @@ impl JinraiApp {
                 workspace_body_bounds: Rc::new(Cell::new(Bounds::default())),
                 zen_body_bounds: Rc::new(Cell::new(Bounds::default())),
                 zen_mode: false,
+                kobo_mode: false,
                 zen_preview_open: false,
                 zen_auto_opened_doc: false,
                 zen_companion_width: 560.0,
@@ -1826,6 +1855,18 @@ impl JinraiApp {
                     comfy_default_pose_wf.as_deref(),
                 )
                 .map(|w| w.stem),
+                active_inpaint_workflow: resolve_comfy_workflow_for_role(
+                    &comfy_workflows,
+                    WorkflowRole::Inpaint,
+                    comfy_default_inpaint_wf.as_deref(),
+                )
+                .map(|w| w.stem),
+                active_cutout_workflow: resolve_comfy_workflow_for_role(
+                    &comfy_workflows,
+                    WorkflowRole::Cutout,
+                    comfy_default_cutout_wf.as_deref(),
+                )
+                .map(|w| w.stem),
                 active_upscale_workflow: resolve_comfy_workflow_for_role(
                     &comfy_workflows,
                     WorkflowRole::Upscale,
@@ -1833,6 +1874,7 @@ impl JinraiApp {
                 )
                 .map(|w| w.stem),
                 editing_source_image: None,
+                editing_extra_images: Vec::new(),
                 edit_override_workflow: None,
                 edit_override_res: None,
                 posing_source_images: Vec::new(),
@@ -1987,6 +2029,9 @@ impl JinraiApp {
                 view: DeckViewMode::Grid,
                 scope: DeckScope::Session,
                 items: Vec::new(),
+                gallery_stacked: true,
+                expanded_stack_tips: std::collections::HashSet::new(),
+                kobo_timelines_cache,
                 trash_count: 0,
                 stars: deck_stars,
                 meta_cache: HashMap::new(),
@@ -2011,6 +2056,8 @@ impl JinraiApp {
                 inspect_drag: None,
                 inspect_stage_bounds: Rc::new(Cell::new(Bounds::default())),
                 inspect_natural_size: None,
+                inspect_checkerboard: None,
+                alpha_cache: HashMap::new(),
                 matrix_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
                 view_select: deck_view_select,
                 scope_select: deck_scope_select,
@@ -2023,6 +2070,73 @@ impl JinraiApp {
                 focus_handle: cx.focus_handle(),
                 collage_scroll: ScrollHandle::new(),
                 view_scroll: ScrollHandle::new(),
+            },
+            kobo: KoboState {
+                path: None,
+                filename: String::new(),
+                natural_size: None,
+                zoom: 1.0,
+                pan: (0.0, 0.0),
+                drag: None,
+                stage_bounds: Rc::new(Cell::new(Bounds::default())),
+                tool: KoboTool::Mask,
+                has_alpha: false,
+                checkerboard_override: None,
+                before_path: None,
+                showing_before: false,
+                mask_brush_mode: MaskBrushMode::Paint,
+                brush_radius_px: 36.0,
+                mask_strokes: Vec::new(),
+                mask_redo: Vec::new(),
+                mask_invert: false,
+                mask_painting: false,
+                mask_preview_cache: (0, 0, Vec::new()),
+                brush_cursor_img_pos: None,
+                outpaint_pad: OutpaintPadding::default(),
+                outpaint_aspect_preset: None,
+                outpaint_drag: None,
+                outpaint_hover_handle: None,
+                cutout_output_mode: CutoutOutputMode::Trimmed,
+                cutout_drag: None,
+                crop_rect: (0.05, 0.05, 0.95, 0.95),
+                crop_aspect: None,
+                crop_drag: None,
+                timeline: None,
+                timeline_scroll: ScrollHandle::new(),
+                inspected_milestone_id: None,
+                milestone_panel_active: false,
+                milestone_prompt_input: kobo_milestone_prompt_input,
+                replay_queue: std::collections::VecDeque::new(),
+                active_replay_node_id: None,
+                pending_milestone_op: None,
+                staged_milestone_op: None,
+                active_chain_anchor: None,
+                last_chain_output: None,
+                next_dispatch_seed: None,
+                workflow_override: None,
+                erase_fast_spot_heal: false,
+                pre_kobo_bar_mode: None,
+                rail_width: kobo_rail_width,
+                inspector_open: true,
+                inspector_width: kobo_inspector_width,
+                prompt_height: kobo_prompt_height,
+                milestone_prompt_height: kobo_milestone_prompt_height,
+                gallery_height: kobo_gallery_height,
+                inspector_bounds: Rc::new(Cell::new(Bounds::default())),
+                upper_content_bounds: Rc::new(Cell::new(Bounds::default())),
+                gallery_bounds: Rc::new(Cell::new(Bounds::default())),
+                inspector_upper_scroll: ScrollHandle::new(),
+                active_resize: None,
+                gallery_scroll: ScrollHandle::new(),
+                prompt_input: kobo_prompt_input,
+                enhancing_prompt: false,
+                pre_enhance_prompt: None,
+                last_prompt_expanded: false,
+                prompt_history: Vec::new(),
+                prompt_history_idx: None,
+                prompt_history_draft: String::new(),
+                last_deleted_tip_op: None,
+                focus_handle: kobo_focus_handle,
             },
             semantic: SemanticState {
                 models_dir: local_models_dir,
@@ -2083,6 +2197,7 @@ impl JinraiApp {
                 word_web_context_menu: None,
                 spark_context_menu: None,
                 timeline_context_menu: None,
+                kobo_milestone_context_menu: None,
                 workspace_context_menu: None,
                 last_image_click: None,
                 global_online_confirm_open: false,
@@ -2274,7 +2389,7 @@ impl JinraiApp {
         app.refresh_predictive_sources();
         app.sync_results_views(Some(window), cx);
         app.results.scroll.scroll_to_bottom();
-        app.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        app.apply_session_workspace_layout_mode(initial_layout_mode, window, cx);
         if auto_fetch_models {
             app.refresh_models(cx);
             app.refresh_gpu_telemetry(cx);

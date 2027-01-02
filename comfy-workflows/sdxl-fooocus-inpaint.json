@@ -1,0 +1,360 @@
+{
+  "1": {
+    "inputs": {
+      "ckpt_name": "CyberRealisticXLPlay_V10.0_FP16.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "Load Uncensored SDXL Checkpoint"
+    }
+  },
+  "2": {
+    "inputs": {
+      "head": "fooocus_inpaint_head.pth",
+      "patch": "inpaint_v26.fooocus.patch"
+    },
+    "class_type": "INPAINT_LoadFooocusInpaint",
+    "_meta": {
+      "title": "Load Fooocus Inpaint Patch"
+    }
+  },
+  "3": {
+    "inputs": {
+      "image": "input.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Input Image to Inpaint"
+    }
+  },
+  "4": {
+    "inputs": {
+      "image": "mask.png",
+      "channel": "red"
+    },
+    "class_type": "LoadImageMask",
+    "_meta": {
+      "title": "Inpaint Mask (White=Edit, Black=Keep)"
+    }
+  },
+  "5": {
+    "inputs": {
+      "text": "natural continuation matching surrounding lighting, colors, perspective, and photographic detail",
+      "clip": [
+        "1",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Positive Prompt"
+    }
+  },
+  "6": {
+    "inputs": {
+      "text": "blurry, seam, border, frame, collage, split screen, watermark, text, vignette, darkened corners",
+      "clip": [
+        "1",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Negative Prompt"
+    }
+  },
+  "7": {
+    "inputs": {
+      "mask": [
+        "4",
+        0
+      ],
+      "expand": 12,
+      "tapered_corners": true
+    },
+    "class_type": "GrowMask",
+    "_meta": {
+      "title": "Expand LaMa Pre-Fill Mask"
+    }
+  },
+  "8": {
+    "inputs": {
+      "model_name": "big-lama.pt"
+    },
+    "class_type": "INPAINT_LoadInpaintModel",
+    "_meta": {
+      "title": "Load LaMa Pre-Fill Model"
+    }
+  },
+  "9": {
+    "inputs": {
+      "inpaint_model": [
+        "8",
+        0
+      ],
+      "image": [
+        "3",
+        0
+      ],
+      "mask": [
+        "7",
+        0
+      ],
+      "seed": 0
+    },
+    "class_type": "INPAINT_InpaintWithModel",
+    "_meta": {
+      "title": "LaMa Seamless Pre-Fill"
+    }
+  },
+  "10": {
+    "inputs": {
+      "mask": [
+        "4",
+        0
+      ],
+      "grow": 18,
+      "blur": 28,
+      "blur_type": "gaussian"
+    },
+    "class_type": "INPAINT_ExpandMask",
+    "_meta": {
+      "title": "Inward Gaussian Feather Mask"
+    }
+  },
+  "22": {
+    "inputs": {
+      "mask": [
+        "4",
+        0
+      ],
+      "expand": 4,
+      "tapered_corners": true
+    },
+    "class_type": "GrowMask",
+    "_meta": {
+      "title": "Core Mask Clamp (+4px)"
+    }
+  },
+  "23": {
+    "inputs": {
+      "destination": [
+        "10",
+        0
+      ],
+      "source": [
+        "22",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "operation": "add"
+    },
+    "class_type": "MaskComposite",
+    "_meta": {
+      "title": "Zero-Bleed Blend Mask (1.0 Outside Seam)"
+    }
+  },
+  "11": {
+    "inputs": {
+      "positive": [
+        "5",
+        0
+      ],
+      "negative": [
+        "6",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ],
+      "pixels": [
+        "9",
+        0
+      ],
+      "mask": [
+        "23",
+        0
+      ]
+    },
+    "class_type": "INPAINT_VAEEncodeInpaintConditioning",
+    "_meta": {
+      "title": "VAE Encode & Inpaint Conditioning"
+    }
+  },
+  "12": {
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "patch": [
+        "2",
+        0
+      ],
+      "latent": [
+        "11",
+        2
+      ]
+    },
+    "class_type": "INPAINT_ApplyFooocusInpaint",
+    "_meta": {
+      "title": "Apply Fooocus Inpaint Patch"
+    }
+  },
+  "13": {
+    "inputs": {
+      "model": [
+        "12",
+        0
+      ],
+      "strength": 1.0
+    },
+    "class_type": "DifferentialDiffusion",
+    "_meta": {
+      "title": "Differential Diffusion"
+    }
+  },
+  "14": {
+    "inputs": {
+      "seed": 424242
+    },
+    "class_type": "SeedNode",
+    "_meta": {
+      "title": "Seed"
+    }
+  },
+  "15": {
+    "inputs": {
+      "seed": [
+        "14",
+        0
+      ],
+      "steps": 26,
+      "cfg": 5.0,
+      "sampler_name": "dpmpp_2m_sde_gpu",
+      "scheduler": "karras",
+      "denoise": 0.76,
+      "model": [
+        "13",
+        0
+      ],
+      "positive": [
+        "11",
+        0
+      ],
+      "negative": [
+        "11",
+        1
+      ],
+      "latent_image": [
+        "11",
+        3
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "16": {
+    "inputs": {
+      "samples": [
+        "15",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "17": {
+    "inputs": {
+      "image": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "Original Image Size"
+    }
+  },
+  "18": {
+    "inputs": {
+      "image": [
+        "16",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": [
+        "17",
+        0
+      ],
+      "height": [
+        "17",
+        1
+      ],
+      "crop": "disabled"
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Restore Original Dimensions"
+    }
+  },
+  "19": {
+    "inputs": {
+      "destination": [
+        "3",
+        0
+      ],
+      "source": [
+        "18",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "23",
+        0
+      ]
+    },
+    "class_type": "ImageCompositeMasked",
+    "_meta": {
+      "title": "Pixel-Exact Masked Composite"
+    }
+  },
+  "20": {
+    "inputs": {
+      "clean_cache": true,
+      "image_pass": [
+        "19",
+        0
+      ]
+    },
+    "class_type": "CacheCleaner",
+    "_meta": {
+      "title": "Cache Cleaner"
+    }
+  },
+  "21": {
+    "inputs": {
+      "filename_prefix": "sdxl-fooocus-inpaint",
+      "images": [
+        "20",
+        1
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Inpainted Image"
+    }
+  }
+}

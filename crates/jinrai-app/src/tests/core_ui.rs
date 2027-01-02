@@ -833,7 +833,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert!(help_row_matches_fuzzy(
             "Focus, Zoom & App  (Ctrl)",
             "Ctrl + Shift + Z",
-            "Toggle Focus / Zen Mode (or F11)",
+            "Toggle Shosai (書斎) Writing Mode (or F11)",
             "csz"
         ));
         assert!(help_row_matches_fuzzy(
@@ -856,7 +856,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(
             window
-                .find("help-row-Model Bar, Studio & Modals-11")
+                .find("help-row-Model Bar, Kōbō & Modals-11")
                 .visible()
         );
 
@@ -2793,10 +2793,12 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             window.render_frame(cx);
             assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
 
-            // Cycle Comfy Create -> Comfy Edit -> Comfy Pose -> Comfy Upscale -> back to LLM bar (5-way Alt+X)
+            // Cycle Comfy Create -> Comfy Edit -> Comfy Pose -> Comfy Inpaint -> Comfy Cutout -> Comfy Upscale -> back to LLM bar (7-way Alt+X)
             for expected in [
                 ModelBarMode::ComfyEdit,
                 ModelBarMode::ComfyPose,
+                ModelBarMode::ComfyInpaint,
+                ModelBarMode::ComfyCutout,
                 ModelBarMode::ComfyUpscale,
                 ModelBarMode::Llm,
             ] {
@@ -2887,11 +2889,18 @@ fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut Tes
             assert!(window.find(("jinrai-palette-row", 0usize)).visible());
             {
                 let app = app_entity.read(cx);
-                assert_eq!(app.prompt.command_palette_matches.len(), 42);
+                assert_eq!(app.prompt.command_palette_matches.len(), 49);
                 assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/unpin"));
                 assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/undo-edit"));
                 assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/edit"));
+                assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/draw-image"));
+                assert!(!app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/draft-prompt"));
                 assert!(app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/edit-file"));
+                assert!(app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/render-image-prompt"));
+                assert!(app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/draft-image-prompt"));
+                assert!(app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/render-image-edit"));
+                assert!(app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/draft-image-edit"));
+                assert!(app.prompt.command_palette_matches.iter().any(|s| s.cmd == "/erase-image"));
             }
             window.press("escape", cx);
             window.render_frame(cx);
@@ -4060,10 +4069,10 @@ fn slash_commands_help_popover_filters_categories_and_yanks_multiline_examples(
             Some(HelpModalKind::Commands)
         );
         assert!(window.find("help-commands-scroll").visible());
-        assert!(window.find("help-cmd-cat-studio").visible());
+        assert!(window.find("help-cmd-cat-kobo").visible());
 
-        // 3. Filtering by category narrows cards to Studio only
-        window.click("help-cmd-cat-studio", cx);
+        // 3. Filtering by category narrows cards to Kōbō only
+        window.click("help-cmd-cat-kobo", cx);
         window.render_frame(cx);
         assert!(window.find("help-cmd-card-edit-image").visible());
         assert!(window.try_find("help-cmd-card-export").is_none());

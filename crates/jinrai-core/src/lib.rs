@@ -14,6 +14,8 @@ pub mod gallery;
 pub mod grammar;
 pub mod guide;
 pub mod image_ref;
+pub mod kobo_image;
+pub mod kobo_timeline;
 pub mod lexicon;
 pub mod manuscript;
 pub mod markdown_tree;
@@ -48,9 +50,10 @@ pub use comfy::{
     ParsedPromptCard, PatchedWorkflowMeta, RenderOverrides, RenderedImage, SAMPLE_COMFY_WORKFLOWS,
     WorkflowDefaults, WorkflowInfo, WorkflowRole, build_draw_system_prompt,
     build_draw_system_prompt_with_context, build_prompt_draft_system_prompt,
-    compute_dims_from_mp_and_ar, default_comfy_workflows_dir, detect_natural_render_intent,
-    ensure_pose_subject_placeholder, expand_tilde_path, extract_direct_render_fallback_prompt, extract_latest_prompt_card,
-    extract_prompt_cards, extract_structured_prompt_cards, format_comfy_error_payload,
+    build_vision_edit_rewrite_system_prompt, compute_dims_from_mp_and_ar,
+    default_comfy_workflows_dir, detect_natural_render_intent, ensure_pose_subject_placeholder,
+    expand_tilde_path, extract_direct_render_fallback_prompt, extract_latest_prompt_card,
+    extract_prompt_cards, extract_rewritten_prompt_text, extract_structured_prompt_cards, format_comfy_error_payload,
     format_edit_res_label, format_rendered_images_markdown, inspect_comfy_workflow,
     install_sample_comfy_workflows, is_pure_rerender_active_prompt, list_comfy_workflows,
     normalize_draw_prompt_reply, parse_comfy_multiline_command, parse_edit_res_token,
@@ -152,6 +155,16 @@ pub use image_ref::{
     extract_image_time_hhmm, extract_workflow_from_filename, find_session_image_by_hint,
     infer_image_role, resolve_image_reference,
 };
+pub use kobo_image::{
+    CropRectPx, CutoutOutputMode, CutoutPlacementPlan, InpaintStitchPlan, MAX_INPAINT_WORK_PIXELS,
+    MaskBrushMode, MaskStroke, OutpaintPadding, apply_cutout_placement_plan,
+    apply_inpaint_stitch_plan, build_outpaint_canvas_and_mask,
+    build_outpaint_canvas_and_mask_with_plan, compute_outpaint_padding_for_aspect,
+    crop_image_to_png, image_has_meaningful_alpha, next_non_destructive_sibling_path,
+    prepare_inpaint_crop_and_mask, rasterize_mask_luma, rasterize_mask_png_bytes,
+    rasterize_mask_preview_rects, write_mask_png,
+};
+pub use kobo_timeline::{BranchTipInfo, KoboTimeline, MilestoneNode, MilestoneOp, SwimlaneRow};
 pub use lexicon::{
     LexiconEmbedCandidate, LexiconEntry, LexiconInstallOptions, LexiconPack, LexiconProgress,
     LexiconRegister, LexiconSense, LexiconStatus, LexiconStore, LexiconSynonym,
@@ -253,8 +266,9 @@ pub use spell::{
 };
 pub use storage::{
     CollageCard, CollageCardKind, JinraiStore, ModelSamplingProfile, SearchHit, SessionRecord,
-    TurnKind, TurnRecord, format_local_iso_minute, format_local_iso_minute_from_ns,
-    format_local_timeline_stamp, parse_search_snippet, timeline_needs_date,
+    TurnKind, TurnRecord, WorkspaceLayoutMode, format_local_iso_minute,
+    format_local_iso_minute_from_ns, format_local_timeline_stamp, parse_search_snippet,
+    timeline_needs_date,
 };
 pub use stream_guard::{
     DEFAULT_MAX_THINKING_TOKENS, GuardStatus, GuardTripReason, ModelFamilyHint, StreamGuard,

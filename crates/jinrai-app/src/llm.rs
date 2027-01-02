@@ -828,6 +828,18 @@ impl JinraiApp {
                     self.comfy.params_dirty = true;
                 }
             }
+            ProvidersModalTab::ComfyInpaint => {
+                if let Some(stem) = self.active_comfy_inpaint_workflow_stem() {
+                    self.config.comfyui.apply_workflow_profile(&stem);
+                    self.comfy.params_dirty = true;
+                }
+            }
+            ProvidersModalTab::ComfyCutout => {
+                if let Some(stem) = self.active_comfy_cutout_workflow_stem() {
+                    self.config.comfyui.apply_workflow_profile(&stem);
+                    self.comfy.params_dirty = true;
+                }
+            }
             ProvidersModalTab::ComfyUpscale => {
                 if let Some(stem) = self.active_comfy_upscale_workflow_stem() {
                     self.config.comfyui.apply_workflow_profile(&stem);
@@ -1015,6 +1027,8 @@ impl JinraiApp {
             }
             ProvidersModalTab::ComfyEdit
             | ProvidersModalTab::ComfyPose
+            | ProvidersModalTab::ComfyInpaint
+            | ProvidersModalTab::ComfyCutout
             | ProvidersModalTab::ComfyUpscale
             | ProvidersModalTab::Semantic => {}
         }
@@ -2994,6 +3008,10 @@ impl JinraiApp {
             mut reply_turn_kind,
             consume_vision_images,
             fresh_vision_context,
+            mut forced_comfy_role,
+            mut forced_comfy_source,
+            edit_resolution_override,
+            edit_extra_sources,
         }) = self.try_dispatch_slash_or_direct(&mut prompt, clear_main_prompt, window, cx) else {
             return;
         };
@@ -3235,8 +3253,6 @@ impl JinraiApp {
             self.ensure_session_workspace_dir(Some(window), cx);
         }
         let ws_write_armed = self.workspace.dir.is_some() && wants_ws_write;
-        let mut forced_comfy_role: Option<WorkflowRole> = None;
-        let mut forced_comfy_source: Option<PathBuf> = None;
         let mut force_inject_active_prompt = false;
         // Natural-language Pose with resolved session image (e.g. "Pin henry cavill 2.jpg and use
         // that as the anchor for pose image with the active prompt.")
@@ -3934,8 +3950,10 @@ impl JinraiApp {
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
-                            let mut content = if reply_turn_kind == TurnKind::DrawPrompt
-                                || auto_render_after_draw
+                            let mut content = if matches!(
+                                reply_turn_kind,
+                                TurnKind::DrawPrompt | TurnKind::EditPrompt
+                            ) || auto_render_after_draw
                             {
                                 normalize_draw_prompt_reply(&norm.content)
                             } else {
@@ -4153,7 +4171,9 @@ impl JinraiApp {
                                 app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
                             }
                             app.apply_validated_llm_actions_from_reply(&content, None, cx);
-                            if app.comfy.diffusion_enabled || reply_turn_kind == TurnKind::DrawPrompt
+                            if (app.comfy.diffusion_enabled
+                                || reply_turn_kind == TurnKind::DrawPrompt)
+                                && reply_turn_kind != TurnKind::EditPrompt
                             {
                                 let cards =
                                     extract_structured_prompt_cards(&content, &app.comfy.workflows);
@@ -4193,6 +4213,26 @@ impl JinraiApp {
                                     app.sync_results_views(None, cx);
                                     if splice_tid.is_none() && app.results.autoscroll {
                                         app.results.scroll.scroll_to_bottom();
+                                    }
+                                    if forced_comfy_role == Some(WorkflowRole::Edit)
+                                        && let Some(src_primary) = forced_comfy_source
+                                            .clone()
+                                            .or_else(|| app.resolve_target_active_image())
+                                    {
+                                        for card in render_cards {
+                                            let merged =
+                                                draw_render_overrides.merge_over(&card.overrides);
+                                            app.edit_images_in_comfy(
+                                                src_primary.clone(),
+                                                edit_extra_sources.clone(),
+                                                card.prompt,
+                                                merged.workflow,
+                                                edit_resolution_override,
+                                                merged.batch_count,
+                                                cx,
+                                            );
+                                        }
+                                        return;
                                     }
                                     // If this was an in-place edit of an LLM-assisted draw turn whose LLM reply
                                     // is followed by a ComfyUI turn, pass the LLM reply ID so replace_assistant_reply_for_user_turn
@@ -4257,8 +4297,10 @@ impl JinraiApp {
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
-                            let mut content = if reply_turn_kind == TurnKind::DrawPrompt
-                                || auto_render_after_draw
+                            let mut content = if matches!(
+                                reply_turn_kind,
+                                TurnKind::DrawPrompt | TurnKind::EditPrompt
+                            ) || auto_render_after_draw
                             {
                                 normalize_draw_prompt_reply(&norm.content)
                             } else {

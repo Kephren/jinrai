@@ -73,6 +73,7 @@ impl JinraiApp {
         let sess_name = self.active_session_name();
         let out_dir = self.config.comfyui.output_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px.clamp(160, 480);
+        self.refresh_kobo_timelines_cache();
         let thumbs_dir = self.thumbs_dir.as_deref();
 
         self.deck.scan_seq = self.deck.scan_seq.wrapping_add(1);
@@ -129,6 +130,7 @@ impl JinraiApp {
             .and_then(|i| self.deck.items.get(i))
             .map(|it| it.path.clone());
         self.deck.scan_seq = self.deck.scan_seq.wrapping_add(1);
+        self.refresh_kobo_timelines_cache();
         let seq = self.deck.scan_seq;
         self.deck.loading = true;
         self.deck.visible_limit = DECK_PAGE_SIZE;
@@ -577,7 +579,7 @@ impl JinraiApp {
     }
 
     pub(crate) fn select_deck_item_inspect(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.deck.items.get_mut(idx) {
+        let inspect_path = if let Some(item) = self.deck.items.get_mut(idx) {
             if !item.meta_loaded {
                 let parsed = extract_png_comfy_meta(&item.path);
                 self.deck
@@ -586,6 +588,11 @@ impl JinraiApp {
                 item.meta = parsed;
                 item.meta_loaded = true;
             }
+            Some(item.path.clone())
+        } else {
+            None
+        };
+        if let Some(path) = inspect_path {
             self.deck.selected_idx = Some(idx);
             self.deck.view = DeckViewMode::Inspect;
             self.deck.selects_dirty = true;
@@ -594,6 +601,8 @@ impl JinraiApp {
             self.deck.inspect_pan = (0.0, 0.0);
             self.deck.inspect_drag = None;
             self.deck.inspect_natural_size = None;
+            self.deck.inspect_checkerboard = None;
+            let _ = self.image_has_alpha_cached(&path);
             cx.notify();
         }
     }
@@ -669,6 +678,8 @@ impl JinraiApp {
                 }
                 self.refresh_deck_items();
                 self.hydrate_visible_deck_items(cx);
+                self.kobo_sync_image_trashed(path, cx);
+                self.sync_results_views(None, cx);
                 if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
                     self.deck.view = DeckViewMode::Grid;
                     self.deck.selects_dirty = true;
@@ -695,6 +706,8 @@ impl JinraiApp {
                     .unwrap_or("image");
                 self.refresh_deck_items();
                 self.hydrate_visible_deck_items(cx);
+                self.kobo_sync_image_restored(&restored, cx);
+                self.sync_results_views(None, cx);
                 if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
                     self.deck.view = DeckViewMode::Grid;
                     self.deck.selects_dirty = true;
@@ -734,6 +747,8 @@ impl JinraiApp {
                 }
                 self.refresh_deck_items();
                 self.hydrate_visible_deck_items(cx);
+                self.kobo_sync_image_deleted(Some(path), cx);
+                self.prune_orphaned_comfy_render_turns(Some(path), cx);
                 if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
                     self.deck.view = DeckViewMode::Grid;
                     self.deck.selects_dirty = true;
@@ -759,6 +774,8 @@ impl JinraiApp {
                 self.deck.confirm_delete_trash_path = None;
                 self.refresh_deck_items();
                 self.hydrate_visible_deck_items(cx);
+                self.kobo_sync_image_deleted(None, cx);
+                self.prune_orphaned_comfy_render_turns(None, cx);
                 if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
                     self.deck.view = DeckViewMode::Grid;
                     self.deck.selects_dirty = true;
@@ -1733,9 +1750,10 @@ impl JinraiApp {
         }
 
         let cols = self.deck_grid_cols();
-        let total_items = self.deck.items.len();
+        let stacked_entries = self.build_stacked_gallery_entries(&self.deck.items);
+        let total_items = stacked_entries.len();
         let visible_count = total_items.min(self.deck.visible_limit);
-        let visible_items = &self.deck.items[..visible_count];
+        let visible_entries = &stacked_entries[..visible_count];
         let vp_cell = self.deck.grid_viewport_h.clone();
         let vw_cell = self.deck.grid_viewport_w.clone();
         let mut grid_rows = div()
@@ -1765,9 +1783,15 @@ impl JinraiApp {
             .flex_col()
             .gap_2();
 
-        for (row_idx, chunk) in visible_items.chunks(cols).enumerate() {
+        for (row_idx, chunk) in visible_entries.chunks(cols).enumerate() {
             let mut row = div().w_full().flex().flex_row().gap_2();
-            for (col_idx, item) in chunk.iter().enumerate() {
+            for (col_idx, entry) in chunk.iter().enumerate() {
+                let item = &entry.item;
+                let stack_count = entry.stack_count;
+                let has_forks = entry.has_forks;
+                let is_expanded = entry.is_expanded;
+                let is_stack_child = entry.is_stack_child;
+                let item_path_stack = item.path.clone();
                 let idx = row_idx * cols + col_idx;
                 let is_a = self.deck.compare_a.as_ref() == Some(&item.path);
                 let is_b = self.deck.compare_b.as_ref() == Some(&item.path);
@@ -1796,6 +1820,8 @@ impl JinraiApp {
                     primary
                 } else if is_selected {
                     primary.opacity(0.65)
+                } else if is_stack_child {
+                    primary.opacity(0.42)
                 } else {
                     border
                 };
@@ -1889,6 +1915,93 @@ impl JinraiApp {
                                         .font_bold()
                                         .text_color(theme.primary_foreground)
                                         .child(badge),
+                                )
+                            })
+                            .when(!is_trash && stack_count > 1, |el| {
+                                let stack_tip = if is_expanded {
+                                    format!("Collapse {stack_count}-step edit stack")
+                                } else if has_forks {
+                                    format!("Expand {stack_count}-step forked branch stack")
+                                } else {
+                                    format!("Expand {stack_count}-step edit stack")
+                                };
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("deck-stack-badge-{idx}")))
+                                        .test_support()
+                                        .absolute()
+                                        .bottom_1()
+                                        .left_1()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(if is_expanded {
+                                            primary
+                                        } else {
+                                            theme.background.opacity(0.86)
+                                        })
+                                        .border_1()
+                                        .border_color(if is_expanded { primary } else { border })
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_0p5()
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                stack_tip.clone(),
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_gallery_stack_expand(
+                                                    item_path_stack.clone(),
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            Icon::new(if has_forks {
+                                                IconName::GitBranch
+                                            } else {
+                                                IconName::Layers
+                                            })
+                                            .size(px(12.))
+                                            .text_color(if is_expanded {
+                                                theme.primary_foreground
+                                            } else {
+                                                primary
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(if is_expanded {
+                                                    theme.primary_foreground
+                                                } else {
+                                                    fg
+                                                })
+                                                .child(format!("{stack_count}")),
+                                        ),
+                                )
+                            })
+                            .when(is_stack_child, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top_1()
+                                        .left_1()
+                                        .p_0p5()
+                                        .rounded_sm()
+                                        .bg(theme.background.opacity(0.82))
+                                        .child(
+                                            Icon::new(IconName::CornerDownRight)
+                                                .size(px(12.))
+                                                .text_color(primary),
+                                        ),
                                 )
                             }),
                     )
@@ -2114,6 +2227,7 @@ impl JinraiApp {
 
         let rel_key = item.rel_key.clone();
         let path_lb = item.path.clone();
+        let path_kobo = item.path.clone();
         let path_ctx = item.path.clone();
         let path_more = item.path.clone();
         let path_z_in = item.path.clone();
@@ -2121,6 +2235,16 @@ impl JinraiApp {
         let path_z_wheel = item.path.clone();
         let path_restore = item.path.clone();
         let path_perm_del = item.path.clone();
+        let inspect_has_alpha = self
+            .deck
+            .alpha_cache
+            .get(&item.path)
+            .copied()
+            .unwrap_or(false);
+        let inspect_checkerboard = self
+            .deck
+            .inspect_checkerboard
+            .unwrap_or(inspect_has_alpha);
         let is_confirming_inspect_del =
             self.deck.confirm_delete_trash_path.as_ref() == Some(&item.path);
         let item_for_pull = item.clone();
@@ -2278,12 +2402,30 @@ impl JinraiApp {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
                                         })),
                                 )
+                                .child(
+                                    Button::new("deck-inspect-kobo-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::PencilSparkles))
+                                        .tooltip("Open in Kōbō (Inpaint Mask, Outpaint, Crop)")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_kobo_studio(
+                                                path_kobo.clone(),
+                                                KoboTool::Mask,
+                                                None,
+                                                None,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
                                 .child({
                                     let btn = Button::new("deck-inspect-more")
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Ellipsis))
-                                        .tooltip("Image actions (or right-click image)\nCopy, Active Directive, Edit, Upscale, Compare, Trash")
+                                        .tooltip("Image actions (or right-click image)\nCopy, Active Directive, Edit, Inpaint, Cutout, Upscale, Compare, Trash")
                                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                             this.open_image_context_menu(
                                                 path_more.clone(),
@@ -2491,6 +2633,46 @@ impl JinraiApp {
                                     cx.stop_propagation();
                                 }),
                             )
+                            .when(inspect_checkerboard, |d| {
+                                let tile_a: Hsla = rgb(0x2a2d34).into();
+                                let tile_b: Hsla = rgb(0x3a3f4a).into();
+                                d.child(
+                                    gpui_kit::canvas(
+                                        |_, _, _| (),
+                                        move |bounds, (), window, _cx| {
+                                            let cell = 14.0_f32;
+                                            let x0: f32 = bounds.origin.x.into();
+                                            let y0: f32 = bounds.origin.y.into();
+                                            let w: f32 = bounds.size.width.into();
+                                            let h: f32 = bounds.size.height.into();
+                                            let cols = (w / cell).ceil().max(1.0) as usize;
+                                            let rows = (h / cell).ceil().max(1.0) as usize;
+                                            for r in 0..rows {
+                                                let ry = y0 + (r as f32) * cell;
+                                                let rh = ((y0 + h) - ry).min(cell).max(0.0);
+                                                for c in 0..cols {
+                                                    let rx = x0 + (c as f32) * cell;
+                                                    let rw = ((x0 + w) - rx).min(cell).max(0.0);
+                                                    let col = if (r + c) % 2 == 0 {
+                                                        tile_a
+                                                    } else {
+                                                        tile_b
+                                                    };
+                                                    window.paint_quad(gpui_kit::fill(
+                                                        gpui_kit::Bounds::new(
+                                                            gpui_kit::point(px(rx), px(ry)),
+                                                            gpui_kit::size(px(rw), px(rh)),
+                                                        ),
+                                                        col,
+                                                    ));
+                                                }
+                                            }
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                            })
                             .child(inspect_img_el)
                     })
                     .child(
@@ -2523,6 +2705,26 @@ impl JinraiApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .child({
+                                        let btn = Button::new("deck-inspect-checkerboard-btn")
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Grid2x2Plus))
+                                            .tooltip(if inspect_checkerboard {
+                                                "Hide transparency checkerboard backdrop"
+                                            } else {
+                                                "Show transparency checkerboard backdrop"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.deck.inspect_checkerboard =
+                                                    Some(!inspect_checkerboard);
+                                                cx.notify();
+                                            }));
+                                        if inspect_checkerboard {
+                                            btn.primary()
+                                        } else {
+                                            btn.outline()
+                                        }
+                                    })
                                     .child(
                                         Button::new("deck-inspect-zoom-out")
                                             .outline()

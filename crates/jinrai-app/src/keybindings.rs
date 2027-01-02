@@ -127,6 +127,7 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("redo_input", "Redo in Prompt / input", InputRedo, &["ctrl-shift-z", "ctrl-y"], &["cmd-shift-z"], CTX_INPUT),
     // Focus, Zoom & App
     action_spec!("toggle_zen_mode", "Toggle Focus / Zen Mode", ToggleZenMode, &["ctrl-alt-z", "f11"], &["cmd-alt-z"], CTX_ALL_INPUTS),
+    action_spec!("toggle_kobo_mode", "Toggle Kōbō Media Mode", ToggleKoboMode, &["ctrl-alt-k"], &["ctrl-alt-k"], CTX_ALL_INPUTS),
     action_spec!("save_workspace_doc", "Save active file", SaveWorkspaceDoc, &["ctrl-s"], &["cmd-s", "ctrl-s"], CTX_GLOBAL),
     action_spec!("zoom_in", "Zoom in", ZoomIn, &["ctrl-=", "ctrl-+"], &["cmd-=", "cmd-+", "ctrl-="], CTX_GLOBAL),
     action_spec!("zoom_out", "Zoom out", ZoomOut, &["ctrl--"], &["cmd--", "ctrl--"], CTX_GLOBAL),
@@ -163,11 +164,11 @@ pub(crate) const CUSTOMIZABLE_ACTIONS: &[CustomizableActionSpec] = &[
     action_spec!("pull_last_result", "Pull last result into prompt", PullLastResult, &["ctrl-shift-up"], &["ctrl-shift-up"], CTX_GLOBAL),
     action_spec!("jump_results_bottom", "Jump to bottom of results", JumpResultsBottom, &["ctrl-shift-down"], &["ctrl-shift-down"], CTX_GLOBAL),
     action_spec!("compact_session", "Compact conversation", CompactSession, &["ctrl-shift-k"], &["cmd-shift-k", "ctrl-shift-k"], CTX_GLOBAL),
-    // Model Bar, Studio & Modals
-    action_spec!("toggle_config_bar_mode", "Swap Chat / Studio bar", ToggleConfigBarMode, &["alt-x"], &["cmd-alt-x"], CTX_ALL_INPUTS),
+    // Model Bar, Kōbō & Modals
+    action_spec!("toggle_config_bar_mode", "Swap Chat / Kōbō bar", ToggleConfigBarMode, &["alt-x"], &["cmd-alt-x"], CTX_ALL_INPUTS),
     action_spec!("toggle_negative_prompt", "Negative Prompt popover", ToggleNegativePromptPopover, &["alt-shift-n"], &["cmd-alt-shift-n"], CTX_ALL_INPUTS),
     action_spec!("focus_api_input", "Providers modal (Chat)", FocusApiInput, &["alt-a"], &["cmd-alt-a"], CTX_GLOBAL),
-    action_spec!("toggle_comfy_modal", "Providers modal (Studio / ComfyUI)", ToggleComfyModal, &["alt-g"], &["cmd-alt-g"], CTX_GLOBAL),
+    action_spec!("toggle_comfy_modal", "Providers modal (Kōbō / ComfyUI)", ToggleComfyModal, &["alt-g"], &["cmd-alt-g"], CTX_GLOBAL),
     action_spec!("focus_model_select", "Model dropdown", FocusModelSelect, &["alt-m"], &["cmd-alt-m"], CTX_GLOBAL),
     action_spec!("preload_model", "Preload model into VRAM", PreloadModel, &["alt-p"], &["cmd-alt-p"], CTX_GLOBAL),
     action_spec!("refresh_models", "Refresh models & VRAM", RefreshModels, &["f5"], &["f5"], CTX_GLOBAL),
@@ -314,6 +315,7 @@ pub(crate) fn action_ids_for_shortcut_row(combo: &str) -> &'static [&'static str
         "Ctrl + Z" => &["undo_input"],
         "Ctrl + Shift + Z / Ctrl + Y" => &["redo_input"],
         "Ctrl + Alt + Z" => &["toggle_zen_mode"],
+        "Ctrl + Alt + K" => &["toggle_kobo_mode"],
         "Ctrl + S" => &["save_workspace_doc"],
         "Ctrl + = / - / 0" => &["zoom_in", "zoom_out", "zoom_reset"],
         "F1" => &["cycle_help"],
@@ -1086,7 +1088,8 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
         (
             "Focus, Zoom & App",
             &[
-                ("Ctrl + Alt + Z", "Toggle Focus / Zen Mode (or F11)"),
+                ("Ctrl + Alt + Z", "Toggle Shosai (書斎) Writing Mode (or F11)"),
+                ("Ctrl + Alt + K", "Toggle Kōbō (工房) Media Mode"),
                 ("Ctrl + S", "Save active file or snippet in place (:w)"),
                 ("Ctrl + = / - / 0", "Zoom UI & editor font in / out / reset"),
                 ("F1", "Open & cycle Help (Tab / Shift+Tab switches tabs)"),
@@ -1135,12 +1138,12 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
     ],
     &[
         (
-            "Model Bar, Studio & Modals",
+            "Model Bar, Kōbō & Modals",
             &[
-                ("Alt + X", "Cycle top bar: Chat → Create → Edit → Pose → Upscale"),
+                ("Alt + X", "Cycle top bar: Chat → Create → Edit → Pose → Inpaint → Cutout → Upscale"),
                 ("Alt + Shift + N", "Open Negative Prompt popover (Workflow / Session)"),
                 ("Alt + A", "Open Providers modal (Chat / Semantic)"),
-                ("Alt + G", "Open Providers modal (Studio / ComfyUI)"),
+                ("Alt + G", "Open Providers modal (Kōbō / ComfyUI)"),
                 ("Alt + M", "Open Model dropdown"),
                 ("Alt + P", "Preload selected model into VRAM"),
                 ("F5", "Refresh models & live VRAM"),
@@ -1167,7 +1170,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Alt + Shift + [ / ]", "Cycle Deck views (Gallery • Inspect • Compare • Matrix • Web • Spark)"),
                 ("Alt + W", "Open Workspace Manager modal"),
                 ("Ctrl + P", "Open Workspace file switcher"),
-                ("Alt + Shift + P", "Pick Zen Reference document (side-by-side read-only)"),
+                ("Alt + Shift + P", "Pick Shosai Reference document (side-by-side read-only)"),
                 ("Alt + E", "Edit active Workspace file or Prompt Table Editor"),
                 ("Alt + Shift + E", "Yank focused slice (double-click cell/row/column/node/section/paragraph/sentence/word)"),
                 ("Alt + ← / →", "Dataspace Breadth: prev / next sibling"),
@@ -1297,8 +1300,10 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
             ("Compare / Matrix", "Side-by-side A/B diff & batch sweeps"),
             ("Alt + Shift + [ / ]", "Cycle Deck views (Gallery • Inspect • Compare • Matrix • Web • Spark)"),
             ("Alt + F", "Expand / Restore active pane to full workspace"),
-            ("Deck: ← / →", "Step previous / next render in Gallery, Inspect & Lightbox"),
-            ("Deck: Enter / i / f", "Open Lightbox • Toggle Inspect • Toggle Favorite"),
+            ("Deck: ← / →", "Step previous / next render in Gallery, Inspect, Lightbox & Kōbō"),
+            ("Deck: Enter / i / f", "Open Preview Lightbox (K → Kōbō) • Toggle Inspect • Toggle Favorite"),
+            ("Kōbō: Ctrl+Z / Ctrl+Shift+Z", "2-tier Undo / Redo (canvas mask strokes & Milestone Timeline)"),
+            ("Kōbō: Ctrl+= / - / 0 / Alt+D", "Canvas Zoom / Fit • Toggle Right Inspector Dock (Shift+Backspace clears mask)"),
             ("Deck: y / p / c / r", "Yank Prompt • Set Active Directive • Copy Image • Re-render"),
             ("Deck: a / b / x / Del", "Assign Compare A / B • Swap Compare A ↔ B • Trash / Restore"),
             ("Deck: + / - / 0", "Zoom in / out / Fit to frame (Inspect & Lightbox)"),

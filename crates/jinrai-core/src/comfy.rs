@@ -46,6 +46,7 @@ pub const COMFY_DEFAULT_SAMPLERS: &[&str] = &[
     "euler_ancestral",
     "dpmpp_2m",
     "dpmpp_2m_sde",
+    "dpmpp_2m_sde_gpu",
     "dpmpp_sde",
     "heun",
     "uni_pc",
@@ -144,6 +145,10 @@ pub enum WorkflowRole {
     Edit,
     /// Subject-posing workflow (`LoadImage` + `{SUBJECT}` prompt interpolation onto a canvas, e.g. Qwen-Pose).
     Pose,
+    /// Masked inpainting / outpainting workflow (`LoadImage` + `LoadImageMask`/inpaint node + prompt encoder).
+    Inpaint,
+    /// Transparent RGBA PNG background removal / cutout workflow (`LoadImage` + `RemoveBackground`/RMBG/BiRefNet, no prompt).
+    Cutout,
     /// Image upscaling workflow (`LoadImage` + upscaler / SeedVR2, no text prompt encoder).
     Upscale,
 }
@@ -154,6 +159,8 @@ impl WorkflowRole {
             Self::Create => "Image Create",
             Self::Edit => "Image Edit",
             Self::Pose => "Image Pose",
+            Self::Inpaint => "Image Inpaint",
+            Self::Cutout => "Image Cutout",
             Self::Upscale => "Image Upscale",
         }
     }
@@ -163,6 +170,8 @@ impl WorkflowRole {
             Self::Create => "Create",
             Self::Edit => "Edit",
             Self::Pose => "Pose",
+            Self::Inpaint => "Inpaint",
+            Self::Cutout => "Cutout",
             Self::Upscale => "Upscale",
         }
     }
@@ -207,6 +216,12 @@ pub struct WorkflowInfo {
     /// All non-linked `LoadImage` node IDs in deterministic sorted order (supports multi-image Pose/Edit).
     #[serde(default)]
     pub load_image_ids: Vec<String>,
+    /// Optional `LoadImageMask` node ID for Inpaint / Outpaint workflows (`inputs.image`).
+    #[serde(default)]
+    pub mask_image_id: Option<String>,
+    /// Optional `TextEncodeQwenImage21` node ID (supports dynamic `images.image_2`..`images.image_16` injection).
+    #[serde(default)]
+    pub qwen_edit_encoder_id: Option<String>,
     /// Required subject interpolation placeholder detected in Pose workflows (e.g. `"{SUBJECT}"`).
     #[serde(default)]
     pub subject_placeholder: Option<String>,
@@ -229,6 +244,12 @@ pub struct WorkflowInfo {
 }
 
 impl WorkflowInfo {
+    /// Returns `true` for promptless masked removal/healing workflows such as LaMa (`lama-remove.json`),
+    /// which take `LoadImage` + `LoadImageMask` + `INPAINT_InpaintWithModel` with no text encoder.
+    pub fn is_promptless_inpaint(&self) -> bool {
+        self.role == WorkflowRole::Inpaint && self.positive_id.is_none()
+    }
+
     pub fn summary_line(&self) -> String {
         let mut parts = Vec::new();
         if self.role == WorkflowRole::Upscale {
@@ -239,7 +260,10 @@ impl WorkflowInfo {
                     parts.push(format!("{sf:.2}× scale"));
                 }
             }
-        } else if self.role == WorkflowRole::Edit {
+        } else if matches!(self.role, WorkflowRole::Edit | WorkflowRole::Inpaint) {
+            if self.is_promptless_inpaint() {
+                parts.push("0-prompt erase".to_string());
+            }
             if let Some(res) = self.defaults.edit_resolution {
                 parts.push(format!("{res}px"));
             }
@@ -248,6 +272,8 @@ impl WorkflowInfo {
             {
                 parts.push(format!("denoise {d:.2}"));
             }
+        } else if self.role == WorkflowRole::Cutout {
+            parts.push("RGBA PNG".to_string());
         } else {
             if let Some(mp) = self.defaults.megapixels {
                 parts.push(format!("{mp} MP"));
@@ -293,6 +319,30 @@ impl WorkflowInfo {
                     "pose: incomplete"
                 }
             }
+            WorkflowRole::Inpaint => {
+                if self.load_image_id.is_some() && self.is_promptless_inpaint() {
+                    if self.mask_image_id.is_some() {
+                        "erase: ok"
+                    } else {
+                        "erase (alpha): ok"
+                    }
+                } else if self.load_image_id.is_some() && self.positive_id.is_some() {
+                    if self.mask_image_id.is_some() {
+                        "inpaint: ok"
+                    } else {
+                        "inpaint (alpha): ok"
+                    }
+                } else {
+                    "inpaint: incomplete"
+                }
+            }
+            WorkflowRole::Cutout => {
+                if self.load_image_id.is_some() {
+                    "cutout: ok"
+                } else {
+                    "cutout: missing LoadImage"
+                }
+            }
             WorkflowRole::Upscale => {
                 if self.load_image_id.is_some() {
                     "upscale: ok"
@@ -332,10 +382,12 @@ pub struct ComfyPatchOptions {
     pub scheduler: Option<String>,
     pub clean_cache: Option<bool>,
     pub valid_aspect_ratios: Vec<String>,
-    /// Uploaded ComfyUI server filename for primary `LoadImage` node (Edit / Pose / Upscale).
+    /// Uploaded ComfyUI server filename for primary `LoadImage` node (Edit / Pose / Inpaint / Cutout / Upscale).
     pub input_image_name: Option<String>,
     /// Optional list of uploaded ComfyUI server filenames for multi-image Pose / Edit workflows.
     pub input_image_names: Vec<String>,
+    /// Uploaded ComfyUI server filename for `LoadImageMask` node (Inpaint / Outpaint workflows).
+    pub mask_image_name: Option<String>,
     /// Optional resolution override (e.g. `1024` for `TextEncodeQwenImage21` Edit workflows).
     pub edit_resolution: Option<u32>,
     /// Optional denoise override (`0.05..=1.0`) for traditional img2img workflows.
@@ -472,7 +524,8 @@ pub struct RenderedImage {
     pub aspect_ratio: Option<String>,
 }
 
-/// Sample/template ComfyUI API-format workflows bundled with Jinr.ai for MOSS-Image and Qwen-Image.
+/// Sample/template ComfyUI API-format workflows bundled with Jinr.ai for MOSS-Image, Qwen-Image 2.1,
+/// SDXL Fooocus Inpaint, LaMa Object Removal, and BiRefNet Cutout.
 pub const SAMPLE_COMFY_WORKFLOWS: &[(&str, &str)] = &[
     (
         "moss-quality.json",
@@ -483,12 +536,12 @@ pub const SAMPLE_COMFY_WORKFLOWS: &[(&str, &str)] = &[
         include_str!("../../../comfy-workflows/moss-turbo.json"),
     ),
     (
-        "qwen-quality.json",
-        include_str!("../../../comfy-workflows/qwen-quality.json"),
+        "qwen-create-quality.json",
+        include_str!("../../../comfy-workflows/qwen-create-quality.json"),
     ),
     (
-        "qwen-turbo.json",
-        include_str!("../../../comfy-workflows/qwen-turbo.json"),
+        "qwen-create-turbo.json",
+        include_str!("../../../comfy-workflows/qwen-create-turbo.json"),
     ),
     (
         "qwen-edit-quality.json",
@@ -505,6 +558,22 @@ pub const SAMPLE_COMFY_WORKFLOWS: &[(&str, &str)] = &[
     (
         "qwen-pose-turbo.json",
         include_str!("../../../comfy-workflows/qwen-pose-turbo.json"),
+    ),
+    (
+        "sdxl-fooocus-inpaint.json",
+        include_str!("../../../comfy-workflows/sdxl-fooocus-inpaint.json"),
+    ),
+    (
+        "sdxl-fooocus-remove.json",
+        include_str!("../../../comfy-workflows/sdxl-fooocus-remove.json"),
+    ),
+    (
+        "lama-remove.json",
+        include_str!("../../../comfy-workflows/lama-remove.json"),
+    ),
+    (
+        "birefnet-cutout.json",
+        include_str!("../../../comfy-workflows/birefnet-cutout.json"),
     ),
 ];
 
@@ -662,6 +731,20 @@ pub fn resolve_comfy_workflow_exact(
     {
         return Some(w.clone());
     }
+    // Seamless alias for renamed bundled Create workflows (`qwen-turbo` -> `qwen-create-turbo`,
+    // `qwen-quality` -> `qwen-create-quality`) so legacy session/config pointers never break.
+    let legacy_alias = match req_stem {
+        "qwen-turbo" => Some("qwen-create-turbo"),
+        "qwen-quality" => Some("qwen-create-quality"),
+        _ => None,
+    };
+    if let Some(alias) = legacy_alias
+        && let Some(w) = workflows
+            .iter()
+            .find(|w| w.stem.eq_ignore_ascii_case(alias))
+    {
+        return Some(w.clone());
+    }
 
     let norm = |s: &str| -> String {
         s.chars()
@@ -729,8 +812,16 @@ pub fn workflows_for_role(
         .collect()
 }
 
-/// Resolves a workflow request restricted to `role` (e.g. only Edit workflows or only Upscale
-/// workflows), preferring turbo/default if `requested` is empty.
+/// Returns true when `wf` is a dedicated object-removal / erase workflow
+/// (e.g. `sdxl-fooocus-remove.json` or promptless `lama-remove.json`).
+pub fn is_object_removal_workflow(wf: &ComfyWorkflowSummary) -> bool {
+    wf.info.role == WorkflowRole::Inpaint
+        && (wf.info.is_promptless_inpaint() || wf.stem.to_ascii_lowercase().contains("remove"))
+}
+
+/// Resolves a workflow request restricted to `role` (e.g. only Edit, Inpaint, Cutout, or Upscale
+/// workflows), preferring SDXL Fooocus Inpaint for generative Inpaint/Outpaint and skipping
+/// dedicated object-removal workflows (`sdxl-fooocus-remove`, `lama-remove`) unless explicitly requested.
 pub fn resolve_comfy_workflow_for_role(
     workflows: &[ComfyWorkflowSummary],
     role: WorkflowRole,
@@ -740,7 +831,66 @@ pub fn resolve_comfy_workflow_for_role(
     if subset.is_empty() {
         return None;
     }
-    resolve_comfy_workflow(&subset, requested.unwrap_or(""))
+    let req = requested.unwrap_or("").trim();
+    if req.is_empty() && role == WorkflowRole::Inpaint {
+        if let Some(fooocus) = subset
+            .iter()
+            .find(|w| w.stem.eq_ignore_ascii_case("sdxl-fooocus-inpaint"))
+        {
+            return Some(fooocus.clone());
+        }
+        if let Some(fooocus_any) = subset
+            .iter()
+            .find(|w| !is_object_removal_workflow(w) && w.stem.to_ascii_lowercase().contains("fooocus"))
+        {
+            return Some(fooocus_any.clone());
+        }
+        if let Some(prompted) = subset.iter().find(|w| !is_object_removal_workflow(w)) {
+            return Some(prompted.clone());
+        }
+    }
+    resolve_comfy_workflow(&subset, req)
+}
+
+/// Resolves the best workflow for Kōbō's **Erase Object** mode: prefers generative
+/// `sdxl-fooocus-remove` (clean on both full-frame & cropped masks across photos and illustrations),
+/// falling back to any other generative `*-remove` workflow, then `lama-remove` / promptless
+/// spot-heal, and finally the default Inpaint workflow.
+pub fn resolve_comfy_erase_workflow(
+    workflows: &[ComfyWorkflowSummary],
+    requested: Option<&str>,
+) -> Option<ComfyWorkflowSummary> {
+    let subset = workflows_for_role(workflows, WorkflowRole::Inpaint);
+    if subset.is_empty() {
+        return None;
+    }
+    let req = requested.unwrap_or("").trim();
+    if !req.is_empty()
+        && let Some(found) = resolve_comfy_workflow(&subset, req)
+    {
+        return Some(found);
+    }
+    if let Some(sdxl_rem) = subset
+        .iter()
+        .find(|w| w.stem.eq_ignore_ascii_case("sdxl-fooocus-remove"))
+    {
+        return Some(sdxl_rem.clone());
+    }
+    if let Some(gen_rem) = subset.iter().find(|w| {
+        !w.info.is_promptless_inpaint() && w.stem.to_ascii_lowercase().contains("remove")
+    }) {
+        return Some(gen_rem.clone());
+    }
+    if let Some(lama) = subset
+        .iter()
+        .find(|w| w.stem.eq_ignore_ascii_case("lama-remove"))
+    {
+        return Some(lama.clone());
+    }
+    if let Some(promptless) = subset.iter().find(|w| w.info.is_promptless_inpaint()) {
+        return Some(promptless.clone());
+    }
+    resolve_comfy_workflow_for_role(workflows, WorkflowRole::Inpaint, None)
 }
 
 fn link_target_id(val: Option<&Value>) -> Option<String> {
@@ -840,6 +990,45 @@ fn trace_upstream_prompt_node(
         }
     }
     (None, placeholder)
+}
+
+/// Recursively follows conditioning pass-through nodes (e.g. `InpaintModelConditioning`,
+/// `FluxGuidance`, `ControlNetApply`, `ConditioningCombine`) from `KSampler.positive` or
+/// `KSampler.negative` until reaching the actual text encoder node (`CLIPTextEncode`, etc.).
+fn trace_conditioning_encoder_node(
+    nodes: &Map<String, Value>,
+    node_id: &str,
+    role: &str,
+    visited: &mut std::collections::HashSet<String>,
+    depth: usize,
+) -> Option<String> {
+    if depth > 12 || !visited.insert(node_id.to_string()) {
+        return None;
+    }
+    let node = nodes.get(node_id)?;
+    let inp = node.get("inputs").and_then(Value::as_object)?;
+    let direct_fields: &[&str] = if role == "positive" {
+        &["prompt", "text", "string", "text_g"]
+    } else {
+        &["negative_prompt", "text", "prompt", "string", "text_g"]
+    };
+    if direct_fields.iter().any(|f| inp.contains_key(*f)) {
+        return Some(node_id.to_string());
+    }
+    let passthrough_fields: &[&str] = if role == "positive" {
+        &["positive", "conditioning", "conditioning_1", "conditioning_to"]
+    } else {
+        &["negative", "conditioning", "conditioning_1", "conditioning_to"]
+    };
+    for &pf in passthrough_fields {
+        if let Some(up_id) = link_target_id(inp.get(pf))
+            && let Some(found) =
+                trace_conditioning_encoder_node(nodes, &up_id, role, visited, depth + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Returns `true` if `prompt` contains either an explicit `{SUBJECT}` placeholder
@@ -983,11 +1172,19 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
             info.defaults.denoise = Some(den);
         }
 
-        // Positive & negative prompt nodes via KSampler links.
+        // Positive & negative prompt nodes via KSampler links (following conditioning wrappers
+        // such as `InpaintModelConditioning` -> `FluxGuidance` -> `CLIPTextEncode`).
         // Note: combined edit encoders like `TextEncodeQwenImage21` put BOTH `prompt` and
         // `negative_prompt` on the SAME node, so negative lookup checks `negative_prompt` first!
         for role in ["positive", "negative"] {
-            if let Some(tid) = link_target_id(s_inputs.get(role))
+            if let Some(raw_tid) = link_target_id(s_inputs.get(role))
+                && let Some(tid) = trace_conditioning_encoder_node(
+                    nodes,
+                    &raw_tid,
+                    role,
+                    &mut std::collections::HashSet::new(),
+                    0,
+                )
                 && let Some(tinp) = nodes
                     .get(&tid)
                     .and_then(|n| n.get("inputs"))
@@ -1197,30 +1394,72 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
         }
     }
 
-    // Detect LoadImage, SaveImage, Pose cues, Upscale/Resize scale-factor, and CacheCleaner nodes
+    // Detect LoadImage, LoadImageMask, SaveImage, Pose/Inpaint/Cutout/Upscale cues, and CacheCleaner nodes
     let mut scale_candidates: Vec<(u8, String, String, f64)> = Vec::new();
     let mut has_upscale_class = false;
     let mut has_pose_class = false;
+    let mut has_inpaint_class = false;
+    let mut has_cutout_class = false;
+    let mut mask_image_ids: Vec<String> = Vec::new();
     for (nid, node) in nodes {
         let ct = node.get("class_type").and_then(Value::as_str).unwrap_or("");
         let ct_low = ct.to_ascii_lowercase();
         let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
             continue;
         };
-        let is_load_img = (ct == "LoadImage" || ct_low.contains("loadimage"))
+        let is_load_mask = (ct == "LoadImageMask" || (ct_low.contains("loadimage") && ct_low.contains("mask")))
+            && inp.get("image").is_some_and(|v| !is_link(v));
+        let is_load_img = !is_load_mask
+            && (ct == "LoadImage" || ct_low.contains("loadimage"))
             && inp.get("image").is_some_and(|v| !is_link(v));
         let is_multi_select_img = (ct == "MultiSelectSubjectImages"
             || ct_low.contains("multiselectsubjectimages")
             || ct_low.contains("multiselectimage"))
             && inp.get("selected_images").is_some_and(|v| !is_link(v));
-        if is_load_img || is_multi_select_img {
+        if is_load_mask {
+            mask_image_ids.push(nid.clone());
+            has_inpaint_class = true;
+        } else if is_load_img || is_multi_select_img {
             info.load_image_ids.push(nid.clone());
+        }
+        if ct == "TextEncodeQwenImage21" && info.qwen_edit_encoder_id.is_none() {
+            info.qwen_edit_encoder_id = Some(nid.clone());
         }
         if ct == "SaveImage" || ct_low.contains("saveimage") {
             info.save_image_ids.push(nid.clone());
         }
         if ct_low.contains("upscale") || ct_low.contains("seedvr2") {
             has_upscale_class = true;
+        }
+        if matches!(
+            ct,
+            "InpaintModelConditioning"
+                | "SetLatentNoiseMask"
+                | "VAEEncodeForInpaint"
+                | "InpaintCropImproved"
+                | "InpaintStitchImproved"
+                | "InpaintCrop"
+                | "InpaintStitch"
+        ) || ct_low.contains("inpaint")
+        {
+            has_inpaint_class = true;
+        }
+        if matches!(
+            ct,
+            "RemoveBackground"
+                | "LoadBackgroundRemovalModel"
+                | "ImageRemoveBackground"
+                | "RMBG"
+                | "AILab_RMBG"
+                | "BiRefNet"
+        ) || ct_low.contains("removebackground")
+            || ct_low.contains("backgroundremoval")
+            || ct_low.contains("rmbg")
+            || ct_low.contains("birefnet")
+            || ct_low.contains("rembg")
+            || ct_low.contains("inspyrenet")
+        {
+            has_cutout_class = true;
         }
         if matches!(
             ct,
@@ -1272,6 +1511,8 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
     }
     info.load_image_ids.sort();
     info.load_image_id = info.load_image_ids.first().cloned();
+    mask_image_ids.sort();
+    info.mask_image_id = mask_image_ids.first().cloned();
     info.save_image_ids.sort();
     info.cache_cleaner_ids.sort();
     scale_candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -1282,13 +1523,18 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
     }
 
     // Classify workflow role:
+    // - LoadImage + positive text encoder + (LoadImageMask / Inpaint node) => Inpaint
     // - LoadImage + positive text encoder + ({SUBJECT} placeholder / Pose nodes / fresh canvas without Edit resolution) => Pose
     // - LoadImage + positive text encoder => Edit (e.g. qwen-edit-quality, qwen-edit-turbo, img2img)
+    // - LoadImage + (LoadImageMask / Inpaint node) + no text encoder => Inpaint (promptless removal, e.g. lama-remove.json)
+    // - LoadImage + Cutout/RemoveBackground node + no text encoder => Cutout
     // - LoadImage + no text encoder (or explicit SeedVR2/Upscale pipeline without prompt) => Upscale
     // - No LoadImage => Create (text-to-image)
     info.role = if info.load_image_id.is_some() {
         if info.positive_id.is_some() {
-            if info.subject_placeholder.is_some()
+            if info.mask_image_id.is_some() || has_inpaint_class {
+                WorkflowRole::Inpaint
+            } else if info.subject_placeholder.is_some()
                 || has_pose_class
                 || (info.resolution_id.is_some() && info.edit_res_id.is_none())
             {
@@ -1299,9 +1545,15 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
             } else {
                 WorkflowRole::Edit
             }
+        } else if info.mask_image_id.is_some() || has_inpaint_class {
+            WorkflowRole::Inpaint
+        } else if has_cutout_class {
+            WorkflowRole::Cutout
         } else {
             WorkflowRole::Upscale
         }
+    } else if has_cutout_class && info.positive_id.is_none() {
+        WorkflowRole::Cutout
     } else if has_upscale_class && info.positive_id.is_none() {
         WorkflowRole::Upscale
     } else {
@@ -1435,7 +1687,9 @@ pub fn patch_workflow_json(
         .as_object_mut()
         .ok_or_else(|| anyhow!("ComfyUI workflow JSON must be an object"))?;
 
-    if info.role != WorkflowRole::Upscale {
+    if !matches!(info.role, WorkflowRole::Upscale | WorkflowRole::Cutout)
+        && !info.is_promptless_inpaint()
+    {
         let pos_id = info.positive_id.as_deref().ok_or_else(|| {
             anyhow!("Could not locate a Positive Prompt node in this ComfyUI workflow.")
         })?;
@@ -1444,16 +1698,129 @@ pub fn patch_workflow_json(
             .and_then(|n| n.get_mut("inputs"))
             .and_then(Value::as_object_mut)
             .ok_or_else(|| anyhow!("Positive prompt node '{pos_id}' is missing inputs"))?;
-        let final_prompt = if info.role == WorkflowRole::Pose {
-            let ph = info.subject_placeholder.as_deref().unwrap_or("{SUBJECT}");
-            ensure_pose_subject_placeholder(&opts.prompt, ph).0
-        } else {
-            opts.prompt.clone()
-        };
-        pos_inputs.insert(info.positive_field.clone(), Value::String(final_prompt));
+        let keep_builtin_default = info.role == WorkflowRole::Inpaint
+            && opts.prompt.trim().is_empty()
+            && pos_inputs
+                .get(&info.positive_field)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+        if !keep_builtin_default {
+            let final_prompt = if info.role == WorkflowRole::Pose {
+                let ph = info.subject_placeholder.as_deref().unwrap_or("{SUBJECT}");
+                ensure_pose_subject_placeholder(&opts.prompt, ph).0
+            } else {
+                opts.prompt.clone()
+            };
+            pos_inputs.insert(info.positive_field.clone(), Value::String(final_prompt));
+        }
     }
 
-    if !opts.input_image_names.is_empty() {
+    let qwen_edit_imgs: Vec<String> = if !opts.input_image_names.is_empty() {
+        opts.input_image_names.clone()
+    } else if let Some(ref single) = opts.input_image_name {
+        vec![single.clone()]
+    } else {
+        Vec::new()
+    };
+
+    if !qwen_edit_imgs.is_empty()
+        && let Some(ref enc_id) = info.qwen_edit_encoder_id
+        && nodes
+            .get(enc_id)
+            .and_then(|n| n.get("inputs"))
+            .and_then(Value::as_object)
+            .is_some()
+    {
+        // Slot-exact patching & unused-ref pruning for `TextEncodeQwenImage21`:
+        // Works seamlessly whether the template has 1 `LoadImage` or 4 pre-wired `LoadImage` nodes!
+        // - For `1..=used`: patches existing linked `LoadImage` (or synthesizes one if template had fewer).
+        // - For `used+1..=16`: removes unused `images.image_N` keys & orphaned optional `LoadImage` nodes
+        //   so 1-image or 2-image edits never crash on missing `ref2.png`/`ref3.png` placeholders or
+        //   waste vision tokens duplicating images.
+        let existing_slot_targets: Vec<(usize, String)> = {
+            let enc_inp = nodes[enc_id]["inputs"].as_object().unwrap();
+            (1usize..=16)
+                .filter_map(|slot_idx| {
+                    let key = format!("images.image_{slot_idx}");
+                    link_target_id(enc_inp.get(&key)).map(|tid| (slot_idx, tid))
+                })
+                .collect()
+        };
+        let mut next_synth_id: u64 = 9001;
+        let mut new_links: Vec<(String, String)> = Vec::new();
+        let mut prune_keys: Vec<String> = Vec::new();
+        let mut prune_nodes: Vec<String> = Vec::new();
+
+        for (slot_idx, img_name) in qwen_edit_imgs.iter().enumerate().take(16) {
+            let one_based = slot_idx + 1;
+            let slot_key = format!("images.image_{one_based}");
+            if let Some((_, existing_id)) =
+                existing_slot_targets.iter().find(|(idx, _)| *idx == one_based)
+                && let Some(load_inputs) = nodes
+                    .get_mut(existing_id)
+                    .and_then(|n| n.get_mut("inputs"))
+                    .and_then(Value::as_object_mut)
+            {
+                load_inputs.insert("image".to_string(), Value::String(img_name.clone()));
+            } else {
+                while nodes.contains_key(&next_synth_id.to_string()) {
+                    next_synth_id += 1;
+                }
+                let synth_id = next_synth_id.to_string();
+                next_synth_id += 1;
+                nodes.insert(
+                    synth_id.clone(),
+                    serde_json::json!({
+                        "inputs": { "image": img_name },
+                        "class_type": "LoadImage",
+                        "_meta": { "title": format!("Reference Image {one_based}") }
+                    }),
+                );
+                new_links.push((slot_key, synth_id));
+            }
+        }
+        for (slot_idx, existing_id) in &existing_slot_targets {
+            if *slot_idx > qwen_edit_imgs.len() {
+                prune_keys.push(format!("images.image_{slot_idx}"));
+                let is_load_img = nodes
+                    .get(existing_id)
+                    .and_then(|n| n.get("class_type"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|ct| ct == "LoadImage");
+                if is_load_img {
+                    prune_nodes.push(existing_id.clone());
+                }
+            }
+        }
+        if let Some(enc_inputs) = nodes
+            .get_mut(enc_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+        {
+            for (slot_key, synth_id) in new_links {
+                enc_inputs.insert(slot_key, serde_json::json!([synth_id, 0]));
+            }
+            for key in prune_keys {
+                enc_inputs.remove(&key);
+            }
+        }
+        for orphan_id in prune_nodes {
+            // Only remove if no other surviving node still references `orphan_id`
+            let still_used = nodes.iter().any(|(nid, node)| {
+                nid != &orphan_id
+                    && node
+                        .get("inputs")
+                        .and_then(Value::as_object)
+                        .is_some_and(|inp| {
+                            inp.values()
+                                .any(|v| link_target_id(Some(v)).as_deref() == Some(orphan_id.as_str()))
+                        })
+            });
+            if !still_used {
+                nodes.remove(&orphan_id);
+            }
+        }
+    } else if !opts.input_image_names.is_empty() {
         if info.load_image_ids.is_empty() {
             return Err(anyhow!(
                 "Could not locate a LoadImage or MultiSelectSubjectImages node in this ComfyUI workflow."
@@ -1496,6 +1863,16 @@ pub fn patch_workflow_json(
         } else {
             load_inputs.insert("image".to_string(), Value::String(input_img.clone()));
         }
+    }
+
+    if let Some(ref mask_img) = opts.mask_image_name
+        && let Some(ref mask_id) = info.mask_image_id
+        && let Some(mask_inputs) = nodes
+            .get_mut(mask_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        mask_inputs.insert("image".to_string(), Value::String(mask_img.clone()));
     }
 
     if let (Some(edit_res), Some(res_id)) = (opts.edit_resolution, info.edit_res_id.as_deref())
@@ -1727,9 +2104,9 @@ pub fn parse_comfy_multiline_command(
 ) -> std::result::Result<ParsedComfyMultilineCommand, ComfyMultilineError> {
     let cmd_low = cmd.trim().to_ascii_lowercase();
     let body_name = match cmd_low.as_str() {
-        "/edit-image" => "edit instruction",
+        "/edit-image" | "/draft-image-edit" | "/render-image-edit" => "edit instruction",
         "/pose-image" => "pose prompt",
-        "/draw-image" | "/draft-prompt" => "image description",
+        "/render-image-prompt" | "/draft-image-prompt" => "image description",
         _ => "image prompt",
     };
 
@@ -1751,7 +2128,11 @@ pub fn parse_comfy_multiline_command(
         .unwrap_or("");
     // Allow lossless round-trip AND explicit targeting of `/edit-image (file.png)` &
     // `/pose-image (file.png)` turns by capturing an optional parenthesized source-image tag on Line 1.
-    let (source_image_hint, header_args) = if (cmd_low == "/edit-image" || cmd_low == "/pose-image")
+    let is_edit_family = matches!(
+        cmd_low.as_str(),
+        "/edit-image" | "/draft-image-edit" | "/render-image-edit"
+    );
+    let (source_image_hint, header_args) = if (is_edit_family || cmd_low == "/pose-image")
         && header_args_raw.starts_with('(')
         && let Some(close_idx) = header_args_raw.find(')')
     {
@@ -1768,7 +2149,7 @@ pub fn parse_comfy_multiline_command(
     let mut overrides = RenderOverrides::default();
     let mut edit_resolution: Option<u32> = None;
 
-    if cmd_low == "/edit-image" {
+    if is_edit_family {
         let edit_wfs = workflows_for_role(workflows, WorkflowRole::Edit);
         for tok in header_args.split_whitespace() {
             let clean_tok = tok.trim_matches(',');
@@ -1787,7 +2168,8 @@ pub fn parse_comfy_multiline_command(
                 continue;
             }
             let low = clean_tok.to_ascii_lowercase();
-            if overrides.batch_count.is_none()
+            if cmd_low != "/draft-image-edit"
+                && overrides.batch_count.is_none()
                 && let Some(rest) = low.strip_prefix('x')
                 && let Ok(n) = rest.parse::<u8>()
                 && (1..=4).contains(&n)
@@ -1845,7 +2227,7 @@ pub fn parse_comfy_multiline_command(
                 });
             }
             overrides = parsed;
-            if cmd_low == "/draft-prompt" && overrides.batch_count.is_some() {
+            if cmd_low == "/draft-image-prompt" && overrides.batch_count.is_some() {
                 return Err(ComfyMultilineError::UnknownHeaderToken {
                     cmd: cmd_low,
                     token: format!("x{}", overrides.batch_count.unwrap()),
@@ -2583,7 +2965,7 @@ pub fn extract_direct_render_fallback_prompt(
     static LEAD_VERB_RE: OnceLock<Regex> = OnceLock::new();
     let lead_re = LEAD_VERB_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^(?:please\s+)?(?:/draw-image\s+|/create-image\s+|(?:re-?render|render|draw|paint|sketch|generate\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|picture|photo|illustration)(?:\s+of)?)\s+)(?:this\s+prompt[:\s-]+|prompt[:\s-]+)?",
+            r"(?i)^(?:please\s+)?(?:/render-image-prompt\s+|/render-image-edit\s+|/create-image\s+|(?:re-?render|render|draw|paint|sketch|generate\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|picture|photo|illustration)(?:\s+of)?)\s+)(?:this\s+prompt[:\s-]+|prompt[:\s-]+)?",
         )
         .unwrap()
     });
@@ -2752,6 +3134,83 @@ pub fn build_prompt_draft_system_prompt() -> &'static str {
      ```"
 }
 
+/// Builds a Vision-grounded system prompt for rewriting casual visual edits into crisp,
+/// spatially anchored ComfyUI prompts (`Edit`, `Inpaint`, `Outpaint`, or `Pose`).
+///
+/// Used by `/draft-image-edit`, `/render-image-edit`, and Kōbō Inspector's inline `Wand` button.
+pub fn build_vision_edit_rewrite_system_prompt(
+    mode_hint: &str,
+    ref_count: usize,
+    auto_render: bool,
+) -> String {
+    let mode_low = mode_hint.trim().to_ascii_lowercase();
+    let multi_ref_note = if ref_count > 1 {
+        let tag_list = (1..=ref_count)
+            .map(|i| format!("`<image{i}>`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            " You are inspecting {ref_count} reference images ({tag_list}). \
+             Reference them explicitly using {tag_list} where helpful."
+        )
+    } else {
+        String::new()
+    };
+    let mode_rules = match mode_low.as_str() {
+        "inpaint" => {
+            "Target workflow: **Masked Inpaint** (SDXL Fooocus Inpaint). \
+             Inspect the attached source image carefully for lighting direction, color temperature, lens depth of field, and surface texture. \
+             Write a concise, vivid, photographic description of ONLY what should appear inside the masked region so it blends seamlessly with the surrounding scene."
+        }
+        "outpaint" => {
+            "Target workflow: **Canvas Outpaint / Expansion** (SDXL Fooocus Inpaint). \
+             Inspect the edges, horizon, lighting, architecture, foliage, and color palette of the attached image. \
+             Write a cohesive natural-continuation scene description extending those exact textures, shadows, and environmental details outward without inventing conflicting subjects or borders."
+        }
+        "pose" => {
+            "Target workflow: **Subject Pose** (Qwen-Image Pose). \
+             Inspect the attached reference subject(s) and write a vivid scene prompt using exact `{SUBJECT}` where the subject belongs, specifying pose, expression, wardrobe/styling, environment, lighting, and camera framing."
+        }
+        _ => {
+            "Target workflow: **Visual Image Edit** (Qwen-Image-Edit). \
+             Carefully inspect the attached source image(s) FIRST: note the subject's identity, face, hair, pose, current clothing, environment, lighting, and camera framing. \
+             Translate the user's casual request (including open-ended direction like \"add more personality to the scene\") into concrete, tasteful, physically plausible visual edits that fit the actual photo. \
+             Explicitly state what to **change or add** with specific materials, colors, placement, and lighting, AND explicitly state what to **keep unchanged** (identity, face, pose, lighting, camera angle, framing)."
+        }
+    };
+    let mode_header = if auto_render {
+        "Vision Edit-Prompt Rewriter (auto-dispatching directly to ComfyUI after your reply)."
+    } else {
+        "Vision Edit-Prompt Rewriter (draft mode — user will review or tweak before running)."
+    };
+    format!(
+        "{mode_header}\n\n\
+         {mode_rules}{multi_ref_note}\n\n\
+         Output rules:\n\
+         - Output ONE single-paragraph, ready-to-run instruction inside a fenced ```prompt code block.\n\
+         - No bullet lists, no Markdown headings, no field labels, no meta-commentary outside or inside the block.\n\
+         - Keep it tight, specific, and natural (2–4 vivid sentences).\n\n\
+         Example format:\n\
+         ```prompt\n\
+         Change her pants to olive green utility cargo pants with subtle stitching while keeping her face, hair, pose, top, and natural coastal sunlight identical. Add warm lifestyle details to the scene: a weathered canvas tote bag resting on the grass beside her and soft golden late-afternoon breeze catching loose strands of hair, preserving the original camera angle and natural photographic grain.\n\
+         ```"
+    )
+}
+
+/// Extracts clean, ready-to-run prompt text from a Vision LLM rewrite reply (stripping `<think>`,
+/// conversational wrappers, and ```` ```prompt ```` fences) for in-place insertion into Kōbō's
+/// prompt textarea.
+pub fn extract_rewritten_prompt_text(raw: &str, workflows: &[ComfyWorkflowSummary]) -> String {
+    let cards = extract_structured_prompt_cards(raw, workflows);
+    if let Some(last) = cards.last()
+        && !last.prompt.trim().is_empty()
+    {
+        return last.prompt.trim().to_string();
+    }
+    let stripped = strip_markdown_to_plain_text(raw);
+    stripped.trim().to_string()
+}
+
 /// Returns `true` when the session's Active Image Prompt should be injected into LLM context
 /// for `prompt` (refinements, tweaks, variations, or parameter follow-ups to the current scene),
 /// and `false` when the user is asking for a brand-new standalone subject, starting over, or
@@ -2766,7 +3225,7 @@ pub fn should_inject_active_comfy_prompt(prompt: &str) -> bool {
     static REFINEMENT_CUE_RE: OnceLock<Regex> = OnceLock::new();
 
     let slash_re = SLASH_PREFIX_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:/draw-image|/draft-prompt|/draw|/prompt)\b\s*").unwrap()
+        Regex::new(r"(?i)^(?:/render-image-prompt|/draft-image-prompt|/render-image-edit|/draft-image-edit)\b\s*").unwrap()
     });
     let body = slash_re.replace(prompt.trim(), "");
     let trimmed = body.trim();
@@ -4909,25 +5368,29 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
     #[test]
     fn embedded_sample_workflows_inspect_cleanly_and_install_non_destructively() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(SAMPLE_COMFY_WORKFLOWS.len(), 8);
+        assert_eq!(SAMPLE_COMFY_WORKFLOWS.len(), 12);
 
         let installed = install_sample_comfy_workflows(dir.path()).unwrap();
-        assert_eq!(installed, 8);
+        assert_eq!(installed, 12);
 
         let listed = list_comfy_workflows(dir.path());
-        assert_eq!(listed.len(), 8);
+        assert_eq!(listed.len(), 12);
         let stems: Vec<&str> = listed.iter().map(|w| w.stem.as_str()).collect();
         assert_eq!(
             stems,
             vec![
+                "birefnet-cutout",
+                "lama-remove",
                 "moss-quality",
                 "moss-turbo",
+                "qwen-create-quality",
+                "qwen-create-turbo",
                 "qwen-edit-quality",
                 "qwen-edit-turbo",
                 "qwen-pose-quality",
                 "qwen-pose-turbo",
-                "qwen-quality",
-                "qwen-turbo",
+                "sdxl-fooocus-inpaint",
+                "sdxl-fooocus-remove",
             ]
         );
 
@@ -5043,6 +5506,32 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         );
 
         for wf in &listed {
+            if matches!(wf.info.role, WorkflowRole::Cutout | WorkflowRole::Upscale) {
+                assert!(
+                    wf.info.load_image_id.is_some(),
+                    "{} must detect LoadImage node",
+                    wf.stem
+                );
+                continue;
+            }
+            if wf.info.is_promptless_inpaint() {
+                assert!(
+                    wf.info.load_image_id.is_some(),
+                    "{} must detect LoadImage node",
+                    wf.stem
+                );
+                assert!(
+                    wf.info.mask_image_id.is_some(),
+                    "{} must detect LoadImageMask node",
+                    wf.stem
+                );
+                assert!(
+                    !wf.info.cache_cleaner_ids.is_empty(),
+                    "{} must detect CacheCleaner node",
+                    wf.stem
+                );
+                continue;
+            }
             assert!(
                 wf.info.positive_id.is_some(),
                 "{} must detect positive prompt node",
@@ -5072,6 +5561,17 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
                 assert!(
                     wf.info.edit_res_id.is_some(),
                     "{} must detect edit resolution node",
+                    wf.stem
+                );
+            } else if wf.info.role == WorkflowRole::Inpaint {
+                assert!(
+                    wf.info.load_image_id.is_some(),
+                    "{} must detect LoadImage node",
+                    wf.stem
+                );
+                assert!(
+                    wf.info.mask_image_id.is_some(),
+                    "{} must detect LoadImageMask node",
                     wf.stem
                 );
             } else {
@@ -5104,10 +5604,10 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         );
 
         // Removing one template restores ONLY the missing template
-        std::fs::remove_file(dir.path().join("qwen-turbo.json")).unwrap();
+        std::fs::remove_file(dir.path().join("qwen-create-turbo.json")).unwrap();
         let restored = install_sample_comfy_workflows(dir.path()).unwrap();
         assert_eq!(restored, 1);
-        assert!(dir.path().join("qwen-turbo.json").is_file());
+        assert!(dir.path().join("qwen-create-turbo.json").is_file());
         assert_eq!(
             std::fs::read_to_string(&custom_path).unwrap(),
             "{\"custom\": true}"
@@ -5307,7 +5807,7 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
             "start over with a red motorcycle on a coastal highway"
         ));
         assert!(!should_inject_active_comfy_prompt(
-            "/draw-image a mountain cabin in winter snow"
+            "/render-image-prompt a mountain cabin in winter snow"
         ));
 
         // 2. Genuine refinements, variations & parameter follow-ups MUST keep Active Prompt active!
@@ -5325,7 +5825,7 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
             "add falling rain and wet reflections"
         ));
         assert!(should_inject_active_comfy_prompt(
-            "/draft-prompt make the sky warmer"
+            "/draft-image-prompt make the sky warmer"
         ));
 
         // 3. Natural-language multi-image intent detects spelled-out counts & adjectives
@@ -5375,5 +5875,277 @@ Warm aromatic steam rising in soft curls from a fresh ceramic bowl of herb bread
             MAX_AUTO_RENDER_IMAGES >= 5,
             "auto-render cap must accommodate 5-image requests like the 5 senses"
         );
+    }
+
+    #[test]
+    fn kobo_bundled_workflows_detect_inpaint_cutout_inline_cache_cleaner_and_dynamic_multi_edit() {
+        assert_eq!(SAMPLE_COMFY_WORKFLOWS.len(), 12);
+        let mut by_name = std::collections::HashMap::new();
+        for &(name, raw) in SAMPLE_COMFY_WORKFLOWS {
+            let v: Value = serde_json::from_str(raw).unwrap();
+            let info = inspect_comfy_workflow(&v);
+            assert!(
+                !info.cache_cleaner_ids.is_empty(),
+                "{name} must wire CacheCleaner"
+            );
+            // Verify CacheCleaner is wired IN-LINE into SaveImage so ComfyUI never prunes it!
+            let save_id = info.save_image_ids.first().expect("SaveImage missing");
+            let save_src = v[save_id]["inputs"]["images"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            assert!(
+                info.cache_cleaner_ids.iter().any(|id| id == save_src),
+                "{name} SaveImage({save_id}) must read from CacheCleaner({:?}), got {save_src:?}",
+                info.cache_cleaner_ids
+            );
+            by_name.insert(name, (v, info));
+        }
+
+        // 0. Renamed Qwen Create workflows (`qwen-create-turbo.json`, `qwen-create-quality.json`)
+        for (name, stem) in [
+            ("qwen-create-turbo.json", "qwen-create-turbo"),
+            ("qwen-create-quality.json", "qwen-create-quality"),
+        ] {
+            let (v, info) = &by_name[name];
+            assert_eq!(info.role, WorkflowRole::Create, "{name} role");
+            let save_id = info.save_image_ids.first().unwrap();
+            assert_eq!(v[save_id]["inputs"]["filename_prefix"].as_str(), Some(stem));
+        }
+
+        // 1. Cutout (`birefnet-cutout.json`)
+        let (cut_v, cut_info) = &by_name["birefnet-cutout.json"];
+        assert_eq!(cut_info.role, WorkflowRole::Cutout);
+        assert_eq!(cut_info.load_image_id.as_deref(), Some("1"));
+        assert!(cut_info.positive_id.is_none());
+        let (patched_cut, _) = patch_workflow_json(
+            cut_v,
+            &ComfyPatchOptions {
+                input_image_name: Some("uploaded_chair.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_cut["1"]["inputs"]["image"], "uploaded_chair.png");
+
+        // 2. LaMa Promptless Object Removal (`lama-remove.json`)
+        let (lama_v, lama_info) = &by_name["lama-remove.json"];
+        assert_eq!(lama_info.role, WorkflowRole::Inpaint);
+        assert!(lama_info.is_promptless_inpaint());
+        assert_eq!(lama_info.load_image_id.as_deref(), Some("1"));
+        assert_eq!(lama_info.mask_image_id.as_deref(), Some("2"));
+        assert!(lama_info.positive_id.is_none());
+        assert!(lama_info.sampler_id.is_none());
+        assert!(lama_info.summary_line().contains("erase: ok"));
+        let (patched_lama, _) = patch_workflow_json(
+            lama_v,
+            &ComfyPatchOptions {
+                prompt: String::new(),
+                input_image_name: Some("beach.png".into()),
+                mask_image_name: Some("beach_mask.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_lama["1"]["inputs"]["image"], "beach.png");
+        assert_eq!(patched_lama["2"]["inputs"]["image"], "beach_mask.png");
+
+        // 3. Uncensored SDXL Fooocus Inpaint (`sdxl-fooocus-inpaint.json`)
+        let (sdxl_v, sdxl_info) = &by_name["sdxl-fooocus-inpaint.json"];
+        assert_eq!(sdxl_info.role, WorkflowRole::Inpaint);
+        assert!(!sdxl_info.is_promptless_inpaint());
+        assert_eq!(sdxl_info.load_image_id.as_deref(), Some("3"));
+        assert_eq!(sdxl_info.mask_image_id.as_deref(), Some("4"));
+        assert_eq!(sdxl_info.positive_id.as_deref(), Some("5"));
+        assert_eq!(sdxl_info.negative_id.as_deref(), Some("6"));
+        assert_eq!(sdxl_info.seed_id.as_deref(), Some("14"));
+        assert_eq!(sdxl_info.sampler_id.as_deref(), Some("15"));
+        assert_eq!(sdxl_info.defaults.steps, Some(26));
+        assert_eq!(sdxl_info.defaults.cfg, Some(5.0));
+        assert_eq!(sdxl_info.defaults.denoise, Some(0.76));
+        assert!(
+            sdxl_info
+                .defaults
+                .negative_prompt
+                .as_deref()
+                .is_some_and(|n| n.contains("vignette")),
+            "sdxl-fooocus-inpaint default negative prompt must be detected"
+        );
+        let (patched_sdxl, _) = patch_workflow_json(
+            sdxl_v,
+            &ComfyPatchOptions {
+                prompt: "an antique brass compass on weathered wood".into(),
+                input_image_name: Some("desk.png".into()),
+                mask_image_name: Some("desk_mask.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_sdxl["3"]["inputs"]["image"], "desk.png");
+        assert_eq!(patched_sdxl["4"]["inputs"]["image"], "desk_mask.png");
+        assert_eq!(
+            patched_sdxl["5"]["inputs"]["text"],
+            "an antique brass compass on weathered wood"
+        );
+        // Default negative prompt & 0.76 denoise must stay intact when not overridden!
+        assert!(
+            patched_sdxl["6"]["inputs"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("darkened corners")
+        );
+        assert_eq!(patched_sdxl["15"]["inputs"]["denoise"], 0.76);
+
+        // 3b. Generative Object Removal (`sdxl-fooocus-remove.json`)
+        let (rem_v, rem_info) = &by_name["sdxl-fooocus-remove.json"];
+        assert_eq!(rem_info.role, WorkflowRole::Inpaint);
+        assert!(!rem_info.is_promptless_inpaint());
+        assert_eq!(rem_info.load_image_id.as_deref(), Some("3"));
+        assert_eq!(rem_info.mask_image_id.as_deref(), Some("4"));
+        assert_eq!(rem_info.positive_id.as_deref(), Some("5"));
+        assert_eq!(rem_info.negative_id.as_deref(), Some("6"));
+        assert_eq!(rem_info.seed_id.as_deref(), Some("14"));
+        assert_eq!(rem_info.sampler_id.as_deref(), Some("15"));
+        assert_eq!(rem_info.defaults.steps, Some(24));
+        assert_eq!(rem_info.defaults.cfg, Some(5.5));
+        assert_eq!(rem_info.defaults.denoise, Some(1.0));
+        assert!(
+            rem_info
+                .defaults
+                .negative_prompt
+                .as_deref()
+                .is_some_and(|n| n.contains("watermark") && n.contains("mosaic"))
+        );
+        // 0-prompt Erase Object must preserve Node "5"'s built-in removal prompt & Node "6"'s anti-object negative!
+        let (patched_rem_zero, _) = patch_workflow_json(
+            rem_v,
+            &ComfyPatchOptions {
+                prompt: String::new(),
+                input_image_name: Some("cockpit.png".into()),
+                mask_image_name: Some("cockpit_mask.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_rem_zero["3"]["inputs"]["image"], "cockpit.png");
+        assert_eq!(patched_rem_zero["4"]["inputs"]["image"], "cockpit_mask.png");
+        assert!(
+            patched_rem_zero["5"]["inputs"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("empty blank background continuation"),
+            "0-prompt Erase must preserve sdxl-fooocus-remove built-in Positive Prompt"
+        );
+        assert!(
+            patched_rem_zero["6"]["inputs"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("pixelation")
+        );
+        assert_eq!(patched_rem_zero["15"]["inputs"]["denoise"], 1.0);
+        // Explicit optional hint overrides Positive Prompt cleanly
+        let (patched_rem_hint, _) = patch_workflow_json(
+            rem_v,
+            &ComfyPatchOptions {
+                prompt: "clean walnut wood table surface".into(),
+                input_image_name: Some("desk.png".into()),
+                mask_image_name: Some("desk_mask.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            patched_rem_hint["5"]["inputs"]["text"],
+            "clean walnut wood table surface"
+        );
+
+        // Role resolvers: Inpaint prefers sdxl-fooocus-inpaint; Erase prefers sdxl-fooocus-remove (with lama-remove explicit opt-in)!
+        let dir = tempfile::tempdir().unwrap();
+        install_sample_comfy_workflows(dir.path()).unwrap();
+        let all = list_comfy_workflows(dir.path());
+        assert_eq!(
+            resolve_comfy_workflow_for_role(&all, WorkflowRole::Inpaint, None)
+                .unwrap()
+                .stem,
+            "sdxl-fooocus-inpaint"
+        );
+        assert_eq!(
+            resolve_comfy_erase_workflow(&all, None).unwrap().stem,
+            "sdxl-fooocus-remove"
+        );
+        assert_eq!(
+            resolve_comfy_erase_workflow(&all, Some("lama-remove"))
+                .unwrap()
+                .stem,
+            "lama-remove"
+        );
+        // Legacy alias lookup maps `qwen-turbo` -> `qwen-create-turbo` seamlessly
+        assert_eq!(
+            resolve_comfy_workflow_exact(&all, "qwen-turbo").unwrap().stem,
+            "qwen-create-turbo"
+        );
+        assert_eq!(
+            resolve_comfy_workflow_exact(&all, "qwen-quality").unwrap().stem,
+            "qwen-create-quality"
+        );
+
+        // 4. Slot-exact patching & unused-ref pruning on 4-ref `qwen-edit-turbo.json` (`images.image_1`..`images.image_4`)
+        let (edit_v, edit_info) = &by_name["qwen-edit-turbo.json"];
+        assert_eq!(edit_info.role, WorkflowRole::Edit);
+        assert_eq!(edit_info.qwen_edit_encoder_id.as_deref(), Some("122"));
+        // 4a. Single-image edit prunes unused `images.image_2..4` AND orphaned `123`/`124`/`125` nodes!
+        let (patched_1, _) = patch_workflow_json(
+            edit_v,
+            &ComfyPatchOptions {
+                prompt: "Shift lighting to golden hour".into(),
+                input_image_name: Some("desk.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_1["121"]["inputs"]["image"], "desk.png");
+        assert!(patched_1["122"]["inputs"].get("images.image_2").is_none());
+        assert!(patched_1["122"]["inputs"].get("images.image_3").is_none());
+        assert!(patched_1["122"]["inputs"].get("images.image_4").is_none());
+        assert!(patched_1.get("123").is_none());
+        assert!(patched_1.get("124").is_none());
+        assert!(patched_1.get("125").is_none());
+
+        // 4b. 3-image edit patches slots 1..3 and prunes slot 4 + node 125!
+        let (patched_3, _) = patch_workflow_json(
+            edit_v,
+            &ComfyPatchOptions {
+                prompt: "Place lamp from <image2> and teapot from <image3> on desk in <image1>".into(),
+                input_image_names: vec!["desk.png".into(), "lamp.png".into(), "teapot.png".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(patched_3["121"]["inputs"]["image"], "desk.png");
+        let img2_id = patched_3["122"]["inputs"]["images.image_2"][0].as_str().unwrap();
+        let img3_id = patched_3["122"]["inputs"]["images.image_3"][0].as_str().unwrap();
+        assert_eq!(patched_3[img2_id]["inputs"]["image"], "lamp.png");
+        assert_eq!(patched_3[img3_id]["inputs"]["image"], "teapot.png");
+        assert!(patched_3["122"]["inputs"].get("images.image_4").is_none());
+        assert!(patched_3.get("125").is_none());
+
+        // 4c. 4-image edit patches ALL FOUR pre-wired slots (`<image1>`..`<image4>`)!
+        let (patched_4, _) = patch_workflow_json(
+            edit_v,
+            &ComfyPatchOptions {
+                prompt: "Combine <image1>, <image2>, <image3>, and <image4>".into(),
+                input_image_names: vec![
+                    "desk.png".into(),
+                    "lamp.png".into(),
+                    "teapot.png".into(),
+                    "compass.png".into(),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let img4_id = patched_4["122"]["inputs"]["images.image_4"][0].as_str().unwrap();
+        assert_eq!(patched_4[img4_id]["inputs"]["image"], "compass.png");
     }
 }

@@ -47,15 +47,21 @@ use jinrai_core::{
     ReasoningEffort,
     ComfyClient, ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyPromptProfile,
     ComfyProviderConfig, ComfyServerInfo, ComfyWorkflowSummary, CommandRuntimeContext,
-    CompletionItem, CreativeSpark, ParamKind, SLASH_COMMAND_ALIASES, SLASH_COMMANDS, WorkflowRole,
+    CompletionItem, CreativeSpark, CropRectPx, CutoutOutputMode, CutoutPlacementPlan,
+    InpaintStitchPlan, KoboTimeline, MaskBrushMode, MaskStroke, MilestoneOp,
+    OutpaintPadding,
+    ParamKind, SLASH_COMMAND_ALIASES, SLASH_COMMANDS, WorkflowRole,
+    apply_cutout_placement_plan, apply_inpaint_stitch_plan,
+    build_outpaint_canvas_and_mask_with_plan,
     candidates_for_command_slot, command_examples,
+    compute_outpaint_padding_for_aspect, crop_image_to_png,
     extract_comfy_lint_segments, find_command_schema,
-    format_edit_res_label, import_images_into_session_gallery, is_comfy_lint_rule,
-    is_supported_image_ext, lint_comfy_pose_subject, lint_comfy_prompt_card,
-    lint_comfy_prompt_draft,
-    parse_comfy_multiline_command, parse_edit_res_token, prompt_has_pose_subject,
-    resolve_comfy_workflow_for_role,
-    workflows_for_role,
+    format_edit_res_label, image_has_meaningful_alpha, import_images_into_session_gallery,
+    is_comfy_lint_rule, is_supported_image_ext, lint_comfy_pose_subject, lint_comfy_prompt_card,
+    lint_comfy_prompt_draft, next_non_destructive_sibling_path,
+    parse_comfy_multiline_command, parse_edit_res_token, prepare_inpaint_crop_and_mask,
+    prompt_has_pose_subject, resolve_comfy_workflow_for_role,
+    workflows_for_role, rasterize_mask_preview_rects,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
     DeckMetaDiffEntry, DeckScope, DelimitedConfig,
     DiagramPalette, DiffSummary, DiscoveredServer, DiscoveryTargetKind, DivergeCard, DivergePreset,
@@ -95,7 +101,8 @@ use jinrai_core::{
     TurnRecord, TurnRoute, ValidatedLlmAction,
     VimEffect, VimEngine,
     VimExAction, VimMode,
-    WEB_FETCH_MAX_CHARS, WordWebConstellation, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
+    WEB_FETCH_MAX_CHARS, WordWebConstellation, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry,
+    WorkspaceLayoutMode, WorkspaceMode,
     WorkspacePin, WorkspaceSearchHit, WorkspaceStyleBaseline, analyze_manuscript, analyze_prose,
     analyze_structured_doc,
     api_key_fingerprint, append_moodboard_note, append_moodboard_palette, append_moodboard_snippet,
@@ -109,7 +116,7 @@ use jinrai_core::{
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_mood_strip_system_prompt,
     build_pdf_context_for_llm, build_pinned_context_system_message,
     build_prompt_draft_system_prompt, build_provider_preflight_report,
-    build_structured_context_for_llm,
+    build_structured_context_for_llm, build_vision_edit_rewrite_system_prompt,
     build_table_context_for_llm, build_validator_repair_prompt, build_word_doc_context_for_llm,
     build_workspace_system_prompt,
     build_app_guide_catalog, build_chart_dataset_from_sheet, build_guide_llm_system_prompt,
@@ -217,6 +224,7 @@ mod helpers;
 mod init;
 mod kbd_nav;
 mod keybindings;
+mod kobo;
 mod llm;
 mod prompt_ux;
 mod semantic;
@@ -329,6 +337,7 @@ gpui_kit::actions!(
         ShowShortcuts,
         CycleHelp,
         ToggleZenMode,
+        ToggleKoboMode,
         OpenZenReferencePicker,
         ToggleAiDrawer,
         SaveWorkspaceDoc,
@@ -540,6 +549,7 @@ impl Render for JinraiApp {
                     || this.overlays.word_web_context_menu.is_some()
                     || this.overlays.spark_context_menu.is_some()
                     || this.overlays.timeline_context_menu.is_some()
+                    || this.overlays.kobo_milestone_context_menu.is_some()
                     || this.overlays.workspace_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some()
                     || this.overlays.pending_clear_history.is_some()
@@ -632,6 +642,10 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                     return;
                 }
+                // Note: Kōbō keyboard shortcuts are dispatched in bubble phase on
+                // `jinrai-kobo-workspace`'s `.on_key_down` (with strict allowlist focus),
+                // NEVER in root `capture_key_down`, so child text inputs inside Kōbō
+                // can never have keystrokes hijacked.
                 // Phase 1.1A #15: Single-key triage shortcuts ONLY when Triage Walk Bar itself has focus
                 // (never steals typing while Prompt editor has focus!).
                 if this.prompt.triage_open
@@ -899,6 +913,7 @@ impl Render for JinraiApp {
                     || this.overlays.word_web_context_menu.is_some()
                     || this.overlays.spark_context_menu.is_some()
                     || this.overlays.timeline_context_menu.is_some()
+                    || this.overlays.kobo_milestone_context_menu.is_some()
                     || this.overlays.workspace_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some()
                     || this.comfy.negative_popover_open.is_some()
@@ -959,6 +974,19 @@ impl Render for JinraiApp {
                     this.confirm_armed_action_bar(window, cx);
                 } else if this.ai_drawer.open {
                     this.submit_ai_drawer(window, cx);
+                } else if this.layout.kobo_mode {
+                    if this
+                        .kobo
+                        .milestone_prompt_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                        && let Some(nid) = this.kobo.inspected_milestone_id.clone()
+                    {
+                        this.kobo_timeline_apply_milestone_edit(&nid, false, cx);
+                    } else {
+                        this.kobo_run_active_tool(window, cx);
+                    }
                 } else if this.layout.zen_mode && this.workspace.editing_file.is_some() {
                     this.save_ws_file_from_prompt(false, false, window, cx);
                 } else {
@@ -1110,6 +1138,9 @@ impl Render for JinraiApp {
                     } else {
                         cx.notify();
                     }
+                } else if this.layout.kobo_mode {
+                    this.kobo.inspector_open = !this.kobo.inspector_open;
+                    cx.notify();
                 } else {
                     this.toggle_doc_column(cx);
                 }
@@ -1364,12 +1395,20 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &HistoryPrev, window, cx| {
                 if !this.has_open_dropdown(cx) {
-                    this.step_history(true, window, cx);
+                    if this.layout.kobo_mode {
+                        this.kobo_step_prompt_history(true, window, cx);
+                    } else {
+                        this.step_history(true, window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &HistoryNext, window, cx| {
                 if !this.has_open_dropdown(cx) {
-                    this.step_history(false, window, cx);
+                    if this.layout.kobo_mode {
+                        this.kobo_step_prompt_history(false, window, cx);
+                    } else {
+                        this.step_history(false, window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenPredictive, window, cx| {
@@ -1543,6 +1582,8 @@ impl Render for JinraiApp {
                 }
                 if this.overlays.image_lightbox.is_some() {
                     this.lightbox_zoom_at(1.25, None, cx);
+                } else if this.layout.kobo_mode && !this.has_blocking_modal_overlay() {
+                    this.kobo_zoom_at(1.25, None, cx);
                 } else {
                     this.adjust_font_size(Some(1.0), window, cx);
                 }
@@ -1553,6 +1594,8 @@ impl Render for JinraiApp {
                 }
                 if this.overlays.image_lightbox.is_some() {
                     this.lightbox_zoom_at(1.0 / 1.25, None, cx);
+                } else if this.layout.kobo_mode && !this.has_blocking_modal_overlay() {
+                    this.kobo_zoom_at(1.0 / 1.25, None, cx);
                 } else {
                     this.adjust_font_size(Some(-1.0), window, cx);
                 }
@@ -1563,6 +1606,8 @@ impl Render for JinraiApp {
                 }
                 if this.overlays.image_lightbox.is_some() {
                     this.lightbox_reset_fit(cx);
+                } else if this.layout.kobo_mode && !this.has_blocking_modal_overlay() {
+                    this.kobo_reset_fit(cx);
                 } else {
                     this.adjust_font_size(None, window, cx);
                 }
@@ -1580,6 +1625,11 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleZenMode, window, cx| {
                 if !this.has_open_dropdown(cx) {
                     this.toggle_zen_mode(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleKoboMode, window, cx| {
+                if !this.has_open_dropdown(cx) {
+                    this.toggle_kobo_mode(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenZenReferencePicker, window, cx| {
@@ -1679,6 +1729,90 @@ impl Render for JinraiApp {
                     .w_full()
                     .child(self.render_zen_view(cx))
                     .into_any_element()
+            } else if self.layout.kobo_mode {
+                let timeline_max = self.layout.timeline_open
+                    && self.layout.maximized_pane == Some(MaximizedPane::Timeline);
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_top_bar(cx))
+                    .when(!timeline_max, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .when(self.layout.sidebar_open, |row| {
+                                    row.child(
+                                        div()
+                                            .w(px(sidebar_w))
+                                            .h_full()
+                                            .flex_shrink_0()
+                                            .child(self.render_sidebar(cx)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("kobo-sidebar-resize-bar")
+                                            .test_support()
+                                            .h_full()
+                                            .w(px(6.))
+                                            .flex_shrink_0()
+                                            .bg(bg)
+                                            .border_r_1()
+                                            .border_color(border)
+                                            .cursor_col_resize()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                                    if ev.click_count >= 2 {
+                                                        this.layout.sidebar_width = 220.0;
+                                                        this.layout.active_resize = None;
+                                                        this.persist_session_layout();
+                                                        cx.notify();
+                                                        return;
+                                                    }
+                                                    this.layout.active_resize = Some((
+                                                        ResizeKind::Sidebar,
+                                                        ev.position,
+                                                        this.layout.sidebar_width,
+                                                    ));
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(2.))
+                                                    .h(px(28.))
+                                                    .rounded_full()
+                                                    .bg(muted_fg.opacity(0.35)),
+                                            ),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .h_full()
+                                        .flex()
+                                        .flex_col()
+                                        .child(self.render_kobo_view(cx)),
+                                ),
+                        )
+                    })
+                    .when(self.layout.timeline_open, |el| {
+                        el.child(self.render_timeline_strip(cx))
+                    })
+                    .into_any_element()
             } else {
                 let timeline_max = self.layout.timeline_open
                     && self.layout.maximized_pane == Some(MaximizedPane::Timeline);
@@ -1763,6 +1897,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.timeline_context_menu.as_ref(), |el, _| {
                 el.child(self.render_timeline_context_menu(cx))
+            })
+            .when_some(self.overlays.kobo_milestone_context_menu.as_ref(), |el, _| {
+                el.child(self.render_kobo_milestone_context_menu(cx))
             })
             .when_some(self.overlays.workspace_context_menu.as_ref(), |el, _| {
                 el.child(self.render_workspace_context_menu(cx))
@@ -2125,6 +2262,34 @@ fn maybe_run_lexicon_cli(rt: &tokio::runtime::Runtime) -> Option<i32> {
     }
 }
 
+pub(crate) const POSE_ICON_PATH: &str = "jinrai-icons/person-reclining.svg";
+const POSE_ICON_SVG: &[u8] = include_bytes!("../assets/icons/person-reclining.svg");
+
+/// Returns Jinr.ai's custom Lucide-spec 24×24 `person-reclining` icon for Pose controls.
+pub(crate) fn pose_icon() -> Icon {
+    Icon::empty().path(POSE_ICON_PATH)
+}
+
+/// Asset source combining Jinr.ai's custom SVG icons with `gpui_kit`'s bundled `AllAssets`.
+pub(crate) struct JinraiAssets;
+
+impl gpui_kit::gpui::AssetSource for JinraiAssets {
+    fn load(&self, path: &str) -> gpui_kit::gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == POSE_ICON_PATH {
+            return Ok(Some(std::borrow::Cow::Borrowed(POSE_ICON_SVG)));
+        }
+        AllAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::gpui::Result<Vec<SharedString>> {
+        let mut items = AllAssets.list(path)?;
+        if path.is_empty() || path == "jinrai-icons" {
+            items.push(SharedString::from(POSE_ICON_PATH));
+        }
+        Ok(items)
+    }
+}
+
 fn main() {
     if std::env::args()
         .nth(1)
@@ -2171,7 +2336,7 @@ fn main() {
 
     let rt_for_run = rt.clone();
     gpui_kit::application()
-        .with_assets(AllAssets)
+        .with_assets(JinraiAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             let want_dark = if config.ui.follow_omarchy_theme {

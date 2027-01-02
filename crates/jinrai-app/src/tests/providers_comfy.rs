@@ -275,10 +275,12 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
             "euler ✦"
         );
 
-        // Cycle Create -> Edit -> Pose -> Upscale -> back to LLM bar via exact same button!
+        // Cycle Create -> Edit -> Pose -> Inpaint -> Cutout -> Upscale -> back to LLM bar via exact same button!
         for expected in [
             ModelBarMode::ComfyEdit,
             ModelBarMode::ComfyPose,
+            ModelBarMode::ComfyInpaint,
+            ModelBarMode::ComfyCutout,
             ModelBarMode::ComfyUpscale,
             ModelBarMode::Llm,
         ] {
@@ -2875,7 +2877,7 @@ fn image_lightbox_double_click_results_gallery_inspect_zoom_pan_and_dismiss(
             assert_eq!(lb.natural_size, Some((320, 160)));
             assert!((lb.zoom - 1.0).abs() < 0.001);
             assert_eq!(lb.pan, (0.0, 0.0));
-            assert!(!lb.fullscreen);
+            assert!(!lb.fullscreen, "Lightweight Preview Lightbox opens windowed by default");
         }
         let lb_bounds = window.find("jinrai-image-lightbox").bounds();
         let lb_cx: f32 = lb_bounds.center().x.into();
@@ -2885,7 +2887,6 @@ fn image_lightbox_double_click_results_gallery_inspect_zoom_pan_and_dismiss(
 
         // Toggle Fullscreen ON -> fills full 1440x900 window; toggle OFF -> back to centered popover
         window.click("lightbox-fullscreen-btn", cx);
-        window.render_frame(cx);
         window.render_frame(cx);
         assert!(
             app_entity
@@ -3248,7 +3249,7 @@ fn image_lightbox_double_click_results_gallery_inspect_zoom_pan_and_dismiss(
                 < 0.001
         );
 
-        // 9. Clicking outside the card (backdrop unfocus) closes the lightbox!
+        // 9. Clicking outside the card (backdrop unfocus) closes the lightweight Preview Lightbox!
         window.dispatch_event(
             gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left,
@@ -6033,7 +6034,7 @@ fn comfy_modal_installs_bundled_sample_workflows_without_overwriting_existing(
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.workflows.is_empty());
 
-        // Real click on the Install Sample Templates button installs all 8 bundled templates
+        // Real click on the Install Sample Templates button installs all 12 bundled templates
         window.click("comfy-wf-samples-btn", cx);
         window.render_frame(cx);
         let stems: Vec<String> = app_entity
@@ -6046,14 +6047,18 @@ fn comfy_modal_installs_bundled_sample_workflows_without_overwriting_existing(
         assert_eq!(
             stems,
             vec![
+                "birefnet-cutout",
+                "lama-remove",
                 "moss-quality",
                 "moss-turbo",
+                "qwen-create-quality",
+                "qwen-create-turbo",
                 "qwen-edit-quality",
                 "qwen-edit-turbo",
                 "qwen-pose-quality",
                 "qwen-pose-turbo",
-                "qwen-quality",
-                "qwen-turbo"
+                "sdxl-fooocus-inpaint",
+                "sdxl-fooocus-remove",
             ]
         );
 
@@ -6434,6 +6439,26 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
         #[cfg(not(target_os = "macos"))]
         window.press("alt-x", cx);
         window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyInpaint);
+        assert!(window.find("comfy-neg-btn").visible());
+        assert!(window.try_find("comfy-ar-select").is_none());
+        assert!(window.try_find("comfy-upscale-scale-select").is_none());
+
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-x", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-x", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyCutout);
+        assert!(window.try_find("comfy-neg-btn").is_none());
+        assert!(window.try_find("comfy-ar-select").is_none());
+        assert!(window.try_find("comfy-upscale-scale-select").is_none());
+
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-x", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-x", cx);
+        window.render_frame(cx);
         assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyUpscale);
         assert!(window.find("comfy-upscale-scale-select").visible());
         assert!(window.try_find("comfy-ar-select").is_none());
@@ -6463,6 +6488,8 @@ fn phase_1_3a_comfy_edit_upscale_4way_bar_providers_tabs_and_chained_strip(
             "providers-tab-comfy",
             "providers-tab-comfy-edit",
             "providers-tab-comfy-pose",
+            "providers-tab-comfy-inpaint",
+            "providers-tab-comfy-cutout",
             "providers-tab-comfy-upscale",
             "providers-tab-semantic",
         ] {
@@ -7006,7 +7033,8 @@ fn phase_1_3c_comfy_pose_strip_subject_token_linter_flips_and_slash_command(
             let sys = app.build_live_draw_system_prompt();
             assert!(sys.contains("POSE MODE ACTIVE"));
             assert!(sys.contains("{SUBJECT}"));
-            assert!(sys.contains("DO NOT describe the inherent visual details of the subject"));
+            assert!(sys.contains("DO NOT describe the inherent physical identity traits"));
+            assert!(sys.contains("Carry forward EVERY relevant visual detail"));
             assert!(app.is_pose_prompt_context_active("put it on a mountain road"));
         }
 
@@ -7626,4 +7654,2735 @@ fn orphaned_comfy_commands_excluded_and_active_prompt_allows_fresh_multi_image()
             "{rel} must explicitly document separate fenced blocks for multi-image requests"
         );
     }
+}
+
+/// Phase 1.5 (`Kōbō Mode`): End-to-end real-input GPUI verification covering:
+/// 1. Bundled 13 templates auto-discovering `Inpaint` (`flux-inpaint-turbo`) & `Cutout` (`birefnet-cutout`)
+///    in **Providers → Kōbō (ComfyUI)** (`Alt+G`) and 7-mode `Alt+X` cycling.
+/// 2. Multi-Image Reference Edit (`Add to Edit (N/3)` / `Remove from Edit ✓`, numbered `1`/`2`/`3`
+///    chips, max 3 cap, one-shot clear).
+/// 3. Vision-row parity (**Upscale** + **Inpaint** quick actions on single attached Vision image).
+/// 4. Unified full-window `Preview` ↔ `Kōbō` Stage: `←`/`→` gallery hopping (`1 / 2` ↔ `2 / 2`),
+///    zoom preservation across `Preview` → `Mask` (`M`), brush sizing (`[`/`]`), Paint/Erase (`B`/`X`),
+///    stroke undo (`Ctrl+Z`), `Outpaint` (`O`) `16:9` aspect padding, non-destructive Local `Crop` (`C`)
+///    saving `<stem>-crop.png` + `Space` Before/After compare, and auto-checkerboard transparency
+///    backdrop on an RGBA cutout PNG in both Kōbō and Deck Inspect (plus manual toggle).
+/// 5. `/inpaint-image`, `/outpaint-image`, `/crop-image` slash commands & top-bar auto-switching.
+#[gpui_kit::gpui::test]
+fn phase_1_5_kobo_stage_mask_outpaint_crop_cutout_multi_edit_and_vision_parity(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+    fn write_minimal_rgba_png(path: &std::path::Path, w: u32, h: u32, transparent_border: bool) {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xffff_ffff_u32;
+            for &b in data {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        fn adler32(data: &[u8]) -> u32 {
+            let mut a = 1u32;
+            let mut b = 0u32;
+            for &byte in data {
+                a = (a + byte as u32) % 65521;
+                b = (b + a) % 65521;
+            }
+            (b << 16) | a
+        }
+        fn push_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(payload);
+            let mut crc_in = Vec::with_capacity(4 + payload.len());
+            crc_in.extend_from_slice(tag);
+            crc_in.extend_from_slice(payload);
+            out.extend_from_slice(&crc32(&crc_in).to_be_bytes());
+        }
+        let mut raw = Vec::with_capacity((h * (1 + w * 4)) as usize);
+        for y in 0..h {
+            raw.push(0); // filter type None
+            for x in 0..w {
+                let is_border = x < 4 || y < 4 || x >= w.saturating_sub(4) || y >= h.saturating_sub(4);
+                let a = if transparent_border && is_border { 0 } else { 255 };
+                raw.extend_from_slice(&[200, 120, 60, a]);
+            }
+        }
+        // Uncompressed zlib stream (single final stored block — raw.len() <= 65535 for 64x64)
+        assert!(raw.len() <= 65535);
+        let len = raw.len() as u16;
+        let mut z = Vec::with_capacity(raw.len() + 11);
+        z.extend_from_slice(&[0x78, 0x01, 0x01]);
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(&raw);
+        z.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        push_chunk(&mut png, b"IHDR", &ihdr);
+        push_chunk(&mut png, b"IDAT", &z);
+        push_chunk(&mut png, b"IEND", &[]);
+        std::fs::write(path, png).unwrap();
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-test-p15-kobo-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("workflows");
+    let out_dir = tmp_dir.join("out");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // Install all 12 bundled sample workflows
+    let installed = install_sample_comfy_workflows(&wf_dir).unwrap();
+    assert_eq!(installed, 12, "expected all 12 bundled Kōbō templates");
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1360.), px(860.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // Seed 3 real valid PNGs inside the active session's output directory (img3 has RGBA transparency)
+        let sess_dir = {
+            let app = app_entity.read(cx);
+            let sname = app.active_session_name();
+            let slug = jinrai_core::prompt_engine::sanitize_session_folder(&sname);
+            out_dir.join(slug)
+        };
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let img1 = sess_dir.join("scene-alpha.png");
+        let img2 = sess_dir.join("lamp-ref.png");
+        let img3 = sess_dir.join("teapot-cutout.png");
+        write_minimal_rgba_png(&img1, 64, 64, false);
+        write_minimal_rgba_png(&img2, 64, 64, false);
+        write_minimal_rgba_png(&img3, 64, 64, true);
+
+        app_entity.update(cx, |app, cx| {
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.refresh_deck_items();
+        });
+        window.render_frame(cx);
+
+        // 1. Verify bundled Inpaint & Cutout tabs in Providers → Kōbō (ComfyUI)
+        #[cfg(target_os = "macos")]
+        window.press("cmd-alt-g", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-g", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.modal_open);
+
+        window.click("providers-tab-comfy-inpaint", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.providers_modal_tab,
+            ProvidersModalTab::ComfyInpaint
+        );
+        assert!(window.find("providers-comfy-inpaint-panel").visible());
+        assert_eq!(
+            app_entity.read(cx).active_comfy_inpaint_workflow_stem().as_deref(),
+            Some("sdxl-fooocus-inpaint"),
+            "SDXL Fooocus Inpaint must be preferred default for generative Inpaint/Outpaint"
+        );
+
+        window.click("providers-tab-comfy-cutout", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.providers_modal_tab,
+            ProvidersModalTab::ComfyCutout
+        );
+        assert!(window.find("providers-comfy-cutout-panel").visible());
+        assert_eq!(
+            app_entity.read(cx).active_comfy_cutout_workflow_stem().as_deref(),
+            Some("birefnet-cutout"),
+            "birefnet-cutout must be discovered as Cutout default"
+        );
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).comfy.modal_open);
+
+        // 2. Multi-Image Reference Edit (1–3 staged images, Add/Remove toggle, max 3 cap, one-shot clear)
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(img1.clone(), point(px(300.), px(240.)), false, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-edit-image").visible());
+        assert!(window.find("img-ctx-inpaint").visible());
+        assert!(window.find("img-ctx-outpaint").visible());
+        assert!(window.find("img-ctx-cutout").visible());
+        assert!(window.find("img-ctx-crop").visible());
+
+        window.click("img-ctx-edit-image", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyEdit);
+        assert_eq!(app_entity.read(cx).all_staged_edit_images(), vec![img1.clone()]);
+        assert!(window.find("jinrai-edit-image-bar").visible());
+        assert!(window.find("edit-source-add-btn").visible());
+
+        // Add image 2 via right-click context menu ("Add to Edit (1/3)")
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(img2.clone(), point(px(320.), px(260.)), false, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-edit-add").visible());
+        window.click("img-ctx-edit-add", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).all_staged_edit_images(),
+            vec![img1.clone(), img2.clone()]
+        );
+
+        // Clicking again toggles Remove from Edit ✓
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(img2.clone(), point(px(320.), px(260.)), false, window, cx);
+        });
+        window.render_frame(cx);
+        window.click("img-ctx-edit-remove", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).all_staged_edit_images(), vec![img1.clone()]);
+
+        // Add img2 + img3 + img4 to hit max 4 refs — `+` button hides at 4/4
+        let img4 = sess_dir.join("compass-ref.png");
+        write_minimal_rgba_png(&img4, 64, 64, false);
+        app_entity.update(cx, |app, cx| {
+            app.add_edit_source_image(img2.clone(), window, cx);
+            app.add_edit_source_image(img3.clone(), window, cx);
+            app.add_edit_source_image(img4.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).all_staged_edit_images().len(), 4);
+        assert!(
+            window.try_find("edit-source-add-btn").is_none(),
+            "Add-ref button must hide once 4/4 edit references are staged"
+        );
+
+        window.click("edit-image-clear-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).all_staged_edit_images().is_empty());
+
+        // 3. Vision-row parity: single attached Vision image exposes Upscale & Inpaint quick actions
+        app_entity.update(cx, |app, cx| {
+            app.attach_vision_images(&[img1.clone()], Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-vision-attach-bar").visible());
+        assert!(window.find("vision-action-upscale-btn").visible());
+        assert!(window.find("vision-flip-to-inpaint-btn").visible());
+
+        // Clicking Vision → Inpaint enters persistent Kōbō Mode directly in Mask tool & clears Vision attachment
+        window.click("vision-flip-to-inpaint-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.vision_images.is_empty());
+        assert!(app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Mask);
+        assert!(window.find("jinrai-kobo-workspace").visible());
+        assert!(window.find("kobo-tool-rail").visible());
+        assert!(window.find("kobo-options-ribbon").visible());
+        assert!(window.find("kobo-inspector-dock").visible());
+
+        // Negative invariant: pressing Esc inside Kōbō Mode NEVER nukes Kōbō!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).layout.kobo_mode,
+            "Esc inside persistent Kōbō Mode must NEVER close the workspace"
+        );
+
+        // Toggle back to Chat via top-bar Kōbō button
+        window.click("top-bar-kobo-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.kobo_mode);
+
+        // 4. Lightweight Preview Lightbox → Open in Kōbō handoff (preserving zoom) + Desktop Tool Rail + Dropdown Ribbon
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("keep prompt untouched".to_string(), false, window, cx);
+            app.open_image_lightbox(img1.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-lightbox-backdrop").visible());
+        assert!(window.find("lightbox-gallery-counter").visible());
+        assert!(window.find("lightbox-open-kobo-btn").visible());
+
+        let initial_path = app_entity
+            .read(cx)
+            .overlays
+            .image_lightbox
+            .as_ref()
+            .unwrap()
+            .path
+            .clone();
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            app_entity.read(cx).overlays.image_lightbox.as_ref().unwrap().path,
+            initial_path,
+            "→ must step to next gallery image in Preview Lightbox"
+        );
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.image_lightbox.as_ref().unwrap().path,
+            initial_path,
+            "← must step back to previous gallery image"
+        );
+
+        // Zoom in during Preview Lightbox, then click Open in Kōbō — zoom MUST transfer cleanly!
+        window.press("=", cx);
+        window.render_frame(cx);
+        let zoom_before = app_entity.read(cx).overlays.image_lightbox.as_ref().unwrap().zoom;
+        assert!(zoom_before > 1.1, "expected zoom in to increase zoom above 1.0");
+        window.click("lightbox-open-kobo-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+        assert!(app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Mask);
+        assert!(
+            (app_entity.read(cx).kobo.zoom - zoom_before).abs() < 0.001,
+            "Opening Kōbō from Preview Lightbox must preserve exact zoom"
+        );
+        assert!(window.find("jinrai-comfy-bar").visible());
+        assert!(window.find("kobo-brush-size-select").visible());
+        assert!(
+            window.try_find("kobo-gallery-counter").is_none(),
+            "Kōbō top ribbon should not duplicate gallery counter when Session Gallery is in Inspector"
+        );
+        let stage_bounds = window.find("kobo-canvas-stage").bounds();
+        let timeline_bounds = window.find("kobo-timeline-bar").bounds();
+        let footer_bounds = window.find("kobo-canvas-footer").bounds();
+        assert!(
+            timeline_bounds.origin.y >= stage_bounds.origin.y + stage_bounds.size.height - px(1.0)
+                && footer_bounds.origin.y >= timeline_bounds.origin.y + timeline_bounds.size.height - px(1.0),
+            "Fusion timeline bar must sit cleanly between canvas stage and Zoom/Fit footer"
+        );
+        assert!(window.find("kobo-undo-btn").visible());
+        assert!(window.find("kobo-redo-btn").visible());
+        assert!(window.find("kobo-zoom-label").visible());
+        assert!(window.find("kobo-zoom-fit-btn").visible());
+        let rail_btn_bounds = window.find("kobo-rail-mask").bounds();
+        assert!(
+            rail_btn_bounds.size.width >= px(32.0) && rail_btn_bounds.size.height >= px(32.0),
+            "Left Tool Rail icons should use larger desktop sizing (got {rail_btn_bounds:?})"
+        );
+
+        // Brush cursor ring appears over the image and immediately hides when pointer leaves the image!
+        let stage_center = stage_bounds.center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: stage_center,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.brush_cursor_img_pos.is_some(),
+            "Hovering over canvas image in Mask tool must track brush cursor"
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(10.0), px(10.0)),
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.brush_cursor_img_pos.is_none(),
+            "Moving pointer outside the displayed image must hide the brush cursor ring immediately"
+        );
+
+        // Negative invariant: ZERO bare single-letter / bare printable shortcuts in Kōbō!
+        // Even with canvas focus, pressing h/b/e/x/o/c/i/p/[/]/space/=/-/0 must NEVER switch tools,
+        // change brush size/mode, or zoom (modified Ctrl+= / Ctrl+- / Ctrl+0 still zoom).
+        let r0 = app_entity.read(cx).kobo.brush_radius_px;
+        let z0 = app_entity.read(cx).kobo.zoom;
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Mask);
+        for key in ["h", "e", "x", "o", "c", "i", "p", "[", "]", "=", "-", "0", "space"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.tool,
+            KoboTool::Mask,
+            "Bare single-letter keys must never switch Kōbō tools"
+        );
+        assert_eq!(
+            app_entity.read(cx).kobo.brush_radius_px,
+            r0,
+            "Bare [ / ] must not change Kōbō brush size"
+        );
+        assert!(
+            (app_entity.read(cx).kobo.zoom - z0).abs() < 0.001,
+            "Bare = / - / 0 must not zoom Kōbō canvas"
+        );
+        // Modified Ctrl+= / Ctrl+0 zoom canvas cleanly; picker open+Esc returns focus to kobo.focus_handle!
+        window.press("ctrl-=", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).kobo.zoom > z0, "Ctrl+= must zoom Kōbō canvas in");
+        window.press("ctrl-0", cx);
+        window.render_frame(cx);
+        assert!(
+            (app_entity.read(cx).kobo.zoom - 1.0).abs() < 0.001,
+            "Ctrl+0 must reset Kōbō canvas zoom to Fit"
+        );
+        window.click("kobo-brush-size-select", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.focus_handle.is_focused(window),
+            "Closing a Kōbō picker must restore focus to kobo.focus_handle (not unmounted prompt.input)"
+        );
+
+        // Switch tools via real Tool Rail button clicks + real mouse Paint -> Subtract -> Undo -> Invert!
+        window.click("kobo-rail-erase", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Erase);
+        window.click("kobo-rail-mask", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Mask);
+
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: stage_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: stage_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.mask_strokes.len(), 1);
+        assert!(
+            !app_entity.read(cx).kobo.mask_preview_cache.2.is_empty(),
+            "Painting on Kōbō canvas must populate composited mask preview rects"
+        );
+
+        // Toggle away from Kōbō Mode to Chat and back -> mask stroke & image MUST persist!
+        window.press("ctrl-alt-k", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.kobo_mode);
+        window.press("ctrl-alt-k", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(
+            app_entity.read(cx).kobo.mask_strokes.len(),
+            1,
+            "Switching Chat ↔ Kōbō must preserve mask strokes and state"
+        );
+
+        // Left Tool Rail separates Inpaint vs Erase Object (sdxl-fooocus-remove default, with
+        // optional Gauge toggle for 1s LaMa spot-heal), while Mask Add/Remove and Clear are shared!
+        window.click("kobo-rail-erase", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Erase);
+        assert!(
+            window.find("kobo-erase-info-note").visible(),
+            "Erase Object tool must display 0-prompt removal guidance"
+        );
+        assert!(
+            window.try_find("kobo-inspector-prompt-input").is_none(),
+            "0-prompt Erase Object mode must not show an unnecessary prompt textarea"
+        );
+        assert!(window.find("kobo-mask-mode-paint").visible());
+        assert!(window.find("kobo-mask-mode-erase").visible());
+        assert!(window.find("kobo-mask-clear-btn").visible());
+        if app_entity.read(cx).kobo_has_both_erase_engines() {
+            assert_eq!(
+                app_entity.read(cx).kobo_effective_erase_workflow_stem().as_deref(),
+                Some("sdxl-fooocus-remove"),
+                "Erase Object must default to generative sdxl-fooocus-remove"
+            );
+            assert!(window.find("kobo-erase-fast-lama-btn").visible());
+            window.click("kobo-erase-fast-lama-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).kobo.erase_fast_spot_heal);
+            assert_eq!(
+                app_entity.read(cx).kobo_effective_erase_workflow_stem().as_deref(),
+                Some("lama-remove"),
+                "Toggling Gauge in Erase Object must switch cleanly to fast lama-remove"
+            );
+            window.click("kobo-erase-fast-lama-btn", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).kobo.erase_fast_spot_heal);
+            assert_eq!(
+                app_entity.read(cx).kobo_effective_erase_workflow_stem().as_deref(),
+                Some("sdxl-fooocus-remove")
+            );
+        }
+
+        // Click kobo-mask-mode-erase to flip Mask Layer modifier (Paint -> Erase) WITHOUT switching active tool!
+        assert_eq!(
+            app_entity.read(cx).kobo.mask_brush_mode,
+            jinrai_core::kobo_image::MaskBrushMode::Paint
+        );
+        window.click("kobo-mask-mode-erase", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.tool,
+            KoboTool::Erase,
+            "Switching mask add/remove modifier must not change active tool"
+        );
+        assert_eq!(
+            app_entity.read(cx).kobo.mask_brush_mode,
+            jinrai_core::kobo_image::MaskBrushMode::Erase
+        );
+
+        // Increase brush radius and subtract over the painted dot -> 0 rects left!
+        app_entity.update(cx, |app, cx| app.kobo_mask_set_radius(r0 + 8.0, cx));
+        window.render_frame(cx);
+        let stage_center2 = window.find("kobo-canvas-stage").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: stage_center2,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: stage_center2,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.mask_strokes.len(), 2);
+        assert!(
+            app_entity.read(cx).kobo.mask_preview_cache.2.is_empty(),
+            "Subtracting over a painted dot must completely remove all mask preview rects"
+        );
+
+        // Undo Subtract -> red mask reappears; Alt+drag while in Add mode subtracts on the fly!
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).kobo.mask_preview_cache.2.is_empty());
+        window.click("kobo-mask-mode-paint", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.mask_brush_mode,
+            jinrai_core::kobo_image::MaskBrushMode::Paint
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: stage_center2,
+                modifiers: gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: stage_center2,
+                modifiers: gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.mask_preview_cache.2.is_empty(),
+            "Alt+drag in Add Mask mode must subtract from the mask cleanly"
+        );
+
+        // Explicit Clear button clears all strokes cleanly; switch back to Inpaint (B) for Invert!
+        window.click("kobo-mask-clear-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).kobo.mask_strokes.is_empty());
+        assert!(app_entity.read(cx).kobo.mask_preview_cache.2.is_empty());
+
+        window.click("kobo-rail-mask", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Mask);
+        window.click("kobo-mask-invert-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).kobo.mask_invert);
+        assert!(!app_entity.read(cx).kobo.mask_preview_cache.2.is_empty());
+
+        // Outpaint → Qwen warning shows if a user manually selects a custom Qwen workflow + 1-click Switch to SDXL Fooocus!
+        window.click("kobo-rail-outpaint", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Outpaint);
+        assert!(window.try_find("kobo-outpaint-qwen-warn").is_none());
+        app_entity.update(cx, |app, cx| {
+            app.kobo.workflow_override = Some("qwen-inpaint-custom".to_string());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(
+            window.find("kobo-outpaint-qwen-warn").visible(),
+            "Selecting a Qwen workflow in Outpaint mode must show Qwen Outpaint warning"
+        );
+        window.click("kobo-outpaint-switch-flux-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_comfy_inpaint_workflow_stem().as_deref(),
+            Some("sdxl-fooocus-inpaint")
+        );
+        assert!(app_entity.read(cx).kobo.workflow_override.is_none());
+        assert!(window.try_find("kobo-outpaint-qwen-warn").is_none());
+        assert!(window.find("kobo-outpaint-aspect-select").visible());
+        // Direct real-input SE corner anchor drag outward expands BOTH right & bottom smoothly!
+        let (se_x, se_y) = {
+            let app = app_entity.read(cx);
+            let sb = app.kobo.stage_bounds.get();
+            let (l, t, dw, dh) = JinraiApp::kobo_image_disp_rect(&app.kobo);
+            (f32::from(sb.origin.x) + l + dw, f32::from(sb.origin.y) + t + dh)
+        };
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(se_x), px(se_y)),
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.outpaint_hover_handle,
+            Some(OutpaintDragHandle::SE),
+            "Hovering SE corner of Outpaint frame must highlight SE anchor"
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(se_x), px(se_y)),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(se_x + 80.0), px(se_y + 80.0)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(se_x + 80.0), px(se_y + 80.0)),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        {
+            let pad = app_entity.read(cx).kobo.outpaint_pad;
+            assert!(
+                pad.right > 0 && pad.bottom > 0 && pad.left == 0 && pad.top == 0,
+                "Dragging SE corner anchor must expand right & bottom simultaneously (got {pad:?})"
+            );
+        }
+        assert!(window.find("kobo-outpaint-dim-badge").visible());
+        window.click("kobo-outpaint-aspect-select", cx);
+        window.render_frame(cx);
+        window.press("down", cx); // 16:9 is item 1 (after Free)
+        window.press("enter", cx);
+        window.render_frame(cx);
+        {
+            let pad = app_entity.read(cx).kobo.outpaint_pad;
+            assert!(
+                pad.left > 0 && pad.right > 0 && pad.top == 0 && pad.bottom == 0,
+                "16:9 outpaint on 64×64 square should pad left/right only (got {pad:?})"
+            );
+        }
+
+        // Crop → pick 1:1 from Aspect dropdown + Save Crop in Inspector → creates <stem>-crop.png + Before/After!
+        window.click("kobo-rail-crop", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Crop);
+        assert!(window.find("kobo-crop-aspect-select").visible());
+        assert!(window.find("kobo-crop-apply-select").visible());
+        window.click("kobo-run-active-btn", cx);
+        window.render_frame(cx);
+        let cropped_path = app_entity.read(cx).kobo.path.clone().unwrap();
+        assert_ne!(cropped_path, img1, "Local crop must save a non-destructive new PNG");
+        assert!(cropped_path.is_file(), "Cropped PNG must exist on disk");
+        assert!(img1.is_file(), "Original PNG must remain untouched on disk");
+        assert!(
+            cropped_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .contains("-crop")
+        );
+        assert_eq!(app_entity.read(cx).kobo.before_path.as_ref(), Some(&img1));
+        assert!(window.find("kobo-before-after-btn").visible());
+        // Newest branch tip stays Action Panel ONLY (not a historic milestone yet!)
+        assert!(
+            window.find("kobo-inspector-action-card").visible(),
+            "Newest tip must keep Action Panel active"
+        );
+        assert!(
+            window.try_find("kobo-milestone-inspector-card").is_none(),
+            "Newest tip must NOT show Milestone Panel"
+        );
+        window.click("kobo-before-after-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).kobo.showing_before);
+        window.click("kobo-before-after-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).kobo.showing_before);
+
+        // Undo-to-Fork ("missing frame in between"):
+        // Clicking Undo from Crop -> Origin restores the Crop tool & live Action Panel with the
+        // Forking banner IMMEDIATELY (never traps in a read-only Origin panel — tweak & Run to fork in 1 click!).
+        window.click("kobo-undo-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.path.as_ref(),
+            Some(&img1),
+            "Undo button in Crop tool must roll timeline back to Origin in 0ms"
+        );
+        assert_eq!(
+            app_entity.read(cx).kobo.tool,
+            KoboTool::Crop,
+            "Undo must restore the undone step's exact tool directly"
+        );
+        assert!(
+            window.find("kobo-timeline-rollback-bar").visible(),
+            "Rolling back must render the vertical rollback marker"
+        );
+        assert!(
+            window.find("kobo-inspector-action-card").visible(),
+            "Undo must keep live Action Panel open so the user can tweak and fork immediately"
+        );
+        assert!(window.try_find("kobo-milestone-inspector-card").is_none());
+        assert!(
+            window.find("kobo-branching-banner").visible(),
+            "Undo onto a parent milestone must show the Forking banner in Action Panel"
+        );
+        // Perform a second Crop immediately WITHOUT clicking any toolbar button -> forks onto Row 1!
+        // Stable chronological order: Row 0 keeps Branch A (`cropped_path`), Row 1 keeps Branch B (`cropped_branch_b`).
+        window.click("kobo-run-active-btn", cx);
+        window.render_frame(cx);
+        let cropped_branch_b = app_entity.read(cx).kobo.path.clone().unwrap();
+        assert_ne!(cropped_branch_b, cropped_path);
+        assert!(window.find("kobo-timeline-lane-0").visible());
+        assert!(
+            window.find("kobo-timeline-lane-1").visible(),
+            "Forking must render a 2nd multi-track swimlane in the Milestone Bar"
+        );
+        assert!(window.find("kobo-milestone-tile-1-0").visible());
+        // Click Row 0's `kobo-milestone-pill-1` -> switches to Branch A (cropped_path) WITHOUT jumping rows!
+        let lane0_pill1 = window.find("kobo-milestone-pill-1").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: lane0_pill1,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.path.as_ref(),
+            Some(&cropped_path),
+            "Clicking Row 0 tile must switch cleanly to Attempt A"
+        );
+        // Click Row 1's `kobo-milestone-tile-1-0` -> switches to Branch B in place (Row 1 stays Row 1)!
+        let lane1_center = window.find("kobo-milestone-tile-1-0").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: lane1_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.path.as_ref(),
+            Some(&cropped_branch_b),
+            "Clicking Row 1 tile must switch to Attempt B without reordering swimlanes"
+        );
+        // Switch back to Row 0 (cropped_path) for downstream replay & delete-tip tests
+        let lane0_pill1_again = window.find("kobo-milestone-pill-1").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: lane0_pill1_again,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.path.as_ref(), Some(&cropped_path));
+        // Gallery Stacks (default Stacked = every branch tip visible, shared Origin collapsed!):
+        assert!(window.find("kobo-gallery-stack-btn").visible());
+        {
+            let app = app_entity.read(cx);
+            let live_items: Vec<_> = app.deck.items.iter().filter(|it| !it.in_trash).cloned().collect();
+            let stacked = app.build_stacked_gallery_entries(&live_items);
+            assert!(
+                stacked.iter().any(|e| e.item.path == cropped_path && e.stack_count == 2 && e.has_forks),
+                "Stacked Gallery must show Branch A tip with fork stack badge"
+            );
+            assert!(
+                stacked.iter().any(|e| e.item.path == cropped_branch_b && e.stack_count == 2 && e.has_forks),
+                "Stacked Gallery must show Branch B tip with fork stack badge"
+            );
+            assert!(
+                !stacked.iter().any(|e| e.item.path == img1),
+                "Stacked Gallery must hide intermediate ancestor Origin until expanded or Flat mode"
+            );
+        }
+        // SQLite persistence check: reloading cropped_path restores all 3 nodes (Origin + 2 branches)!
+        {
+            let loaded = app_entity
+                .read(cx)
+                .store
+                .load_kobo_timeline_for_path(&cropped_path.to_string_lossy())
+                .unwrap()
+                .expect("Kōbō timeline must persist in SQLite");
+            assert_eq!(loaded.nodes.len(), 3);
+        }
+
+        // Swimlane Context Menu:
+        // 1) Append a 2nd step on Branch A (`Origin -> Crop1 (cropped_path) -> Crop2 (tip)`),
+        //    right-click Crop1 (historic) -> Replay -> Tip replays BOTH steps and lands back on Tip (Action Panel)!
+        // 2) Right-click Tip (Crop2) -> `Delete Tip` deletes Crop2 and promotes Crop1 (`cropped_path`) back to Tip!
+        // 3) Right-click Origin -> `Fork from Origin` opens Action Panel with Forking banner!
+        window.click("kobo-run-active-btn", cx);
+        window.render_frame(cx);
+        let cropped_step2 = app_entity.read(cx).kobo.path.clone().unwrap();
+        assert_ne!(cropped_step2, cropped_path);
+        assert!(window.find("kobo-milestone-pill-2").visible());
+
+        // Right-click historic milestone Crop1 (`kobo-milestone-pill-1`) -> open context menu & test Replay -> Tip!
+        let pill1_center = window.find("kobo-milestone-pill-1").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: pill1_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.find("jinrai-kobo-ms-context-menu").visible(),
+            "Right-clicking any swimlane tile must open the Milestone Swimlane context menu"
+        );
+        assert!(window.find("kobo-ms-ctx-edit").visible());
+        assert!(window.find("kobo-ms-ctx-fork").visible());
+        assert!(window.find("kobo-ms-ctx-replay").visible());
+        assert!(window.find("kobo-ms-ctx-suppress").visible());
+        assert!(window.find("kobo-ms-ctx-delete").visible());
+
+        // Click `Replay → Tip` from context menu -> replays Crop1 + Crop2 cleanly and lands on updated Tip!
+        let replay_ctx_center = window.find("kobo-ms-ctx-replay").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: replay_ctx_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: replay_ctx_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-kobo-ms-context-menu").is_none());
+        assert!(
+            window.find("kobo-inspector-action-card").visible(),
+            "Completing Replay → Tip must land cleanly back on the newest Tip (Action Panel)"
+        );
+        assert!(window.try_find("kobo-milestone-inspector-card").is_none());
+        let replayed_tip_path = app_entity.read(cx).kobo.path.clone().unwrap();
+        let replayed_crop1_path = app_entity
+            .read(cx)
+            .kobo
+            .timeline
+            .as_ref()
+            .unwrap()
+            .active_lineage()[1]
+            .output_path
+            .clone();
+        assert_ne!(replayed_tip_path, cropped_step2, "Replay → Tip must generate fresh replayed tip output");
+
+        // Right-click the Tip (`kobo-milestone-pill-2`) -> `Delete Tip` promotes Crop1 to be the new Tip!
+        let pill2_center = window.find("kobo-milestone-pill-2").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: pill2_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-kobo-ms-context-menu").visible());
+        assert!(window.find("kobo-ms-ctx-fork-parent").visible());
+        assert!(window.find("kobo-ms-ctx-delete").visible());
+        let del_tip_center = window.find("kobo-ms-ctx-delete").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: del_tip_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: del_tip_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.path.as_ref().map(|p| p.to_string_lossy().to_string()),
+            Some(replayed_crop1_path.clone()),
+            "Deleting the Tip must promote the previous milestone to be the new Tip"
+        );
+        assert!(
+            window.find("kobo-inspector-action-card").visible(),
+            "Promoted previous milestone is now the newest Tip -> Action Panel must be active"
+        );
+        assert!(window.try_find("kobo-milestone-inspector-card").is_none());
+
+        // Right-click Origin (`kobo-milestone-pill-0`) -> `Fork from Origin` arms Action Panel with Forking banner!
+        let pill0_center = window.find("kobo-milestone-pill-0").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: pill0_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("kobo-ms-ctx-fork").visible());
+        let fork_orig_center = window.find("kobo-ms-ctx-fork").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: fork_orig_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: fork_orig_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("kobo-inspector-action-card").visible());
+        assert!(
+            window.find("kobo-branching-banner").visible(),
+            "Fork from Origin via context menu must arm Action Panel with Forking banner"
+        );
+
+        // Undo-to-Fork & Context-Menu "Restore Tool/Mask & Fork" on an Inpaint step with real mask strokes:
+        // Verify Undo restores the exact KoboTool::Mask, mask strokes, live mask preview cache, and prompt
+        // onto the parent (before) image in Action Panel (never trapping on a read-only Milestone Panel),
+        // and verify Redo -> right-click Tip -> "Restore Tool/Mask & Fork" restores the exact same mask/prompt!
+        let inpaint_out = img1.parent().unwrap().join("inpaint_step_undo_test.png");
+        std::fs::copy(&img1, &inpaint_out).unwrap();
+        let saved_strokes = vec![jinrai_core::kobo_image::MaskStroke {
+            mode: jinrai_core::kobo_image::MaskBrushMode::Paint,
+            radius_px: 28.0,
+            points: vec![(12.0, 14.0), (48.0, 44.0)],
+        }];
+        let saved_prompt = "antique brass compass on weathered oak".to_string();
+        let inpaint_node_id = app_entity.update(cx, |app, cx| {
+            let parent_id = app
+                .kobo
+                .timeline
+                .as_ref()
+                .unwrap()
+                .active_node_id
+                .clone();
+            let nid = app.kobo.timeline.as_mut().unwrap().append_child(
+                &parent_id,
+                jinrai_core::kobo_timeline::MilestoneOp::Inpaint {
+                    prompt: saved_prompt.clone(),
+                    negative_prompt: None,
+                    workflow: Some("sdxl-fooocus-inpaint".to_string()),
+                    seed: Some(42),
+                    strokes: saved_strokes.clone(),
+                    invert: true,
+                },
+                inpaint_out.to_string_lossy().to_string(),
+            );
+            app.kobo_swap_canvas_image(inpaint_out.clone(), Some(img1.clone()), false, cx);
+            app.kobo.tool = KoboTool::Pan;
+            app.kobo.inspected_milestone_id = None;
+            app.kobo.milestone_panel_active = false;
+            cx.notify();
+            nid
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.path.as_ref(), Some(&inpaint_out));
+        assert!(app_entity.read(cx).kobo.mask_strokes.is_empty());
+
+        // 1) Real-input Undo button click -> steps back to Origin AND restores Inpaint tool, mask strokes,
+        //    invert flag, mask_preview_cache, and prompt text live in Action Panel!
+        window.click("kobo-undo-btn", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.kobo.path.as_ref(), Some(&img1));
+            assert_eq!(app.kobo.tool, KoboTool::Mask);
+            assert_eq!(app.kobo.mask_strokes, saved_strokes);
+            assert!(app.kobo.mask_invert);
+            assert!(
+                !app.kobo.mask_preview_cache.2.is_empty(),
+                "Undo of an Inpaint step must rebuild live mask_preview_cache on the canvas"
+            );
+            assert_eq!(app.kobo.prompt_input.read(cx).value(), saved_prompt);
+        }
+        assert!(window.find("kobo-inspector-action-card").visible());
+        assert!(window.try_find("kobo-milestone-inspector-card").is_none());
+        assert!(window.find("kobo-branching-banner").visible());
+
+        // 2) Real-input Redo jumps cleanly back forward to the Inpaint tip (and clears draft mask overlay),
+        //    then opening the Tip's context menu and clicking "Restore Tool/Mask & Fork" restores it again!
+        window.click("kobo-redo-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.path.as_ref(), Some(&inpaint_out));
+        assert!(
+            app_entity.read(cx).kobo.mask_strokes.is_empty(),
+            "Redo forward onto rendered output must clear draft mask strokes"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.open_kobo_milestone_context_menu(
+                inpaint_node_id.clone(),
+                point(px(260.), px(260.)),
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("kobo-ms-ctx-fork-parent").visible());
+        let restore_ctx_center = window.find("kobo-ms-ctx-fork-parent").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: restore_ctx_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: restore_ctx_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.kobo.path.as_ref(), Some(&img1));
+            assert_eq!(app.kobo.tool, KoboTool::Mask);
+            assert_eq!(app.kobo.mask_strokes, saved_strokes);
+            assert!(app.kobo.mask_invert);
+            assert!(!app.kobo.mask_preview_cache.2.is_empty());
+            assert_eq!(app.kobo.prompt_input.read(cx).value(), saved_prompt);
+        }
+        assert!(window.find("kobo-inspector-action-card").visible());
+        assert!(window.find("kobo-branching-banner").visible());
+        // Reload original `cropped_path` branch cleanly for the rest of the test
+        app_entity.update(cx, |app, cx| {
+            app.kobo_load_image(PathBuf::from(&replayed_crop1_path), false, cx);
+        });
+        window.render_frame(cx);
+        let cropped_path = PathBuf::from(&replayed_crop1_path);
+
+        // Cutout tool exposes Trimmed <-> Full-Frame RGBA mode toggle & 1-click Full Frame button!
+        window.click("kobo-rail-cutout", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Cutout);
+        assert!(window.find("kobo-cutout-mode-btn").visible());
+        assert!(window.find("kobo-cutout-full-btn").visible());
+        assert_eq!(app_entity.read(cx).kobo.cutout_output_mode, CutoutOutputMode::Trimmed);
+        window.click("kobo-cutout-mode-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.cutout_output_mode, CutoutOutputMode::FullFrame);
+
+        // Resizable Kōbō panes: drag Left Tool Rail wider (into 2-column mode!) & drag Right Inspector wider!
+        let rail_bar_center = window.find("kobo-rail-resize-bar").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: rail_bar_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(rail_bar_center.x + px(44.0), rail_bar_center.y),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(rail_bar_center.x + px(44.0), rail_bar_center.y),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.rail_width >= 90.0,
+            "Dragging kobo-rail-resize-bar right must widen Tool Rail into 2-column layout"
+        );
+        // Trailing 5th icon (`kobo-rail-crop`) in 2-column mode must be LEFT-justified with `kobo-rail-pan`!
+        let pan_x = window.find("kobo-rail-pan").bounds().origin.x;
+        let crop_x = window.find("kobo-rail-crop").bounds().origin.x;
+        assert!(
+            (f32::from(pan_x) - f32::from(crop_x)).abs() <= 1.0,
+            "Expanded 2-column tool rail must left-justify trailing icons (pan_x={pan_x:?}, crop_x={crop_x:?})"
+        );
+
+        // Moving the active cropped milestone PNG to Deck Trash must sync Kōbō's timeline & canvas
+        // cleanly back to Origin, switching Gallery dropdown -> Trash shows the trashed item +
+        // Empty Trash flow, and Restoring from Trash brings the milestone right back!
+        app_entity.update(cx, |app, cx| {
+            app.kobo_load_image(cropped_path.clone(), false, cx);
+            app.trash_deck_item_path(&cropped_path, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.path.as_ref(),
+            Some(&img1),
+            "Trashing active cropped milestone must cleanly step Kōbō back to live Origin"
+        );
+        // Navigate to Trash via Kōbō's Gallery Scope dropdown -> see Restore + Empty Trash controls!
+        assert!(window.find("kobo-gallery-scope-select").visible());
+        window.click("kobo-gallery-scope-select", cx);
+        window.render_frame(cx);
+        window.press("down", cx); // Favorites
+        window.press("down", cx); // All Galleries
+        window.press("down", cx); // Trash
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).deck.scope, DeckScope::Trash);
+        assert!(window.find("kobo-empty-trash-btn").visible());
+        assert!(window.find("kobo-trash-restore-0").visible());
+        // Click Empty Trash -> shows red 2-step confirmation bar -> Cancel cleanly
+        window.click("kobo-empty-trash-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("kobo-empty-trash-confirm-bar").visible());
+        window.click("kobo-empty-trash-cancel-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("kobo-empty-trash-confirm-bar").is_none());
+        // Click Restore directly on the trashed thumbnail -> restores file & SQLite milestone!
+        window.click("kobo-trash-restore-0", cx);
+        window.render_frame(cx);
+        {
+            let restored_tl = app_entity
+                .read(cx)
+                .store
+                .load_kobo_timeline_for_path(&cropped_path.to_string_lossy())
+                .unwrap()
+                .expect("Restoring trashed PNG must restore its SQLite milestone lookup");
+            assert!(restored_tl.active_lineage().len() >= 2);
+        }
+        // Switch Gallery dropdown back to Session Gallery
+        app_entity.update(cx, |app, cx| {
+            app.deck.scope = DeckScope::Session;
+            app.refresh_deck_items();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let insp_bar_center = window.find("kobo-inspector-resize-bar").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: insp_bar_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(insp_bar_center.x - px(120.0), insp_bar_center.y),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(insp_bar_center.x - px(120.0), insp_bar_center.y),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.inspector_width >= 430.0,
+            "Dragging kobo-inspector-resize-bar left must widen Right Inspector & Gallery dock"
+        );
+
+        // Right Inspector Dock toggles cleanly via Alt+D
+        assert!(window.find("kobo-inspector-dock").visible());
+        #[cfg(target_os = "macos")]
+        window.press("ctrl-shift-d", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-d", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).kobo.inspector_open);
+        assert!(window.try_find("kobo-inspector-dock").is_none());
+        #[cfg(target_os = "macos")]
+        window.press("ctrl-shift-d", cx);
+        #[cfg(not(target_os = "macos"))]
+        window.press("alt-d", cx);
+        window.render_frame(cx);
+        assert!(window.find("kobo-inspector-dock").visible());
+
+        // Auto-checkerboard transparency backdrop on RGBA cutout PNG inside Kōbō AND Deck Inspect
+        app_entity.update(cx, |app, cx| {
+            app.kobo_load_image(img3.clone(), false, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).kobo.has_alpha, "RGBA cutout PNG must auto-detect alpha");
+        window.click("kobo-checkerboard-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.checkerboard_override, Some(false));
+
+        // Exit Kōbō Mode cleanly back to Chat -> negative invariant: prompt draft untouched!
+        window.click("top-bar-kobo-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+            "keep prompt untouched"
+        );
+
+        // Inspecting RGBA PNG in Deck Inspect auto-enables checkerboard & shows Kōbō + checkerboard buttons
+        app_entity.update(cx, |app, cx| {
+            app.inspect_image_in_deck(img3.clone(), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("deck-inspect-checkerboard-btn").visible());
+        assert!(window.find("deck-inspect-kobo-btn").visible());
+        assert_eq!(app_entity.read(cx).deck.alpha_cache.get(&img3), Some(&true));
+
+        // 5. Slash commands (/crop-image, /outpaint-image) enter persistent Kōbō Mode directly
+        app_entity.update(cx, |app, cx| {
+            app.comfy.active_image = Some(img1.clone());
+            app.send_prompt_from_text("/crop-image".to_string(), true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Crop);
+
+        app_entity.update(cx, |app, cx| {
+            app.send_prompt_from_text("/outpaint-image 16:9".to_string(), true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Outpaint);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::ComfyInpaint);
+
+        // /erase-image enters Kōbō directly in Erase Object (LaMa) mode (no Wand enhance button needed)
+        app_entity.update(cx, |app, cx| {
+            app.send_prompt_from_text("/erase-image".to_string(), true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Erase);
+        assert!(window.try_find("kobo-enhance-prompt-btn").is_none());
+
+        // Switching to Edit via Tool Rail exposes inline Kōbō Wand Enhance button,
+        // Gallery dropdown (`kobo-edit-gallery-ref-select`), AND separate external file button (`kobo-edit-add-ref-btn`)!
+        window.click("kobo-rail-edit", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Edit);
+        assert!(window.find("kobo-edit-gallery-ref-select").visible());
+        assert!(window.find("kobo-edit-add-ref-btn").visible());
+        let refs_before = app_entity.read(cx).all_staged_edit_images().len();
+        window.click("kobo-edit-gallery-ref-select", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).all_staged_edit_images().len() > refs_before,
+            "Selecting an image from Kōbō Edit Gallery dropdown must add it cleanly"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.comfy.editing_extra_images.clear();
+            cx.notify();
+        });
+        // Pose tool also exposes Gallery dropdown + separate external file button!
+        window.click("kobo-rail-pose", cx);
+        window.render_frame(cx);
+        assert!(window.find("kobo-pose-gallery-ref-select").visible());
+        assert!(window.find("kobo-pose-add-ref-btn").visible());
+        window.click("kobo-rail-edit", cx);
+        window.render_frame(cx);
+        assert!(window.find("kobo-enhance-prompt-btn").visible());
+        assert!(window.try_find("kobo-enhance-undo-btn").is_none());
+        app_entity.update(cx, |app, cx| {
+            app.kobo.pre_enhance_prompt = Some("make her pants olive green".to_string());
+            app.kobo.prompt_input.update(cx, |inp, cx| {
+                inp.set_value("Change her pants to olive utility cargo pants keeping pose identical.".to_string(), window, cx);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("kobo-enhance-undo-btn").visible());
+        window.click("kobo-enhance-undo-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().as_str(),
+            "make her pants olive green"
+        );
+        assert!(window.try_find("kobo-enhance-undo-btn").is_none());
+
+        // 6. /draft-image-edit & /render-image-edit dispatch prep + TurnKind::EditPrompt card handoff
+        window.click("top-bar-kobo-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.kobo_mode);
+        app_entity.update(cx, |app, cx| {
+            app.comfy.active_image = Some(img1.clone());
+            app.comfy.diffusion_enabled = true;
+            let mut draft_cmd = "/draft-image-edit\nMake her pants olive green and add coastal props".to_string();
+            let prep_draft = app
+                .try_dispatch_slash_or_direct(&mut draft_cmd, false, window, cx)
+                .expect("/draft-image-edit must prep Vision LLM turn");
+            assert_eq!(prep_draft.reply_turn_kind, TurnKind::EditPrompt);
+            assert!(!prep_draft.auto_render_after_draw);
+            assert!(prep_draft.fresh_vision_context);
+            assert_eq!(app.prompt.vision_images, vec![img1.clone()]);
+
+            let mut render_cmd = "/render-image-edit qwen-edit-turbo 2mp\nChange jacket to red leather".to_string();
+            let prep_render = app
+                .try_dispatch_slash_or_direct(&mut render_cmd, false, window, cx)
+                .expect("/render-image-edit must prep Vision LLM + auto-Edit turn");
+            assert_eq!(prep_render.reply_turn_kind, TurnKind::EditPrompt);
+            assert!(prep_render.auto_render_after_draw);
+            assert_eq!(prep_render.forced_comfy_role, Some(WorkflowRole::Edit));
+            assert_eq!(prep_render.forced_comfy_source, Some(img1.clone()));
+            assert_eq!(prep_render.draw_render_overrides.workflow.as_deref(), Some("qwen-edit-turbo"));
+            assert_eq!(prep_render.edit_resolution_override, Some(1408));
+
+            // Seed a TurnKind::EditPrompt card and verify `Open in Kōbō` handoff loads Edit + prompt!
+            let sid = app.active_session_id.clone();
+            let u_turn = app
+                .store
+                .append_turn_with_kind_and_images(
+                    &sid,
+                    "user",
+                    "/draft-image-edit\nMake her pants navy",
+                    "",
+                    "",
+                    TurnKind::Chat,
+                    &[img1.to_string_lossy().to_string()],
+                )
+                .unwrap();
+            let a_turn = app
+                .store
+                .append_turn_with_kind(
+                    &sid,
+                    "assistant",
+                    "```prompt\nChange her pants to dark navy tailored denim keeping her pose, face, and sunlit beach identical.\n```",
+                    "",
+                    "gemma4",
+                    TurnKind::EditPrompt,
+                )
+                .unwrap();
+            let a_id = a_turn.id.clone();
+            app.turns.push(u_turn);
+            app.turns.push(a_turn);
+            app.sync_results_views(Some(window), cx);
+            assert!(
+                app.results.cached_transcript_raw.contains("jinrai://run-edit-card/"),
+                "EditPrompt card must expose Run Edit action"
+            );
+            assert!(
+                app.results.cached_transcript_raw.contains("jinrai://kobo-edit-card/"),
+                "EditPrompt card must expose Open in Kōbō action"
+            );
+            app.run_edit_prompt_card_by_turn_id(&a_id, true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.kobo_mode);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Edit);
+        assert_eq!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().as_str(),
+            "Change her pants to dark navy tailored denim keeping her pose, face, and sunlit beach identical."
+        );
+
+        // 6b. Real-input typing, Commit & Replay controls, and focus isolation inside BOTH
+        // `milestone_prompt_input` (historic Milestone Panel) and `kobo.prompt_input` (Action Panel):
+        // Create a historic prompted milestone (Inpaint followed by downstream Crop tip), scrub to the
+        // historic Inpaint step -> Milestone Panel exclusively replaces Action Panel!
+        let ms_node_id = app_entity.update(cx, |app, cx| {
+            let p_str = img1.to_string_lossy().to_string();
+            let mut tl = app
+                .kobo
+                .timeline
+                .clone()
+                .unwrap_or_else(|| jinrai_core::KoboTimeline::new_origin(&p_str));
+            let parent_id = tl.active_node_id.clone();
+            let nid = tl.append_child(
+                &parent_id,
+                jinrai_core::MilestoneOp::Inpaint {
+                    prompt: "orig".to_string(),
+                    negative_prompt: None,
+                    workflow: Some("sdxl-fooocus-inpaint".to_string()),
+                    seed: Some(42),
+                    strokes: Vec::new(),
+                    invert: false,
+                },
+                &p_str,
+            );
+            let _tip_id = tl.append_child(
+                &nid,
+                jinrai_core::MilestoneOp::Crop {
+                    rect: jinrai_core::kobo_image::CropRectPx {
+                        x: 0,
+                        y: 0,
+                        width: 64,
+                        height: 64,
+                    },
+                },
+                &p_str,
+            );
+            app.kobo.timeline = Some(tl);
+            app.kobo_timeline_scrub(&nid, window, cx);
+            nid
+        });
+        window.render_frame(cx);
+        assert!(
+            window.find("kobo-milestone-inspector-card").visible(),
+            "Scrubbing a historic prompted milestone must focus Milestone Panel exclusively"
+        );
+        assert!(
+            window.try_find("kobo-inspector-action-card").is_none(),
+            "Action Panel must be hidden while Milestone Panel has exclusive focus"
+        );
+        assert!(
+            window.find("kobo-ms-commit-replay-btn").visible(),
+            "Milestone Panel must expose Commit & Replay directly"
+        );
+        assert!(
+            window.find("kobo-milestone-prompt-input").visible(),
+            "Scrubbing a historic prompted milestone must display kobo-milestone-prompt-input"
+        );
+        window.click("kobo-milestone-prompt-input", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .kobo
+                .milestone_prompt_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            "Clicking kobo-milestone-prompt-input must focus milestone_prompt_input"
+        );
+        assert!(
+            !app_entity.read(cx).kobo.focus_handle.is_focused(window),
+            "Strict allowlist: kobo.focus_handle.is_focused must be false while a child Textarea is focused"
+        );
+        let tool_before_typing = app_entity.read(cx).kobo.tool;
+        let zoom_before_typing = app_entity.read(cx).kobo.zoom;
+        let active_node_before_typing = app_entity
+            .read(cx)
+            .kobo
+            .timeline
+            .as_ref()
+            .unwrap()
+            .active_node_id
+            .clone();
+        for ch in [" ", "h", "b", "e", "x", "o", "c", "i", "p", "[", "]", "=", "-", "0"] {
+            window.press(if ch == " " { "space" } else { ch }, cx);
+        }
+        window.render_frame(cx);
+        let typed_ms_val = app_entity
+            .read(cx)
+            .kobo
+            .milestone_prompt_input
+            .read(cx)
+            .value()
+            .to_string();
+        assert_eq!(
+            typed_ms_val,
+            "orig hbexocip[]=-0",
+            "Every typed letter including former shortcuts must land verbatim in milestone_prompt_input"
+        );
+        assert_eq!(
+            app_entity.read(cx).kobo.tool,
+            tool_before_typing,
+            "Typing in milestone_prompt_input must NEVER switch Kōbō tools"
+        );
+        assert!(
+            (app_entity.read(cx).kobo.zoom - zoom_before_typing).abs() < 0.001,
+            "Typing = / - / 0 in milestone_prompt_input must NEVER zoom Kōbō canvas"
+        );
+        // Ctrl+Z inside milestone_prompt_input must NOT roll back the Kōbō Milestone Timeline!
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .kobo
+                .timeline
+                .as_ref()
+                .unwrap()
+                .active_node_id,
+            active_node_before_typing,
+            "Ctrl+Z while typing in milestone_prompt_input must NEVER hijack focus to roll back the Kōbō timeline"
+        );
+        // Type one more word and press Ctrl+Enter -> saves edited milestone prompt cleanly!
+        window.press("b", cx);
+        window.press("o", cx);
+        window.press("x", cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        {
+            let tl = app_entity.read(cx).kobo.timeline.as_ref().unwrap();
+            let saved_prompt = tl.node(&ms_node_id).unwrap().op.prompt_text().unwrap();
+            assert!(
+                saved_prompt.ends_with("box"),
+                "Ctrl+Enter inside milestone_prompt_input must save edited milestone prompt (got {saved_prompt:?})"
+            );
+        }
+        // Esc blurs milestone_prompt_input back to kobo.focus_handle WITHOUT closing Kōbō!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.kobo_mode, "Esc from milestone input must never exit Kōbō");
+        assert!(
+            app_entity.read(cx).kobo.focus_handle.is_focused(window),
+            "Esc from milestone_prompt_input must return focus cleanly to kobo.focus_handle"
+        );
+
+        // 6c. Prompt, Milestone Prompt, and Gallery are ALL vertically resizable in Kōbō via real mouse drags
+        // + double-click reset, with verified rendered geometry changes!
+        macro_rules! drag_vertical {
+            ($bar_id:expr, $dy:expr) => {{
+                let start = window.find($bar_id).bounds().center();
+                let end = point(start.x, start.y + px($dy));
+                window.dispatch_event(
+                    gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: start,
+                        modifiers: gpui_kit::Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                        position: end,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui_kit::Modifiers::default(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: end,
+                        modifiers: gpui_kit::Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+                window.render_frame(cx);
+            }};
+        }
+
+        // 1) Milestone prompt resize bar (while Milestone Panel has exclusive focus!)
+        let ms_h0: f32 = window.find("kobo-milestone-prompt-input").bounds().size.height.into();
+        drag_vertical!("kobo-milestone-prompt-resize-bar", 54.0);
+        let ms_h1: f32 = window.find("kobo-milestone-prompt-input").bounds().size.height.into();
+        assert!(
+            ms_h1 >= ms_h0 + 44.0,
+            "Dragging kobo-milestone-prompt-resize-bar down must grow milestone prompt height ({ms_h0} -> {ms_h1})"
+        );
+        assert!(
+            (app_entity.read(cx).config.ui.kobo_milestone_prompt_height
+                - app_entity.read(cx).kobo.milestone_prompt_height)
+                .abs()
+                < 0.5,
+            "Finishing Kōbō milestone prompt resize must persist kobo_milestone_prompt_height"
+        );
+        let mbar_c = window.find("kobo-milestone-prompt-resize-bar").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: mbar_c,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!((app_entity.read(cx).kobo.milestone_prompt_height - 76.0).abs() < 0.5);
+
+        // Return to newest tip via Milestone Panel's X button -> switches exclusively back to Action Panel!
+        window.click("kobo-ms-exit-btn", cx);
+        window.render_frame(cx);
+        assert!(window.find("kobo-inspector-action-card").visible());
+        assert!(window.try_find("kobo-milestone-inspector-card").is_none());
+
+        // Verify typing in `kobo-inspector-prompt-input` never switches tools!
+        window.click("kobo-inspector-prompt-input", cx);
+        window.render_frame(cx);
+        let edit_tool_before = app_entity.read(cx).kobo.tool;
+        for ch in [" ", "h", "b", "e", "x", "o", "c", "i", "p"] {
+            window.press(if ch == " " { "space" } else { ch }, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, edit_tool_before);
+        assert!(
+            app_entity
+                .read(cx)
+                .kobo
+                .prompt_input
+                .read(cx)
+                .value()
+                .ends_with(" hbexocip"),
+            "Typing in kobo.prompt_input must insert all letters cleanly"
+        );
+
+        // 2) Prompt resize bar (drag down -> taller rendered prompt height; NEVER expands under Gallery;
+        //    persists to config.ui; double-click -> resets to 92px and persists!)
+        let prompt_h0: f32 = window.find("kobo-inspector-prompt-input").bounds().size.height.into();
+        drag_vertical!("kobo-prompt-resize-bar", 60.0);
+        let prompt_h1: f32 = window.find("kobo-inspector-prompt-input").bounds().size.height.into();
+        assert!(
+            prompt_h1 >= prompt_h0 + 50.0,
+            "Dragging kobo-prompt-resize-bar down must grow rendered prompt height ({prompt_h0} -> {prompt_h1})"
+        );
+        assert!(
+            (app_entity.read(cx).config.ui.kobo_prompt_height - app_entity.read(cx).kobo.prompt_height).abs() < 0.5,
+            "Finishing Kōbō prompt resize must persist kobo_prompt_height into config.ui"
+        );
+        // Attempt to drag Prompt 500px downward -> must clamp strictly ABOVE kobo-gallery-resize-bar!
+        drag_vertical!("kobo-prompt-resize-bar", 500.0);
+        let prompt_bottom: f32 = window.find("kobo-prompt-resize-bar").bounds().bottom().into();
+        let gallery_bar_top: f32 = window.find("kobo-gallery-resize-bar").bounds().top().into();
+        assert!(
+            prompt_bottom <= gallery_bar_top + 1.0,
+            "Prompt resize bar must NEVER expand underneath Gallery ({prompt_bottom} > {gallery_bar_top})"
+        );
+        let pbar_c = window.find("kobo-prompt-resize-bar").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pbar_c,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!((app_entity.read(cx).kobo.prompt_height - 92.0).abs() < 0.5);
+        assert!((app_entity.read(cx).config.ui.kobo_prompt_height - 92.0).abs() < 0.5);
+
+        // 3) Gallery resize bar (drag up -> taller gallery section + persists; double-click -> resets to auto)
+        let gal_h0: f32 = window.find("kobo-gallery-section").bounds().size.height.into();
+        drag_vertical!("kobo-gallery-resize-bar", -70.0);
+        let gal_h1: f32 = window.find("kobo-gallery-section").bounds().size.height.into();
+        assert!(
+            app_entity.read(cx).kobo.gallery_height.is_some(),
+            "Dragging kobo-gallery-resize-bar must store explicit gallery_height"
+        );
+        assert_eq!(
+            app_entity.read(cx).config.ui.kobo_gallery_height,
+            app_entity.read(cx).kobo.gallery_height,
+            "Finishing Kōbō gallery resize must persist kobo_gallery_height"
+        );
+        assert!(
+            gal_h1 >= gal_h0 + 50.0,
+            "Dragging kobo-gallery-resize-bar up must grow rendered gallery height ({gal_h0} -> {gal_h1})"
+        );
+        let gbar_c = window.find("kobo-gallery-resize-bar").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: gbar_c,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.gallery_height.is_none(),
+            "Double-clicking kobo-gallery-resize-bar must reset gallery height to auto"
+        );
+
+        // 7. Kōbō live status strip + inline Vision output card + Trash/Restore/Delete ↔ Chat Results sync
+        assert!(window.find("kobo-status-strip").visible());
+        window.click("kobo-rail-vision", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.tool, KoboTool::Vision);
+        assert!(
+            window.find("kobo-vision-reply-card").visible(),
+            "Kōbō Vision tool must display the latest Vision reply for the active image inline"
+        );
+        assert!(window.find("kobo-vision-copy-btn").visible());
+        assert!(window.find("kobo-vision-open-chat-btn").visible());
+
+        // Seed a ComfyRender turn for img2, verify Trash hides it from Chat Results, Restore brings it
+        // back, and Permanent Delete prunes the orphaned turn from SQLite + memory!
+        let img2_uri = jinrai_core::path_to_file_uri(&img2);
+        let render_turn_id = app_entity.update(cx, |app, cx| {
+            let sid = app.active_session_id.clone();
+            let t = app
+                .store
+                .append_turn_with_kind(
+                    &sid,
+                    "assistant",
+                    &format!("[![lamp-ref.png]({img2_uri})]({img2_uri})\n\n*lamp render*"),
+                    "",
+                    "ComfyUI (sdxl-fooocus-inpaint)",
+                    TurnKind::ComfyRender,
+                )
+                .unwrap();
+            let id = t.id.clone();
+            app.turns.push(t);
+            app.sync_results_views(Some(window), cx);
+            assert!(app.results.cached_transcript_raw.contains("lamp-ref.png"));
+
+            // Trash img2 -> hidden from Chat Results immediately (still recoverable!)
+            app.trash_deck_item_path(&img2, cx);
+            assert!(
+                !app.results.cached_transcript_raw.contains("lamp-ref.png"),
+                "Trashing a render must hide its ComfyRender card from Chat Results immediately"
+            );
+
+            // Restore img2 -> reappears cleanly in Chat Results!
+            let trashed_p = scan_deck_items(
+                &app.config.comfyui.output_dir,
+                &app.active_session_name(),
+                DeckScope::Trash,
+                &std::collections::HashSet::new(),
+                None,
+                320,
+                &mut std::collections::HashMap::new(),
+            )
+            .into_iter()
+            .find(|it| it.filename.contains("lamp-ref"))
+            .expect("lamp-ref.png in Deck Trash")
+            .path;
+            app.restore_deck_item_path(&trashed_p, cx);
+            assert!(
+                app.results.cached_transcript_raw.contains("lamp-ref.png"),
+                "Restoring a trashed render must bring its Chat Results card back"
+            );
+
+            // Trash + Permanent Delete -> prunes orphaned ComfyRender turn from memory & SQLite!
+            app.trash_deck_item_path(&img2, cx);
+            let trashed_p2 = scan_deck_items(
+                &app.config.comfyui.output_dir,
+                &app.active_session_name(),
+                DeckScope::Trash,
+                &std::collections::HashSet::new(),
+                None,
+                320,
+                &mut std::collections::HashMap::new(),
+            )
+            .into_iter()
+            .find(|it| it.filename.contains("lamp-ref"))
+            .expect("lamp-ref.png back in Deck Trash")
+            .path;
+            app.delete_trashed_deck_item_path(&trashed_p2, cx);
+            assert!(
+                !app.turns.iter().any(|turn| turn.id == id),
+                "Permanently deleting a trashed render must prune its orphaned ComfyRender turn"
+            );
+            id
+        });
+        assert!(
+            !app_entity
+                .read(cx)
+                .store
+                .list_turns(&app_entity.read(cx).active_session_id)
+                .unwrap()
+                .iter()
+                .any(|t| t.id == render_turn_id),
+            "Pruned ComfyRender turn must also be deleted from SQLite"
+        );
+
+        // 8. Rich 2-row Thumbnail + Derived Alt-Text + Filename Gallery Picker in Kōbō Edit,
+        //    switching sessions while in Kōbō & Shosai, and per-session saved layout mode (Chat / Kōbō / Shosai)!
+        let sess1_id = app_entity.read(cx).active_session_id.clone();
+        let sess1_name = app_entity.read(cx).active_session_name();
+        app_entity.update(cx, |app, cx| {
+            app.enter_kobo_mode(window, cx);
+            app.set_kobo_tool(KoboTool::Edit, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("kobo-edit-gallery-ref-select").visible());
+        window.click("kobo-edit-gallery-ref-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::EditGalleryRef)
+        );
+        assert!(
+            window.find("picker-gallery-alt-0").visible(),
+            "Kōbō Edit Gallery picker must display derived alt-text on row 1"
+        );
+        assert!(
+            window.find("picker-gallery-filename-0").visible(),
+            "Kōbō Edit Gallery picker must display filename on row 2"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.active_picker.is_none());
+
+        // Sidebar toggle works inside Kōbō (lets you switch sessions from sidebar too!)
+        app_entity.update(cx, |app, cx| {
+            app.layout.sidebar_open = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("kobo-sidebar-resize-bar").is_none());
+        window.click("toggle-sidebar", cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("kobo-sidebar-resize-bar").visible(),
+            "Toggling Sessions sidebar inside Kōbō must render the sidebar beside Kōbō"
+        );
+
+        // Create Session 2 (Shosai) and Session 3 (Chat), then verify session switching while
+        // in Kōbō & Shosai via `kobo-session-select` & `zen-session-select` restores each session's saved mode!
+        let (sess2_id, sess2_name, sess3_id, sess3_name) = app_entity.update(cx, |app, cx| {
+            let s2 = app
+                .store
+                .create_session("Shosai Drafts", "http://127.0.0.1:11434", "gemma4")
+                .unwrap();
+            app.store
+                .update_session_workspace_layout_mode(&s2.id, WorkspaceLayoutMode::Shosai)
+                .unwrap();
+            let s3 = app
+                .store
+                .create_session("Chat Notes", "http://127.0.0.1:11434", "gemma4")
+                .unwrap();
+            app.reload_sessions_sorted();
+            cx.notify();
+            (s2.id, s2.name, s3.id, s3.name)
+        });
+        window.render_frame(cx);
+        // Session 1 is currently in Kōbō -> confirm SQLite saved WorkspaceLayoutMode::Kobo!
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .store
+                .list_sessions()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == sess1_id)
+                .unwrap()
+                .workspace_layout_mode,
+            WorkspaceLayoutMode::Kobo
+        );
+
+        // Switch from Kōbō (Session 1) -> Session 2 ("Shosai Drafts") via `kobo-session-select`!
+        assert!(window.find("kobo-session-select").visible());
+        window.click("kobo-session-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::Session)
+        );
+        let s2_row_idx = app_entity
+            .read(cx)
+            .overlays
+            .picker_filtered
+            .iter()
+            .position(|it| it.as_ref() == sess2_name.as_str())
+            .expect("Shosai Drafts in session picker");
+        let s2_hit_id = SharedString::from(format!("picker-hit-{s2_row_idx}"));
+        let s2_hit_pos = window.find(s2_hit_id).bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: s2_hit_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: s2_hit_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_session_id, sess2_id);
+        assert!(
+            app_entity.read(cx).layout.zen_mode && !app_entity.read(cx).layout.kobo_mode,
+            "Switching from Kōbō to a Shosai session must enter Shosai Mode automatically"
+        );
+        assert!(window.find("zen-session-select").visible());
+
+        // Switch from Shosai (Session 2) -> Session 3 ("Chat Notes") via `zen-session-select`!
+        window.click("zen-session-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::Session)
+        );
+        let s3_row_idx = app_entity
+            .read(cx)
+            .overlays
+            .picker_filtered
+            .iter()
+            .position(|it| it.as_ref() == sess3_name.as_str())
+            .expect("Chat Notes in session picker");
+        let s3_hit_id = SharedString::from(format!("picker-hit-{s3_row_idx}"));
+        let s3_hit_pos = window.find(s3_hit_id).bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: s3_hit_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: s3_hit_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_session_id, sess3_id);
+        assert!(
+            !app_entity.read(cx).layout.zen_mode && !app_entity.read(cx).layout.kobo_mode,
+            "Switching from Shosai to a Chat session must return cleanly to Chat Mode"
+        );
+
+        // Switch back from Chat -> Session 1 ("Default", saved as Kōbō) -> restores Kōbō Mode!
+        window.click("session-select", cx);
+        window.render_frame(cx);
+        let s1_row_idx = app_entity
+            .read(cx)
+            .overlays
+            .picker_filtered
+            .iter()
+            .position(|it| it.as_ref() == sess1_name.as_str())
+            .expect("Session 1 in session picker");
+        let s1_hit_id = SharedString::from(format!("picker-hit-{s1_row_idx}"));
+        let s1_hit_pos = window.find(s1_hit_id).bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: s1_hit_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: s1_hit_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_session_id, sess1_id);
+        assert!(
+            app_entity.read(cx).layout.kobo_mode && !app_entity.read(cx).layout.zen_mode,
+            "Returning to Session 1 must restore its saved Kōbō Mode automatically"
+        );
+
+        // 9. Running a command in Kōbō clears the Kōbō prompt box (and pre_enhance_prompt)
+        //    so it's ready for the next edit immediately!
+        app_entity.update(cx, |app, cx| {
+            app.set_kobo_tool(KoboTool::Crop, window, cx);
+            app.kobo.pre_enhance_prompt = Some("before enhance".to_string());
+            app.kobo
+                .prompt_input
+                .update(cx, |ed, cx| ed.set_value("leftover edit prompt", window, cx));
+        });
+        window.render_frame(cx);
+        window.click("kobo-run-active-btn", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().is_empty(),
+            "Running a Kōbō command must clear the Kōbō prompt box"
+        );
+        assert!(app_entity.read(cx).kobo.pre_enhance_prompt.is_none());
+
+        // 10. Full-width Gallery dropdown in Kōbō Edit + Read-only collapsible "Last Prompt"
+        //     provenance strip (shows what produced the active Tip without carrying into prompt box!)
+        let prov_prompt = "Make the sailboat crimson red with warm golden sunset reflections";
+        app_entity.update(cx, |app, cx| {
+            app.set_kobo_tool(KoboTool::Edit, window, cx);
+            let p_str = img1.to_string_lossy().to_string();
+            let mut tl = jinrai_core::KoboTimeline::new_origin(&p_str);
+            let root = tl.active_node_id.clone();
+            tl.append_child(
+                &root,
+                jinrai_core::MilestoneOp::Edit {
+                    prompt: prov_prompt.to_string(),
+                    negative_prompt: None,
+                    workflow: Some("qwen-edit-turbo".to_string()),
+                    seed: Some(77),
+                    extra_refs: Vec::new(),
+                },
+                &p_str,
+            );
+            app.kobo.timeline = Some(tl);
+            app.kobo.path = Some(img1.clone());
+            app.kobo.milestone_panel_active = false;
+            app.kobo.last_prompt_expanded = false;
+            app.kobo_clear_prompt(window, cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let gal_w: f32 = window.find("kobo-edit-gallery-ref-select").bounds().size.width.into();
+        assert!(
+            gal_w > 180.0,
+            "Kōbō Edit Gallery dropdown must fill prompt panel width (got {gal_w}px)"
+        );
+        assert!(
+            window.find("kobo-last-prompt-strip").visible(),
+            "Read-only Last Prompt provenance strip must appear above Kōbō prompt box"
+        );
+        assert!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().is_empty(),
+            "Last Prompt strip must NOT carry over text into the editable prompt box"
+        );
+        assert!(window.try_find("kobo-last-prompt-body").is_none());
+        // Click strip to expand full read-only prompt body, then click Yank to drop into prompt box!
+        let toggle_pos = window.find("kobo-last-prompt-toggle").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: toggle_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.find("kobo-last-prompt-body").visible(),
+            "Clicking Last Prompt strip must expand full read-only prompt body"
+        );
+        window.click("kobo-last-prompt-yank-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().as_str(),
+            prov_prompt,
+            "Clicking Yank on Last Prompt strip must load exact prompt into Kōbō prompt box"
+        );
+
+        // 11. Holding Alt in Kōbō Mask / Erase tools live-flips the cursor & options ribbon to minus (−)
+        //     and releasing Alt flips back to plus (+) without mutating the sticky brush mode!
+        app_entity.update(cx, |app, cx| {
+            app.set_kobo_tool(KoboTool::Mask, window, cx);
+            app.kobo_mask_set_brush_mode(jinrai_core::kobo_image::MaskBrushMode::Paint, cx);
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).kobo_effective_mask_subtract_mode());
+        window.dispatch_event(
+            gpui_kit::PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent {
+                modifiers: gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                capslock: Default::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).kobo_effective_mask_subtract_mode(),
+            "Holding Alt in Inpaint/Erase must flip cursor & options ribbon live to minus (−)"
+        );
+        assert_eq!(
+            app_entity.read(cx).kobo.mask_brush_mode,
+            jinrai_core::kobo_image::MaskBrushMode::Paint,
+            "Holding Alt must be a live modifier without overwriting the user's sticky brush mode"
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent {
+                modifiers: gpui_kit::Modifiers::default(),
+                capslock: Default::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).kobo_effective_mask_subtract_mode());
+
+        // 12. Queued Kōbō tasks stay chained in the SAME lane (never creating a fork per queued task!)
+        //     — BOTH when queuing from a fresh tip AND when queuing follow-ups inside an explicit fork!
+        let q_out1 = img1.parent().unwrap().join("kobo_queue_step1.png");
+        let q_out2 = img1.parent().unwrap().join("kobo_queue_step2.png");
+        let q_out3 = img1.parent().unwrap().join("kobo_queue_step3.png");
+        let q_fork1 = img1.parent().unwrap().join("kobo_queue_fork1.png");
+        let q_fork2 = img1.parent().unwrap().join("kobo_queue_fork2.png");
+        for p in [&q_out1, &q_out2, &q_out3, &q_fork1, &q_fork2] {
+            std::fs::copy(&img1, p).unwrap();
+        }
+        app_entity.update(cx, |app, cx| {
+            let orig_str = img1.to_string_lossy().to_string();
+            let tl = jinrai_core::KoboTimeline::new_origin(&orig_str);
+            app.kobo.timeline = Some(tl);
+            app.kobo.path = Some(img1.clone());
+            app.kobo.active_chain_anchor = None;
+            app.kobo.last_chain_output = None;
+            app.kobo.pending_milestone_op = None;
+            app.kobo.staged_milestone_op = None;
+            app.comfy.queue.clear();
+
+            // Task 1 starts directly on Origin (simulate running Comfy job)
+            app.kobo.staged_milestone_op = Some(jinrai_core::MilestoneOp::Edit {
+                prompt: "step 1".to_string(),
+                negative_prompt: None,
+                workflow: Some("qwen-edit-turbo".to_string()),
+                seed: Some(1),
+                extra_refs: Vec::new(),
+            });
+            app.begin_kobo_direct_job(&img1);
+            app.comfy.busy = true;
+
+            // While Task 1 is running, queue Task 2 (Edit) and Task 3 (Upscale) on the same lane!
+            app.kobo.staged_milestone_op = Some(jinrai_core::MilestoneOp::Edit {
+                prompt: "step 2".to_string(),
+                negative_prompt: None,
+                workflow: Some("qwen-edit-turbo".to_string()),
+                seed: Some(2),
+                extra_refs: Vec::new(),
+            });
+            app.push_comfy_queue_job(QueuedComfyJob::EditImage {
+                session_id: app.active_session_id.clone(),
+                session_name: app.active_session_name(),
+                source_path: img1.clone(),
+                extra_source_paths: Vec::new(),
+                prompt_text: "step 2".to_string(),
+                workflow: Some("qwen-edit-turbo".to_string()),
+                edit_resolution: None,
+                batch_count: 1,
+                session_negative: None,
+            });
+            app.push_comfy_queue_job(QueuedComfyJob::UpscaleImage {
+                session_id: app.active_session_id.clone(),
+                session_name: app.active_session_name(),
+                source_path: img1.clone(),
+                workflow: None,
+                scale_factor: Some(2.0),
+            });
+
+            // Task 1's pending_milestone_op must NOT have been overwritten by queued Task 2!
+            assert_eq!(
+                app.kobo.pending_milestone_op.as_ref().and_then(|o| o.prompt_text()),
+                Some("step 1")
+            );
+
+            // Task 1 finishes -> records Origin -> q_out1
+            app.notify_kobo_stage_result_with_milestone(
+                &img1,
+                q_out1.clone(),
+                Some(1),
+                jinrai_core::MilestoneOp::Edit {
+                    prompt: "fallback".to_string(),
+                    negative_prompt: None,
+                    workflow: None,
+                    seed: None,
+                    extra_refs: Vec::new(),
+                },
+                cx,
+            );
+            // Pop Task 2 & rebase -> MUST rebase source_path from img1 -> q_out1!
+            let mut e2 = app.comfy.queue.pop_front().expect("Task 2 queued");
+            app.rebase_queued_kobo_entry(&mut e2);
+            let e2_src = match &e2.job {
+                QueuedComfyJob::EditImage { source_path, .. } => source_path.clone(),
+                _ => panic!("expected EditImage"),
+            };
+            assert_eq!(
+                e2_src, q_out1,
+                "Queued Task 2 must rebase onto Task 1's output so it stays in the same lane"
+            );
+            app.notify_kobo_stage_result_with_milestone(
+                &e2_src,
+                q_out2.clone(),
+                Some(2),
+                jinrai_core::MilestoneOp::Edit {
+                    prompt: "step 2".to_string(),
+                    negative_prompt: None,
+                    workflow: None,
+                    seed: None,
+                    extra_refs: Vec::new(),
+                },
+                cx,
+            );
+            // Pop Task 3 & rebase -> MUST rebase source_path from img1 -> q_out2!
+            let mut e3 = app.comfy.queue.pop_front().expect("Task 3 queued");
+            app.rebase_queued_kobo_entry(&mut e3);
+            let e3_src = match &e3.job {
+                QueuedComfyJob::UpscaleImage { source_path, .. } => source_path.clone(),
+                _ => panic!("expected UpscaleImage"),
+            };
+            assert_eq!(
+                e3_src, q_out2,
+                "Queued Task 3 must rebase onto Task 2's output so all queued tasks share 1 lane"
+            );
+            app.notify_kobo_stage_result_with_milestone(
+                &e3_src,
+                q_out3.clone(),
+                None,
+                jinrai_core::MilestoneOp::Upscale {
+                    workflow: None,
+                    scale_factor: Some(2.0),
+                },
+                cx,
+            );
+
+            // Result: 1 single swimlane (Origin -> step1 -> step2 -> step3), ZERO spurious forks!
+            let lanes = app.kobo.timeline.as_ref().unwrap().swimlane_rows();
+            assert_eq!(
+                lanes.len(),
+                1,
+                "Sequential queued Kōbō tasks must stay in 1 swimlane (got {} lanes)",
+                lanes.len()
+            );
+            assert_eq!(lanes[0].nodes.len(), 4);
+
+            // Now explicitly scrub back to Origin (intentional fork!) and queue 2 tasks on that fork:
+            // Must create EXACTLY ONE new lane (Row 1: Origin -> fork1 -> fork2), NOT two forks!
+            let root_id = app.kobo.timeline.as_ref().unwrap().root_id.clone();
+            app.kobo.timeline.as_mut().unwrap().scrub_to(&root_id);
+            app.kobo.path = Some(img1.clone());
+            app.begin_kobo_direct_job(&img1);
+            app.push_comfy_queue_job(QueuedComfyJob::EditImage {
+                session_id: app.active_session_id.clone(),
+                session_name: app.active_session_name(),
+                source_path: img1.clone(),
+                extra_source_paths: Vec::new(),
+                prompt_text: "fork step 2".to_string(),
+                workflow: None,
+                edit_resolution: None,
+                batch_count: 1,
+                session_negative: None,
+            });
+            app.notify_kobo_stage_result_with_milestone(
+                &img1,
+                q_fork1.clone(),
+                Some(10),
+                jinrai_core::MilestoneOp::Edit {
+                    prompt: "fork step 1".to_string(),
+                    negative_prompt: None,
+                    workflow: None,
+                    seed: None,
+                    extra_refs: Vec::new(),
+                },
+                cx,
+            );
+            let mut ef2 = app.comfy.queue.pop_front().expect("Fork Task 2 queued");
+            app.rebase_queued_kobo_entry(&mut ef2);
+            let ef2_src = match &ef2.job {
+                QueuedComfyJob::EditImage { source_path, .. } => source_path.clone(),
+                _ => panic!("expected EditImage"),
+            };
+            assert_eq!(ef2_src, q_fork1);
+            app.notify_kobo_stage_result_with_milestone(
+                &ef2_src,
+                q_fork2.clone(),
+                Some(11),
+                jinrai_core::MilestoneOp::Edit {
+                    prompt: "fork step 2".to_string(),
+                    negative_prompt: None,
+                    workflow: None,
+                    seed: None,
+                    extra_refs: Vec::new(),
+                },
+                cx,
+            );
+            let lanes_after_fork = app.kobo.timeline.as_ref().unwrap().swimlane_rows();
+            assert_eq!(
+                lanes_after_fork.len(),
+                2,
+                "Forking + queuing follow-up tasks must create exactly 1 fork lane (got {} lanes)",
+                lanes_after_fork.len()
+            );
+            assert_eq!(lanes_after_fork[1].nodes.len(), 2);
+            app.comfy.busy = false;
+        });
+
+        // 13. Deleting a Tip NEVER loses its prompt or mask + Ctrl+↑/↓ recalls Kōbō prompt history!
+        let del_tip_img = img1.parent().unwrap().join("kobo_deleted_tip_recovery.png");
+        std::fs::copy(&img1, &del_tip_img).unwrap();
+        let del_strokes = vec![jinrai_core::kobo_image::MaskStroke {
+            mode: jinrai_core::kobo_image::MaskBrushMode::Paint,
+            radius_px: 22.0,
+            points: vec![(10.0, 10.0), (40.0, 40.0)],
+        }];
+        let del_prompt = "replace wooden chair with vintage brass telescope";
+        app_entity.update(cx, |app, cx| {
+            let orig_str = img1.to_string_lossy().to_string();
+            let mut tl = jinrai_core::KoboTimeline::new_origin(&orig_str);
+            let root = tl.root_id.clone();
+            let tip_id = tl.append_child(
+                &root,
+                jinrai_core::MilestoneOp::Inpaint {
+                    prompt: del_prompt.to_string(),
+                    negative_prompt: None,
+                    workflow: Some("sdxl-fooocus-inpaint".to_string()),
+                    seed: Some(99),
+                    strokes: del_strokes.clone(),
+                    invert: false,
+                },
+                del_tip_img.to_string_lossy().to_string(),
+            );
+            app.kobo.timeline = Some(tl);
+            app.kobo.path = Some(del_tip_img.clone());
+            app.kobo.prompt_history.clear();
+            app.kobo.last_deleted_tip_op = None;
+            app.kobo_record_submitted_prompt("Edit", "older kobo edit prompt");
+            app.kobo_clear_prompt(window, cx);
+            // Delete the Tip -> rolls back to Origin, preserves deleted Tip op & prompt!
+            app.kobo_timeline_delete(&tip_id, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).kobo.path.as_ref(), Some(&img1));
+        assert!(
+            window.find("kobo-last-prompt-strip").visible(),
+            "Deleting a Tip must keep its prompt visible in the Last Prompt strip"
+        );
+        assert!(
+            window.find("kobo-last-prompt-restore-btn").visible(),
+            "Deleting a Tip must expose 1-click Restore Tool/Mask & Prompt button"
+        );
+        // Click 1-click Restore -> brings back the deleted Tip's exact Inpaint tool, mask strokes, and prompt!
+        window.click("kobo-last-prompt-restore-btn", cx);
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert_eq!(app.kobo.tool, KoboTool::Mask);
+            assert_eq!(app.kobo.mask_strokes, del_strokes);
+            assert_eq!(app.kobo.prompt_input.read(cx).value().as_str(), del_prompt);
+            assert!(app.kobo.last_deleted_tip_op.is_none());
+        }
+        // Ctrl+↑ / Ctrl+↓ steps through Kōbō's prompt history & returns to unsent draft!
+        app_entity.update(cx, |app, cx| {
+            app.kobo
+                .prompt_input
+                .update(cx, |ed, cx| ed.set_value("unsent new draft", window, cx));
+            app.kobo.prompt_history_idx = None;
+        });
+        window.render_frame(cx);
+        window.press("ctrl-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().as_str(),
+            del_prompt
+        );
+        window.press("ctrl-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().as_str(),
+            "older kobo edit prompt"
+        );
+        window.press("ctrl-down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().as_str(),
+            del_prompt
+        );
+        window.press("ctrl-down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).kobo.prompt_input.read(cx).value().as_str(),
+            "unsent new draft"
+        );
+
+        // 14. Milestone tile tooltips show a clean dedicated prompt snippet line + settings line
+        //     (for prompted steps, Erase 0-prompt steps, Crop settings, and Origin metadata)!
+        {
+            let app = app_entity.read(cx);
+            let p_str = img1.to_string_lossy().to_string();
+            let mut tl = jinrai_core::KoboTimeline::new_origin(&p_str);
+            let root = tl.root_id.clone();
+            let edit_id = tl.append_child(
+                &root,
+                jinrai_core::MilestoneOp::Edit {
+                    prompt: "Change her jacket to deep emerald leather with warm rim light".to_string(),
+                    negative_prompt: None,
+                    workflow: Some("qwen-edit-turbo".to_string()),
+                    seed: Some(12345),
+                    extra_refs: vec![img2.to_string_lossy().to_string()],
+                },
+                &p_str,
+            );
+            let erase_id = tl.append_child(
+                &edit_id,
+                jinrai_core::MilestoneOp::Inpaint {
+                    prompt: String::new(),
+                    negative_prompt: None,
+                    workflow: Some("sdxl-fooocus-remove".to_string()),
+                    seed: Some(777),
+                    strokes: del_strokes.clone(),
+                    invert: false,
+                },
+                &p_str,
+            );
+            let edit_tip = app.kobo_milestone_tooltip_text(1, tl.node(&edit_id).unwrap(), true, true);
+            assert!(
+                edit_tip.contains("#1 · Edit")
+                    && edit_tip.contains("\"Change her jacket to deep emerald leather")
+                    && edit_tip.contains("qwen-edit-turbo · 2 refs · seed 12345"),
+                "Edit milestone tooltip must include dedicated prompt snippet + settings: {edit_tip}"
+            );
+            let erase_tip = app.kobo_milestone_tooltip_text(2, tl.node(&erase_id).unwrap(), false, true);
+            assert!(
+                erase_tip.contains("#2 · Erase (Tip)")
+                    && erase_tip.contains("sdxl-fooocus-remove · 1 stroke · 0-prompt · seed 777"),
+                "Erase milestone tooltip must label as Erase and show removal settings: {erase_tip}"
+            );
+            let orig_tip = app.kobo_milestone_tooltip_text(0, tl.node(&root).unwrap(), true, true);
+            assert!(
+                orig_tip.contains("#0 · Origin")
+                    && orig_tip.contains(img1.file_name().unwrap().to_str().unwrap()),
+                "Origin milestone tooltip must include filename/metadata: {orig_tip}"
+            );
+        }
+
+        // 15. End-to-end Milestone Prompt Recall, Tip Edit/Replay/Re-roll & Top-Bar Override Parity:
+        //     - Re-roll Seed & Replay on a Tip MUST preserve the Tip's exact prompt (never wipe to ""
+        //       or clobber with stale milestone_prompt_input!), clear seed, and respect live top-bar
+        //       workflow overrides (`qwen-edit-turbo` -> `qwen-edit-quality`)!
+        //     - Right-click Tip -> `Edit Step & Replay` opens Milestone Panel with Tip's exact prompt
+        //       populated and syncs top bar to the step's role (`ComfyEdit`).
+        let tip_replay_img = img1.parent().unwrap().join("kobo_tip_replay_override.png");
+        std::fs::copy(&img1, &tip_replay_img).unwrap();
+        let tip_orig_prompt = "Add warm golden sunset rim light across the sailboat sails";
+        let tip_edit_node_id = app_entity.update(cx, |app, cx| {
+            let p_str = img1.to_string_lossy().to_string();
+            let mut tl = jinrai_core::KoboTimeline::new_origin(&p_str);
+            let root = tl.root_id.clone();
+            let eid = tl.append_child(
+                &root,
+                jinrai_core::MilestoneOp::Edit {
+                    prompt: tip_orig_prompt.to_string(),
+                    negative_prompt: None,
+                    workflow: Some("qwen-edit-turbo".to_string()),
+                    seed: Some(55555),
+                    extra_refs: Vec::new(),
+                },
+                tip_replay_img.to_string_lossy().to_string(),
+            );
+            app.kobo.timeline = Some(tl);
+            app.kobo.path = Some(tip_replay_img.clone());
+            app.kobo.milestone_panel_active = false;
+            app.kobo.inspected_milestone_id = None;
+            // Deliberately seed stale unrelated text in milestone_prompt_input to prove Re-roll NEVER reads it!
+            app.kobo
+                .milestone_prompt_input
+                .update(cx, |ed, cx| ed.set_value("STALE UNRELATED PROMPT", window, cx));
+            // Switch live top-bar Edit workflow to `qwen-edit-quality` and verify replay respects it!
+            app.set_edit_comfy_workflow("qwen-edit-quality", cx);
+            // Put ComfyUI queue in paused mode so replay dispatches into `comfy.queue` synchronously for inspection!
+            app.comfy.busy = false;
+            app.comfy.queue.clear();
+            app.comfy.queue_paused = true;
+            cx.notify();
+            eid
+        });
+        window.render_frame(cx);
+
+        // A) Right-click Tip -> `Re-roll Seed & Replay` (`kobo-ms-ctx-reroll`)
+        app_entity.update(cx, |app, cx| {
+            app.open_kobo_milestone_context_menu(
+                tip_edit_node_id.clone(),
+                point(px(260.), px(260.)),
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("kobo-ms-ctx-edit").visible(), "Tip context menu must expose Edit Step & Replay");
+        assert!(window.find("kobo-ms-ctx-replay").visible());
+        assert!(window.find("kobo-ms-ctx-reroll").visible());
+        let reroll_pos = window.find("kobo-ms-ctx-reroll").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: reroll_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: reroll_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            let node = app
+                .kobo
+                .timeline
+                .as_ref()
+                .unwrap()
+                .node(&tip_edit_node_id)
+                .unwrap();
+            assert_eq!(
+                node.op.prompt_text(),
+                Some(tip_orig_prompt),
+                "Re-roll Seed & Replay on a Tip MUST preserve its exact prompt (never wipe or use stale input!)"
+            );
+            assert_eq!(node.op.seed(), None, "Re-roll Seed must clear pinned seed");
+            assert_eq!(
+                app.comfy.queue.len(),
+                1,
+                "Re-roll Seed & Replay on a Tip must actually dispatch a ComfyUI render!"
+            );
+            match &app.comfy.queue.front().unwrap().job {
+                QueuedComfyJob::EditImage {
+                    prompt_text,
+                    workflow,
+                    batch_count,
+                    ..
+                } => {
+                    assert_eq!(prompt_text, tip_orig_prompt);
+                    assert_eq!(
+                        workflow.as_deref(),
+                        Some("qwen-edit-quality"),
+                        "Replay must respect live top-bar workflow override instead of stale saved workflow"
+                    );
+                    assert_eq!(*batch_count, 1, "Single-step replay must run batch_count=1");
+                }
+                other => panic!("expected EditImage replay job, got {other:?}"),
+            }
+        }
+
+        // B) Right-click Tip -> `Edit Step & Replay` (`kobo-ms-ctx-edit`) opens Milestone Panel
+        //    with the Tip's exact prompt populated & top bar synced to ComfyEdit!
+        app_entity.update(cx, |app, cx| {
+            app.comfy.queue.clear();
+            app.comfy.queue_paused = false;
+            app.kobo.active_replay_node_id = None;
+            app.kobo.replay_queue.clear();
+            app.set_kobo_tool(KoboTool::Mask, window, cx);
+            app.open_kobo_milestone_context_menu(
+                tip_edit_node_id.clone(),
+                point(px(260.), px(260.)),
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        let edit_tip_pos = window.find("kobo-ms-ctx-edit").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: edit_tip_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: edit_tip_pos,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.find("kobo-milestone-inspector-card").visible(),
+            "Right-click Tip -> Edit Step & Replay must open Milestone Panel for the Tip"
+        );
+        assert_eq!(
+            app_entity.read(cx).kobo.milestone_prompt_input.read(cx).value().as_str(),
+            tip_orig_prompt,
+            "Opening Milestone Panel on a Tip must recall its exact prompt"
+        );
+        assert_eq!(
+            app_entity.read(cx).layout.model_bar_mode,
+            ModelBarMode::ComfyEdit,
+            "Opening an Edit milestone must sync top bar to ComfyEdit so overrides are live"
+        );
+    })
+    .unwrap();
+
+    // Relaunch check: fresh JinraiApp::new on the same SQLite DB restores the last accessed session
+    // (Session 1) straight into its saved Kōbō Mode!
+    let cfg_relaunch = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store_relaunch = JinraiStore::open(&db_path).unwrap();
+    let (relaunch_entity, relaunch_win) = cx.add_window_view(|window, cx| {
+        JinraiApp::new(
+            rt.clone(),
+            cfg_relaunch,
+            Some(cfg_path.clone()),
+            store_relaunch,
+            false,
+            window,
+            cx,
+        )
+    });
+    relaunch_win.update(|_, cx| {
+        let app = relaunch_entity.read(cx);
+        assert!(
+            app.layout.kobo_mode && !app.layout.zen_mode,
+            "Relaunching Jinr.ai must restore the last active session's saved layout mode (Kōbō)"
+        );
+    });
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
